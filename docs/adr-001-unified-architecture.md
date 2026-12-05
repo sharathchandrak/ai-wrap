@@ -97,8 +97,8 @@ replays attach the latest compressed handoff pack. Proxy binds 127.0.0.1 only.
 | 0 | Scaffold (uv, Typer, pydantic, pytest, ruff) | Done |
 | 1 | State & handoff protocol: `init`, `status`, `handoff update`, `validate` | Done (this commit) |
 | 2 | Ollama compressor CLI: `compress diff`, `compress log`, `handoff generate`; `compression_runs` telemetry | Done |
-| 3 | OpenAI-compatible proxy, Tier 0/1/2 router, `@tag` overrides, 429/85% failover (API keys) | Next |
-| 4 | MCP server + minimal status dashboard | Planned |
+| 3 | OpenAI-compatible proxy, Tier 0/1/2 router, `@tag` overrides, 429/85% failover (API keys) | Done |
+| 4 | MCP server + minimal status dashboard | Next |
 
 ### D8 — Dual-stack presets (locked)
 
@@ -151,11 +151,40 @@ therefore not counted as new work either.
 - **`hook install`:** opt-in, marker-checked, non-blocking post-commit reminder.
 - All client tests run offline via `httpx.MockTransport`.
 
-## 5. Deferred to Phase 3+
+## 5. Phase 3 decisions (implemented)
 
-OpenAI-compatible proxy, Tier 0/1/2 routing with `@local/@gemini/@claude`
-overrides, pre-flight pruning on Tier 2 dispatch, 429/85% failover chain
-(`claude → gemini → local-degraded`), `request_log`/`provider_windows`/
-`cooldowns`/`savings_daily` tables, MCP server, status dashboard, semantic
-caching (post-MVP).
+- **Direct httpx adapters, no litellm (guardrail 1):** Ollama + Gemini already speak
+  OpenAI JSON/SSE (thin pass-through); only Anthropic needs a focused Messages API
+  translator (request/response + SSE + tool_calls). Confirmed motivation: litellm's
+  Python 3.14 churn (uvloop startup failure #20933; repeated PyO3/fastuuid/packaging
+  fix PRs #18408 #17931 #17739 #16860 #16763; open feature request #16956).
+- **Pre-first-byte failover (guardrail 2):** adapters return only after the upstream
+  status is known; the engine retries 429/529/5xx/network errors against the next
+  candidate (cooldown = `Retry-After` else 300 s; 30 s for network errors), and skips
+  providers whose rolling 60-min usage ≥ 85% of configured caps (`provider_windows`,
+  `cooldowns`). Streaming usage is recovered by a tee that parses the final SSE chunk.
+  Non-retryable 4xx pass through unchanged; malformed client JSON → clean 400.
+- **Routing (guardrail 3):** `@local/@gemini/@claude/@cloud` tags stripped pre-forward;
+  model-name aliases pin providers; presets `max_quality` / `balanced` / `quota_saver`;
+  keyword heuristics first, llama3.2 triage only when ambiguous, cloud on triage failure.
+  Forced overrides pin a single provider (no quota filtering, no failover).
+- **Handoff injection (guardrail 3):** on provider switch, `<ai-wrap-handoff>` block
+  (≤ ~800 tokens, prefers `ai_brief`) prepended to the system prompt; content-based
+  dedup means consecutive turns never accumulate copies; switch recorded in
+  `SESSION_STATE.json.active_provider` (in-memory fallback outside repos).
+- **Security (guardrail 4):** loopback-only bind enforced in `serve`; keys resolved
+  from env or `~/.ai-wrap/credentials.env` only; `request_log` holds routing/token
+  metadata — never payloads or keys (asserted by test).
+- **M3.0 (stat prepend):** `git diff --stat` gives the 3B compressor the complete file
+  list even when patches are truncated — live A/B: 20 files named vs. 1 before.
+- **Transport quirks found by live testing:** httpx.MockTransport returns responses
+  with `is_stream_consumed=True` on receipt (eager body) — adapters handle both
+  eager and true-streaming paths. PowerShell 5.1 mangles inline curl JSON; smoke
+  tests use `--data-binary @file`.
+
+## 6. Deferred to Phase 4+
+
+MCP server exposing `.ai-context/` tools to IDEs, minimal status dashboard
+(routing decisions, cooldowns, savings), `savings_daily` aggregation, semantic
+caching (post-MVP), team/cloud sync (explicitly out of scope).
 

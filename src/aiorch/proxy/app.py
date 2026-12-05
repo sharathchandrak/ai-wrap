@@ -50,7 +50,13 @@ def create_app(
 
     @app.post("/v1/chat/completions")
     async def chat(request: Request):
-        payload = await request.json()
+        try:
+            payload = await request.json()
+        except Exception:
+            return JSONResponse(
+                status_code=400,
+                content={"error": {"message": "Request body must be valid JSON.", "type": "invalid_json"}},
+            )
         try:
             result = handle_chat(root, payload, adapters=adapter_map, global_cfg=cfg)
         except RoutingError as exc:

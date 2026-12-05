@@ -74,6 +74,15 @@ def test_health_and_models(tmp_path: Path) -> None:
     assert {"local", "claude", "gemini", "claude-test", "gemini-test"} <= ids
 
 
+def test_malformed_json_returns_clean_400(tmp_path: Path) -> None:
+    client, _ = _client(tmp_path, {"local": _ok_json}, _cfg())
+    resp = client.post(
+        "/v1/chat/completions", content="{model: not-json", headers={"content-type": "application/json"}
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"]["type"] == "invalid_json"
+
+
 def test_reactive_429_failover_to_next_provider(tmp_path: Path) -> None:
     def claude_down(request: httpx.Request) -> httpx.Response:
         return httpx.Response(429, json={"error": "rate limited"}, headers={"retry-after": "7"})

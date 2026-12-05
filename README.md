@@ -12,9 +12,12 @@ opt-in Phase 3 concern — Phases 1, 2 and 4 need **no API keys and no cloud cal
 - **Phase 2 — Ollama compressor CLI:** done. `compress diff`, `compress log`,
   `handoff generate` (AI Diff Brief, human fields untouched), SQLite telemetry +
   ROI line in `status`, opt-in `hook install` post-commit reminder.
-- **Phase 3 — OpenAI-compatible proxy, tiered routing, 429/85% failover** (API keys; the only
-  phase that talks to cloud providers).
-- **Phase 4 — MCP server + status dashboard.**
+- **Phase 3 — OpenAI-compatible proxy, tiered routing, 429/85% failover:** done. `ai-wrap serve`
+  on `127.0.0.1:8787`, `/health`, `/v1/models`, `/v1/chat/completions` (SSE + tools),
+  `@local/@gemini/@claude` overrides, presets, handoff injection on provider switch.
+  **This is the only phase that can talk to cloud providers** (API keys in
+  `~/.ai-wrap/credentials.env`; without them the proxy is local-only).
+- **Phase 4 — MCP server + status dashboard:** next.
 
 Architecture decisions: [`docs/adr-001-unified-architecture.md`](docs/adr-001-unified-architecture.md).
 
@@ -42,7 +45,21 @@ ai-wrap compress log build.log           # build/test log -> root causes + fix o
 Get-Content build.log | ai-wrap compress log -
 ai-wrap handoff generate --yes           # store an AI Diff Brief in HANDOFF.md (human fields untouched)
 ai-wrap hook install                     # optional non-blocking post-commit staleness reminder
+
+# Phase 3 — localhost proxy (OpenAI-compatible; cloud optional)
+ai-wrap serve                            # http://127.0.0.1:8787 — point Cline/Continue/CLIs here
+curl http://127.0.0.1:8787/health
+curl http://127.0.0.1:8787/v1/models
 ```
+
+Proxy behavior: routing presets `max_quality | balanced | quota_saver`; inline overrides
+`@local`, `@gemini`, `@claude` (stripped before forwarding); reactive failover on HTTP
+429/529 (Retry-After or 5-min cooldown) and proactive failover at 85% of a rolling 60-min
+cap; compressed `HANDOFF.md` injected into the system prompt on provider switch, with
+content-based dedup. Malformed JSON gets a clean 400. Telemetry (`provider_windows`,
+`cooldowns`, `request_log`) stores routing/token metadata only — never payloads or keys.
+Cloud providers are configured in `~/.ai-wrap/config.toml` (`[providers.*]`), with API keys
+in `~/.ai-wrap/credentials.env` (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`).
 
 Compression details: noisy paths (`.ai-context/`, lockfiles, binary, `.min.*`) are excluded;
 oversized diffs are truncated deterministically per file with omission notes. Responses use
