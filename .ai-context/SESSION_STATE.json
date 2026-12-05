@@ -10,6 +10,10 @@
     {
       "description": "feat: phase 3 — OpenAI-compatible proxy, tiered routing, failover",
       "commit": "e9b07a9"
+    },
+    {
+      "description": "feat: clean 400 on malformed JSON + phase 3 docs/closeout",
+      "commit": "d1794fb"
     }
   ],
   "active_working_set": [],
@@ -18,8 +22,13 @@
   "active_provider": "local",
   "ai_brief": "**Intent:** Add Phase 2 compression\n\n**Key changes:**\n- `src/aiorch/cli.py` - wire compress commands\n\n**Risks:**\n- _None reported._\n\n**Verify with:** uv run pytest\n\n**Input filtering:** truncated README.md (27 lines) to fit input budget; truncated docs/adr-001-unified-architecture.md (40 lines) to fit input budget; truncated src/aiorch/cli.py (161 lines) to fit input budget; truncated src/aiorch/compress/diff_compressor.py (89 lines) to fit input budget; truncated src/aiorch/compress/filtering.py (110 lines) to fit input budget; truncated src/aiorch/compress/log_compressor.py (67 lines) to fit input budget; truncated src/aiorch/compress/ollama_client.py (175 lines) to fit input budget; truncated src/aiorch/compress/schemas.py (44 lines) to fit input budget; truncated src/aiorch/compress/service.py (10 lines) to fit input budget; truncated src/aiorch/config.py (4 lines) to fit input budget; truncated src/aiorch/state/store.py (2 lines) to fit input budget; truncated src/aiorch/telemetry/db.py (74 lines) to fit input budget; truncated tests/conftest.py (34 lines) to fit input budget; truncated tests/test_compress_cli.py (86 lines) to fit input budget; truncated tests/test_filtering.py (60 lines) to fit input budget; truncated tests/test_ollama_client.py (85 lines) to fit input budget; truncated tests/test_telemetry.py (4 lines) to fit input budget",
   "branch": "main",
-  "head_sha": "e9b07a9175864f0430182cb723881b8418181059",
+  "head_sha": "d1794fba62f98bd73c625273f2532366401e46fb",
   "recent_commits": [
+    {
+      "sha": "d1794fb",
+      "subject": "feat: clean 400 on malformed JSON + phase 3 docs/closeout",
+      "date": "2026-12-05"
+    },
     {
       "sha": "e9b07a9",
       "subject": "feat: phase 3 — OpenAI-compatible proxy, tiered routing, failover",
@@ -39,30 +48,8 @@
       "sha": "e211c3d",
       "subject": "feat: phase 2 — Ollama compression CLI, telemetry, AI diff briefs",
       "date": "2026-12-05"
-    },
-    {
-      "sha": "6f34984",
-      "subject": "docs: refresh handoff metadata",
-      "date": "2026-12-05"
     }
   ],
-  "working_tree_changes": [
-    {
-      "status": " M",
-      "path": "README.md"
-    },
-    {
-      "status": " M",
-      "path": "docs/adr-001-unified-architecture.md"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/proxy/app.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_proxy_app.py"
-    }
-  ],
-  "updated_at": "2026-12-05T17:25:34.075364Z"
+  "working_tree_changes": [],
+  "updated_at": "2026-12-05T17:26:09.103277Z"
 }
