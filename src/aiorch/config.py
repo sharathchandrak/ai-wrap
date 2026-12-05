@@ -26,6 +26,8 @@ GLOBAL_ENV_VAR = "AI_WRAP_HOME"
 
 class OllamaConfig(BaseModel):
     base_url: str = "http://localhost:11434"
+    connect_timeout_s: float = 3.0  # short: fail fast on wrong Tailscale IP / stopped server
+    read_timeout_s: float = 60.0  # max silence BETWEEN streamed chunks, not total wall time
 
 
 class ModelProfile(BaseModel):
@@ -59,8 +61,10 @@ class GlobalConfig(BaseModel):
 
 
 class CompressionConfig(BaseModel):
-    budget_tokens: int = 1200
+    budget_tokens: int = 1200  # max generated brief size
     num_ctx: int = 8192
+    input_budget_tokens: int = 6000  # max filtered diff/log size sent to the model
+    max_files: int = 40
 
 
 class RepoConfig(BaseModel):
@@ -78,6 +82,8 @@ default_profile = "6gb"
 # Laptop-local Ollama. For the RTX 5070 desktop, use its Tailscale IP, e.g.:
 # base_url = "http://100.x.y.z:11434"
 base_url = "http://localhost:11434"
+connect_timeout_s = 3
+read_timeout_s = 60  # inter-chunk silence cap (streaming), NOT total wall time
 
 [profiles.6gb]
 router = "llama3.2:latest"

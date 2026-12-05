@@ -33,6 +33,11 @@ def _git(args: list[str], cwd: Path) -> str:
     return proc.stdout
 
 
+def git_text(args: list[str], cwd: Path) -> str:
+    """Public read-only git invocation used by other modules (e.g. diff collection)."""
+    return _git(args, cwd)
+
+
 def is_git_repo(path: Path) -> bool:
     try:
         return _git(["rev-parse", "--is-inside-work-tree"], path).strip() == "true"

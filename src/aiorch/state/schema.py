@@ -67,6 +67,7 @@ class SessionState(BaseModel):
 
     # Auto-owned session metadata.
     active_provider: str = "local"  # Phase 3 sets cloud provider names on failover
+    ai_brief: str = ""  # latest AI-generated diff brief (handoff generate), auto-owned
     branch: str = ""
     head_sha: str | None = None
     recent_commits: list[Commit] = Field(default_factory=list)

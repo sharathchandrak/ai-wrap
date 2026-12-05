@@ -1,0 +1,203 @@
+"""Minimal Ollama client: streaming structured chat with Pydantic validation.
+
+Streaming is deliberate (ADR Phase 2 / guardrail G3): httpx's read timeout then
+measures silence BETWEEN chunks — correct for slow or Tailscale-remote hosts —
+and time-to-first-chunk yields a true TTFT metric. A non-streaming call would
+turn read_timeout into a total-wall-time cap and abort legitimate cold loads
+(observed: 41.6 s model load on the GTX 1060).
+
+No cloud calls, ever. Local (or LAN/Tailscale) Ollama only.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass
+from typing import Any, TypeVar
+
+import httpx
+from pydantic import BaseModel, ValidationError
+
+T = TypeVar("T", bound=BaseModel)
+
+
+class OllamaError(RuntimeError):
+    """Base error. ``str(exc)`` is user-facing; CLIs must not show tracebacks."""
+
+
+class OllamaOfflineError(OllamaError):
+    pass
+
+
+class ModelNotFoundError(OllamaError):
+    pass
+
+
+class StructuredOutputError(OllamaError):
+    pass
+
+
+@dataclass
+class RunStats:
+    ttft_ms: int = 0
+    total_ms: int = 0
+    prompt_tokens: int = 0
+    eval_tokens: int = 0
+    load_ms: int = 0
+
+
+@dataclass
+class ChatResult:
+    content: str
+    stats: RunStats
+
+
+class OllamaClient:
+    def __init__(
+        self,
+        base_url: str = "http://localhost:11434",
+        *,
+        connect_timeout: float = 3.0,
+        read_timeout: float = 60.0,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self._read_timeout = read_timeout
+        self._client = httpx.Client(
+            base_url=self.base_url,
+            timeout=httpx.Timeout(read_timeout, connect=connect_timeout),
+            transport=transport,
+        )
+
+    def close(self) -> None:
+        self._client.close()
+
+    def __enter__(self) -> OllamaClient:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def _offline(self, detail: str) -> OllamaOfflineError:
+        return OllamaOfflineError(
+            f"Ollama problem at {self.base_url}: {detail} "
+            "(start it with `ollama serve`, or fix ollama.base_url / Tailscale IP)."
+        )
+
+    def ensure_model(self, model: str) -> None:
+        try:
+            resp = self._client.get("/api/tags")
+        except httpx.ConnectError as exc:
+            raise self._offline("cannot connect") from exc
+        except httpx.TimeoutException as exc:
+            raise self._offline("connection timed out") from exc
+        if resp.status_code != 200:
+            raise self._offline(f"/api/tags returned HTTP {resp.status_code}")
+        names = {m.get("name", "") for m in resp.json().get("models", [])}
+        if model not in names and f"{model}:latest" not in names:
+            raise ModelNotFoundError(
+                f"Model '{model}' is not pulled on {self.base_url}. Run: ollama pull {model}"
+            )
+
+    def chat(
+        self,
+        *,
+        model: str,
+        system: str,
+        user: str,
+        schema: dict[str, Any] | None = None,
+        num_ctx: int = 8192,
+        temperature: float = 0.2,
+        keep_alive: str = "30m",
+    ) -> ChatResult:
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "stream": True,
+            "options": {"num_ctx": num_ctx, "temperature": temperature},
+            "keep_alive": keep_alive,
+        }
+        if schema is not None:
+            payload["format"] = schema
+        chunks: list[str] = []
+        final: dict[str, Any] = {}
+        start = time.perf_counter()
+        first_at: float | None = None
+        try:
+            with self._client.stream("POST", "/api/chat", json=payload) as resp:
+                if resp.status_code != 200:
+                    body = resp.read().decode("utf-8", errors="replace")[:400]
+                    if resp.status_code == 404:
+                        raise ModelNotFoundError(
+                            f"Model '{model}' not found on {self.base_url}. Run: ollama pull {model}"
+                        )
+                    raise OllamaError(f"Ollama returned HTTP {resp.status_code}: {body}")
+                for line in resp.iter_lines():
+                    if not line.strip():
+                        continue
+                    data = json.loads(line)
+                    piece = data.get("message", {}).get("content", "")
+                    if piece:
+                        if first_at is None:
+                            first_at = time.perf_counter()
+                        chunks.append(piece)
+                    if data.get("done"):
+                        final = data
+        except httpx.ConnectError as exc:
+            raise self._offline("cannot connect") from exc
+        except httpx.TimeoutException as exc:
+            raise self._offline(f"no data for {self._read_timeout:.0f}s mid-generation (remote host slow?)") from exc
+        except json.JSONDecodeError as exc:
+            raise OllamaError(f"Unexpected non-JSON streaming response from Ollama: {exc}") from exc
+
+        end = time.perf_counter()
+        stats = RunStats(
+            ttft_ms=int(((first_at or end) - start) * 1000),
+            total_ms=int((end - start) * 1000),
+            prompt_tokens=int(final.get("prompt_eval_count") or 0),
+            eval_tokens=int(final.get("eval_count") or 0),
+            load_ms=int((final.get("load_duration") or 0) / 1e6),
+        )
+        return ChatResult(content="".join(chunks), stats=stats)
+
+    def chat_structured(
+        self,
+        *,
+        model: str,
+        system: str,
+        user: str,
+        response_model: type[T],
+        num_ctx: int = 8192,
+        keep_alive: str = "30m",
+    ) -> tuple[T, RunStats, int]:
+        """Validate against a Pydantic model via Ollama `format` (JSON schema).
+
+        Guardrail G2: one corrective retry on malformed output, then a clean
+        StructuredOutputError. Returns (validated, stats_of_success, attempts).
+        """
+        last_error = ""
+        for attempt in (1, 2):
+            sys_prompt = system
+            if attempt == 2:
+                sys_prompt += (
+                    "\nYour previous reply was invalid. Return ONLY a JSON object matching"
+                    " the required schema. No prose, no markdown fences, no commentary."
+                )
+            result = self.chat(
+                model=model,
+                system=sys_prompt,
+                user=user,
+                schema=response_model.model_json_schema(),
+                num_ctx=num_ctx,
+                keep_alive=keep_alive,
+            )
+            try:
+                return response_model.model_validate_json(result.content), result.stats, attempt
+            except ValidationError as exc:
+                last_error = str(exc).splitlines()[0][:200]
+        raise StructuredOutputError(
+            f"Local model '{model}' returned invalid structured output twice ({last_error}). "
+            "Try a smaller diff/log, or pin a stronger router model in config."
+        )
+

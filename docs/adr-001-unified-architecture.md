@@ -96,8 +96,8 @@ replays attach the latest compressed handoff pack. Proxy binds 127.0.0.1 only.
 |---|---|---|
 | 0 | Scaffold (uv, Typer, pydantic, pytest, ruff) | Done |
 | 1 | State & handoff protocol: `init`, `status`, `handoff update`, `validate` | Done (this commit) |
-| 2 | Ollama compressor CLI: `compress diff`, `compress log`, `handoff generate`; `compression_runs` telemetry | Next |
-| 3 | OpenAI-compatible proxy, Tier 0/1/2 router, `@tag` overrides, 429/85% failover (API keys) | Planned |
+| 2 | Ollama compressor CLI: `compress diff`, `compress log`, `handoff generate`; `compression_runs` telemetry | Done |
+| 3 | OpenAI-compatible proxy, Tier 0/1/2 router, `@tag` overrides, 429/85% failover (API keys) | Next |
 | 4 | MCP server + minimal status dashboard | Planned |
 
 ### D8 — Dual-stack presets (locked)
@@ -128,10 +128,34 @@ therefore not counted as new work either.
   state-only commits never trigger staleness (D9).
 - Full test suite passes **offline** (no Ollama, no network, no credentials).
 
-## 4. Deferred to Phase 2+
+## 4. Phase 2 decisions (implemented)
 
-`compress diff` / `compress log` / `handoff generate` (llama3.2:3b, `num_ctx`
-8k, budget 1200 tokens, review-by-default with `--yes` to overwrite);
-`compression_runs` SQLite telemetry; TTFT < 1.5 s triage benchmark; semantic
-caching is post-MVP.
+- **Streaming client (G3):** `read_timeout` = max silence *between* NDJSON chunks
+  (60 s), never total wall time — a 41.6 s cold model load on the GTX 1060 proved
+  non-streaming timeouts would abort legitimate runs. Streaming also yields true
+  TTFT (time to first chunk) plus final-chunk token/duration stats.
+- **Structured output (G2):** Ollama native `format` = Pydantic `model_json_schema()`
+  (probe-verified on `llama3.2:3b`), field caps + `enforce_budget` backstop for the
+  1,200-token output budget, one corrective retry then clean `StructuredOutputError`.
+- **Noise filtering (G1):** `.ai-context/`, lockfiles (`uv.lock`, `package-lock.json`,
+  `pnpm-lock.yaml`, `yarn.lock`), binary chunks, `.min.js/.min.css` excluded before
+  the model sees anything; deterministic per-file truncation (sorted by path,
+  line-level cuts, omission notes, `max_files=40`, hard budget guarantee).
+  Token estimate = `ceil(chars/4)` (documented heuristic, no tokenizer dep).
+- **Telemetry (G4):** `.ai-context/local/telemetry.db` → `compression_runs`
+  (kind, model, status, prompt/eval tokens, est. input tokens, ttft/total ms,
+  error). Success *and* failure rows; `status` shows the ROI line for ok runs.
+- **`handoff generate`:** writes the brief to the auto-owned `ai_brief` state field
+  rendered as `## AI Diff Brief (auto)` — human-owned fields are never modified
+  (supersedes the earlier "fill empty human fields" idea; strictly safer).
+- **`hook install`:** opt-in, marker-checked, non-blocking post-commit reminder.
+- All client tests run offline via `httpx.MockTransport`.
+
+## 5. Deferred to Phase 3+
+
+OpenAI-compatible proxy, Tier 0/1/2 routing with `@local/@gemini/@claude`
+overrides, pre-flight pruning on Tier 2 dispatch, 429/85% failover chain
+(`claude → gemini → local-degraded`), `request_log`/`provider_windows`/
+`cooldowns`/`savings_daily` tables, MCP server, status dashboard, semantic
+caching (post-MVP).
 

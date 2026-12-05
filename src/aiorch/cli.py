@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import cast
 
 import typer
 from rich.console import Console
 from rich.panel import Panel
 
+from aiorch.compress.diff_compressor import run_diff_compression
+from aiorch.compress.log_compressor import run_log_compression
+from aiorch.compress.ollama_client import OllamaError
+from aiorch.compress.schemas import DiffSummary, render_diff_brief, render_log_brief
+from aiorch.compress.service import CompressionOutcome, CompressorInputError
 from aiorch.config import write_global_config
 from aiorch.state import gitinfo
+from aiorch.state.gitinfo import GitError
 from aiorch.state.schema import SessionState, Stack
 from aiorch.state.store import (
     StateError,
@@ -21,6 +28,7 @@ from aiorch.state.store import (
     save_state,
     validate_context,
 )
+from aiorch.telemetry.db import roi_summary
 
 app = typer.Typer(
     name="ai-wrap",
@@ -97,6 +105,9 @@ def status(path: Path = typer.Option(Path("."), help="Repository root.")) -> Non
     else:
         console.print("[green]Handoff is fresh[/green] (HEAD matches last update).")
     console.print(f"Working tree: {len(dirty)} uncommitted change(s), captured in HANDOFF.md.")
+    roi = roi_summary(root)
+    if roi:
+        console.print(f"[dim]Local compression: {roi}[/dim]")
 
 
 @handoff_app.command("update")
@@ -139,3 +150,127 @@ def validate(path: Path = typer.Option(Path("."), help="Repository root.")) -> N
             console.print(f"[red]✗[/red] {issue}")
         raise typer.Exit(1)
     console.print("[green]✓[/green] .ai-context/ is valid: schema OK, all 7 handoff sections present.")
+
+
+compress_app = typer.Typer(help="Local Ollama compression (Phase 2). No cloud calls.", no_args_is_help=True)
+app.add_typer(compress_app, name="compress")
+hook_app = typer.Typer(help="Optional git hook helpers.", no_args_is_help=True)
+app.add_typer(hook_app, name="hook")
+
+
+def _print_metrics(outcome: CompressionOutcome) -> None:
+    s = outcome.stats
+    ratio = (outcome.input_est_tokens / s.eval_tokens) if s.eval_tokens else 0.0
+    console.print(
+        f"\n[dim]{outcome.model} · ttft {s.ttft_ms / 1000:.2f}s · total {s.total_ms / 1000:.1f}s · "
+        f"in≈{outcome.input_est_tokens:,} tok → out {s.eval_tokens} tok ({ratio:.1f}x) · "
+        f"attempts {outcome.attempts}[/dim]"
+    )
+
+
+@compress_app.command("diff")
+def compress_diff_cmd(
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    staged: bool = typer.Option(False, "--staged", help="Compress the staged diff (git diff --cached)."),
+    ref: str | None = typer.Option(None, "--ref", help="Git ref range, e.g. HEAD~1..HEAD."),
+    model: str | None = typer.Option(None, help="Override the profile's router model."),
+) -> None:
+    """Compress a git diff into a structured handoff digest using a local model."""
+    try:
+        outcome = run_diff_compression(path.resolve(), staged=staged, ref=ref, model_override=model)
+    except (OllamaError, CompressorInputError, GitError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    console.print(render_diff_brief(cast(DiffSummary, outcome.summary), notes=outcome.notes))
+    _print_metrics(outcome)
+
+
+@compress_app.command("log")
+def compress_log_cmd(
+    source: Path = typer.Argument(..., help="Log file to analyze, or '-' to read stdin."),
+    path: Path = typer.Option(Path("."), help="Repository root (for config/telemetry)."),
+    model: str | None = typer.Option(None, help="Override the profile's router model."),
+) -> None:
+    """Compress a build/test log into root-cause candidates and fix options."""
+    try:
+        log_text = sys.stdin.read() if str(source) == "-" else source.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        console.print(f"[red]Cannot read log file {source}: {exc}[/red]")
+        raise typer.Exit(1) from None
+    try:
+        outcome = run_log_compression(path.resolve(), log_text, model_override=model)
+    except (OllamaError, CompressorInputError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    console.print(render_log_brief(outcome.summary))  # type: ignore[arg-type]
+    for note in outcome.notes:
+        console.print(f"[dim]{note}[/dim]")
+    _print_metrics(outcome)
+
+@handoff_app.command("generate")
+def handoff_generate(
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    ref: str | None = typer.Option(None, "--ref", help="Git ref range, e.g. HEAD~1..HEAD."),
+    model: str | None = typer.Option(None, help="Override the profile's router model."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Store without interactive confirmation."),
+) -> None:
+    """Draft an AI Diff Brief from a diff and store it in HANDOFF.md.
+
+    Human-owned fields are NEVER modified; the brief lands in the auto-owned
+    'AI Diff Brief' section. Interactive runs preview and confirm first.
+    """
+    root = path.resolve()
+    state = _load_or_exit(root)
+    try:
+        outcome = run_diff_compression(root, ref=ref, model_override=model)
+    except (OllamaError, CompressorInputError, GitError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    brief = render_diff_brief(cast(DiffSummary, outcome.summary), notes=outcome.notes)
+    console.print(Panel(brief, title="AI Diff Brief — preview"))
+    if sys.stdin.isatty() and not yes and not typer.confirm("Store this brief in HANDOFF.md?", default=True):
+        console.print("Aborted; state unchanged.")
+        return
+    state.ai_brief = brief
+    state, _ = refresh_git_facts(state, root, append_commits=False)
+    save_state(root, state)
+    console.print(f"[green]Stored[/green] AI Diff Brief in {handoff_path(root)} (human fields untouched).")
+    _print_metrics(outcome)
+
+
+HOOK_MARKER = "# ai-wrap-post-commit-reminder"
+HOOK_BODY = (
+    "#!/bin/sh\n"
+    + HOOK_MARKER
+    + "\n# Non-blocking staleness reminder; installed by `ai-wrap hook install`.\n"
+    + "command -v ai-wrap >/dev/null 2>&1 && ai-wrap status 2>/dev/null | tail -n 3 || true\n"
+    + "exit 0\n"
+)
+
+
+@hook_app.command("install")
+def hook_install(path: Path = typer.Option(Path("."), help="Repository root.")) -> None:
+    """Install a non-blocking post-commit staleness reminder (opt-in)."""
+    target = path.resolve() / ".git" / "hooks" / "post-commit"
+    if not target.parent.is_dir():
+        console.print("[red]Not a git repository (no .git/hooks directory).[/red]")
+        raise typer.Exit(1)
+    if target.exists() and HOOK_MARKER not in target.read_text(encoding="utf-8", errors="replace"):
+        console.print("[yellow]Existing post-commit hook left untouched.[/yellow]")
+        return
+    target.write_text(HOOK_BODY, encoding="utf-8")
+    target.chmod(0o755)
+    console.print(f"[green]Installed[/green] {target} (non-blocking; always exits 0).")
+
+
+@hook_app.command("remove")
+def hook_remove(path: Path = typer.Option(Path("."), help="Repository root.")) -> None:
+    """Remove the ai-wrap post-commit reminder (only if it carries our marker)."""
+    target = path.resolve() / ".git" / "hooks" / "post-commit"
+    if target.exists() and HOOK_MARKER in target.read_text(encoding="utf-8", errors="replace"):
+        target.unlink()
+        console.print(f"[green]Removed[/green] {target}")
+    else:
+        console.print("Nothing to remove (no ai-wrap hook installed).")
+
+
