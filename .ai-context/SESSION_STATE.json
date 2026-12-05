@@ -14,6 +14,10 @@
     {
       "description": "feat: clean 400 on malformed JSON + phase 3 docs/closeout",
       "commit": "d1794fb"
+    },
+    {
+      "description": "feat: phase 4 — MCP stdio server + zero-build status dashboard (MVP complete)",
+      "commit": "5ea7e79"
     }
   ],
   "active_working_set": [],
@@ -22,8 +26,13 @@
   "active_provider": "local",
   "ai_brief": "**Intent:** Add Phase 2 compression\n\n**Key changes:**\n- `src/aiorch/cli.py` - wire compress commands\n\n**Risks:**\n- _None reported._\n\n**Verify with:** uv run pytest\n\n**Input filtering:** truncated README.md (27 lines) to fit input budget; truncated docs/adr-001-unified-architecture.md (40 lines) to fit input budget; truncated src/aiorch/cli.py (161 lines) to fit input budget; truncated src/aiorch/compress/diff_compressor.py (89 lines) to fit input budget; truncated src/aiorch/compress/filtering.py (110 lines) to fit input budget; truncated src/aiorch/compress/log_compressor.py (67 lines) to fit input budget; truncated src/aiorch/compress/ollama_client.py (175 lines) to fit input budget; truncated src/aiorch/compress/schemas.py (44 lines) to fit input budget; truncated src/aiorch/compress/service.py (10 lines) to fit input budget; truncated src/aiorch/config.py (4 lines) to fit input budget; truncated src/aiorch/state/store.py (2 lines) to fit input budget; truncated src/aiorch/telemetry/db.py (74 lines) to fit input budget; truncated tests/conftest.py (34 lines) to fit input budget; truncated tests/test_compress_cli.py (86 lines) to fit input budget; truncated tests/test_filtering.py (60 lines) to fit input budget; truncated tests/test_ollama_client.py (85 lines) to fit input budget; truncated tests/test_telemetry.py (4 lines) to fit input budget",
   "branch": "main",
-  "head_sha": "fe7dc51a7a32fbe543af6cac05b1e809992cc148",
+  "head_sha": "5ea7e798276f0befb2d9b5296b6fb3d7b7ea7cd4",
   "recent_commits": [
+    {
+      "sha": "5ea7e79",
+      "subject": "feat: phase 4 — MCP stdio server + zero-build status dashboard (MVP complete)",
+      "date": "2026-12-05"
+    },
     {
       "sha": "fe7dc51",
       "subject": "docs: refresh handoff after phase 3 closeout",
@@ -43,62 +52,8 @@
       "sha": "7524f70",
       "subject": "docs: AI diff brief + phase 2 closeout",
       "date": "2026-12-05"
-    },
-    {
-      "sha": "59c125a",
-      "subject": "fix: cp1252-safe CLI output + line-anchored binary detection",
-      "date": "2026-12-05"
     }
   ],
-  "working_tree_changes": [
-    {
-      "status": " M",
-      "path": "README.md"
-    },
-    {
-      "status": " M",
-      "path": "docs/adr-001-unified-architecture.md"
-    },
-    {
-      "status": " M",
-      "path": "pyproject.toml"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/cli.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/config.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/proxy/app.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/telemetry/db.py"
-    },
-    {
-      "status": "??",
-      "path": "src/aiorch/mcp/"
-    },
-    {
-      "status": "??",
-      "path": "src/aiorch/proxy/dashboard.py"
-    },
-    {
-      "status": "??",
-      "path": "src/aiorch/status.py"
-    },
-    {
-      "status": "??",
-      "path": "tests/test_dashboard.py"
-    },
-    {
-      "status": "??",
-      "path": "tests/test_mcp_server.py"
-    }
-  ],
-  "updated_at": "2026-12-05T17:44:07.629937Z"
+  "working_tree_changes": [],
+  "updated_at": "2026-12-05T17:44:09.172946Z"
 }
