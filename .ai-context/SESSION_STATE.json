@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "project": {
+    "name": "ai-wrap",
+    "stack": "python"
+  },
+  "current_objective": "Phase 2: Ollama-powered diff/log compressor CLI",
+  "guardrails": [],
+  "completed_steps": [],
+  "active_working_set": [],
+  "known_issues": [],
+  "next_action": "Implement compress/ollama_client.py (httpx, num_ctx, token counts), then ai-wrap compress diff against llama3.2:latest",
+  "active_provider": "local",
+  "branch": "main",
+  "head_sha": "1b53c5aa3412f0a460b1b242d82817ff3b38045c",
+  "recent_commits": [
+    {
+      "sha": "1b53c5a",
+      "subject": "feat: phase 0+1 — scaffold and .ai-context state & handoff protocol",
+      "date": "2026-12-05"
+    }
+  ],
+  "working_tree_changes": [
+    {
+      "status": "??",
+      "path": ".ai-context/"
+    }
+  ],
+  "updated_at": "2026-12-05T11:06:08.870287Z"
+}

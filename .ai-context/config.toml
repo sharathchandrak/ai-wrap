@@ -1,0 +1,6 @@
+stack = "python"
+# profile = "12gb"  # optional per-repo override
+
+[compression]
+budget_tokens = 1200
+num_ctx = 8192
