@@ -37,6 +37,7 @@ def test_compress_diff_success_and_roi(git_repo: Path, diff_client: OllamaClient
     assert result.exit_code == 0, result.output
     assert "Add Phase 2 compression" in result.output
     assert "attempts 1" in result.output
+    result.output.encode("cp1252")  # regression: legacy Windows console must not crash
     roi = roi_summary(git_repo)
     assert roi is not None and "1 run(s)" in roi
 

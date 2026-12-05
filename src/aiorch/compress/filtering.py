@@ -48,7 +48,12 @@ def split_diff(diff_text: str) -> list[DiffFile]:
         nonlocal current, path
         if current and path:
             patch = "\n".join(current).rstrip() + "\n"
-            binary = "GIT binary patch" in patch or "Binary files" in patch
+            # Line-anchored detection: source code that merely *mentions* these
+            # markers (e.g. this module's own tests) must not count as binary.
+            binary = any(
+                line == "GIT binary patch" or (line.startswith("Binary files ") and line.endswith(" differ"))
+                for line in patch.splitlines()
+            )
             files.append(DiffFile(path=path, patch=patch, is_binary=binary))
         current = []
 

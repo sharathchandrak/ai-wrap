@@ -59,7 +59,7 @@ def enforce_budget(summary: DiffSummary | LogSummary, budget_tokens: int) -> Dif
 def render_diff_brief(summary: DiffSummary, *, notes: list[str] | None = None) -> str:
     """Markdown rendering used by the CLI and HANDOFF.md's AI Diff Brief section."""
     lines = [f"**Intent:** {summary.intent}", "", "**Key changes:**"]
-    lines += [f"- `{f.path}` — {f.change}" for f in summary.files] or ["- _None reported._"]
+    lines += [f"- `{f.path}` - {f.change}" for f in summary.files] or ["- _None reported._"]
     lines += ["", "**Risks:**"]
     lines += [f"- {r}" for r in summary.risks] or ["- _None reported._"]
     if summary.test_notes:
@@ -71,7 +71,7 @@ def render_diff_brief(summary: DiffSummary, *, notes: list[str] | None = None) -
 
 def render_log_brief(summary: LogSummary) -> str:
     lines = [f"**Severity:** {summary.severity}", "", "**Root-cause candidates:**"]
-    lines += [f"- {h.cause}" + (f" — evidence: {h.evidence}" if h.evidence else "") for h in summary.root_causes] or [
+    lines += [f"- {h.cause}" + (f" - evidence: {h.evidence}" if h.evidence else "") for h in summary.root_causes] or [
         "- _None identified._"
     ]
     lines += ["", "**Fix options:**"]

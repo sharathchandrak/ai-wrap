@@ -67,6 +67,14 @@ def test_all_noise_yields_empty_text() -> None:
     assert result.text.strip() == ""
 
 
+def test_source_mentioning_binary_marker_is_not_binary() -> None:
+    """Regression: code containing the literal 'Binary files' phrase is NOT binary."""
+    patch = patch_for("src/filtering.py") + '+marker = "Binary files a/x.bin and b/x.bin differ"\n'
+    result = filter_and_truncate(split_diff(patch))
+    assert result.kept_paths == ["src/filtering.py"]
+    assert not any("binary file" in n for n in result.notes)
+
+
 def test_log_truncation_keeps_head_and_tail() -> None:
     text = "START\n" + ("filler line\n" * 5000) + "END-STACK-TRACE\n"
     truncated, notes = truncate_log(text, budget_tokens=100)

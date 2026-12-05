@@ -89,7 +89,7 @@ def status(path: Path = typer.Option(Path("."), help="Repository root.")) -> Non
         f"[bold]Completed steps:[/bold] {len(state.completed_steps)}",
     ]
     for issue in state.known_issues:
-        body.append(f"  [red]•[/red] {issue}")
+        body.append(f"  [red]-[/red] {issue}")
     console.print(Panel("\n".join(body), title=f"{state.project.name} ({state.project.stack.value})"))
 
     if not gitinfo.is_git_repo(root):
@@ -136,7 +136,7 @@ def handoff_update(
     save_state(root, state)
     console.print(
         f"[green]Updated[/green] {handoff_path(root)}\n"
-        f"  {appended} commit(s) appended to completed steps · "
+        f"  {appended} commit(s) appended to completed steps | "
         f"{len(state.working_tree_changes)} working tree change(s) captured."
     )
 
@@ -147,9 +147,9 @@ def validate(path: Path = typer.Option(Path("."), help="Repository root.")) -> N
     issues = validate_context(path.resolve())
     if issues:
         for issue in issues:
-            console.print(f"[red]✗[/red] {issue}")
+            console.print(f"[red]X[/red] {issue}")
         raise typer.Exit(1)
-    console.print("[green]✓[/green] .ai-context/ is valid: schema OK, all 7 handoff sections present.")
+    console.print("[green]OK[/green] .ai-context/ is valid: schema OK, all 7 handoff sections present.")
 
 
 compress_app = typer.Typer(help="Local Ollama compression (Phase 2). No cloud calls.", no_args_is_help=True)
@@ -162,8 +162,8 @@ def _print_metrics(outcome: CompressionOutcome) -> None:
     s = outcome.stats
     ratio = (outcome.input_est_tokens / s.eval_tokens) if s.eval_tokens else 0.0
     console.print(
-        f"\n[dim]{outcome.model} · ttft {s.ttft_ms / 1000:.2f}s · total {s.total_ms / 1000:.1f}s · "
-        f"in≈{outcome.input_est_tokens:,} tok → out {s.eval_tokens} tok ({ratio:.1f}x) · "
+        f"\n[dim]{outcome.model} | ttft {s.ttft_ms / 1000:.2f}s | total {s.total_ms / 1000:.1f}s | "
+        f"in~{outcome.input_est_tokens:,} tok -> out {s.eval_tokens} tok ({ratio:.1f}x) | "
         f"attempts {outcome.attempts}[/dim]"
     )
 
@@ -227,7 +227,7 @@ def handoff_generate(
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None
     brief = render_diff_brief(cast(DiffSummary, outcome.summary), notes=outcome.notes)
-    console.print(Panel(brief, title="AI Diff Brief — preview"))
+    console.print(Panel(brief, title="AI Diff Brief - preview"))
     if sys.stdin.isatty() and not yes and not typer.confirm("Store this brief in HANDOFF.md?", default=True):
         console.print("Aborted; state unchanged.")
         return
