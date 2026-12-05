@@ -20,3 +20,23 @@ def collect_diff(root: Path, *, staged: bool = False, ref: str | None = None) ->
     if staged:
         return git_text(["diff", "--cached"], root)
     return git_text(["diff", "HEAD"], root)
+
+
+def collect_stat(root: Path, *, staged: bool = False, ref: str | None = None, max_lines: int = 200) -> str:
+    """``git diff --stat`` for the same selection: complete, deterministic file list.
+
+    Prepended to the compressor prompt so even a 3B model knows every changed
+    file (with line counts) when the patches themselves are filtered/truncated.
+    """
+    args = ["diff", "--stat"]
+    if ref:
+        args.append(ref)
+    elif staged:
+        args.append("--cached")
+    else:
+        args.append("HEAD")
+    stat = git_text(args, root).strip()
+    lines = stat.splitlines()
+    if len(lines) > max_lines:
+        lines = lines[:max_lines] + [f"... ({len(lines) - max_lines} stat lines omitted by ai-wrap)"]
+    return "\n".join(lines)

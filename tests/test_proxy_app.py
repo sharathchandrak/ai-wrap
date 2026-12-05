@@ -1,0 +1,189 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+import httpx
+from fastapi.testclient import TestClient
+
+from aiorch.config import GlobalConfig, ProviderConfig
+from aiorch.proxy.adapters.factory import build_adapters
+from aiorch.proxy.app import create_app
+from aiorch.state.store import init_context, load_state, save_state
+from aiorch.telemetry.db import db_path, get_cooldown, record_request
+
+OPENAI_OK = {
+    "id": "chat-1",
+    "object": "chat.completion",
+    "choices": [{"index": 0, "message": {"role": "assistant", "content": "gemini ok"}, "finish_reason": "stop"}],
+    "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
+}
+ANTHROPIC_OK = {
+    "id": "msg_1",
+    "model": "claude-test",
+    "content": [{"type": "text", "text": "claude ok"}],
+    "stop_reason": "end_turn",
+    "usage": {"input_tokens": 10, "output_tokens": 4},
+}
+SSE_OK = (
+    'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m",'
+    '"choices":[{"index":0,"delta":{"role":"assistant","content":"Hel"},"finish_reason":null}]}\n\n'
+    'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m",'
+    '"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}\n\n'
+    "data: [DONE]\n\n"
+)
+
+
+def _cfg(**routing) -> GlobalConfig:
+    return GlobalConfig(
+        routing={"preset": "max_quality", **routing},
+        providers={
+            "claude": ProviderConfig(adapter="anthropic", model="claude-test", priority=10),
+            "gemini": ProviderConfig(adapter="gemini", model="gemini-test", priority=20),
+        },
+    )
+
+
+def _client(root: Path, handlers: dict, cfg: GlobalConfig) -> tuple[TestClient, dict]:
+    calls: dict[str, list] = {name: [] for name in handlers}
+
+    def wrap(name, fn):
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls[name].append(request)
+            return fn(request)
+
+        return handler
+
+    transports = {name: httpx.MockTransport(wrap(name, fn)) for name, fn in handlers.items()}
+    adapters = build_adapters(cfg, transports=transports)
+    return TestClient(create_app(root, adapters=adapters, global_cfg=cfg)), calls
+
+
+def _ok_json(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, json=OPENAI_OK)
+
+
+def test_health_and_models(tmp_path: Path) -> None:
+    client, _ = _client(tmp_path, {"local": _ok_json}, _cfg())
+    health = client.get("/health").json()
+    assert health["status"] == "ok"
+    assert set(health["providers"]) == {"local", "claude", "gemini"}
+    models = client.get("/v1/models").json()["data"]
+    ids = {m["id"] for m in models}
+    assert {"local", "claude", "gemini", "claude-test", "gemini-test"} <= ids
+
+
+def test_reactive_429_failover_to_next_provider(tmp_path: Path) -> None:
+    def claude_down(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, json={"error": "rate limited"}, headers={"retry-after": "7"})
+
+    client, calls = _client(tmp_path, {"claude": claude_down, "gemini": _ok_json}, _cfg())
+    resp = client.post(
+        "/v1/chat/completions",
+        json={"model": "generic", "messages": [{"role": "user", "content": "design a system"}]},
+    )
+    assert resp.status_code == 200
+    assert resp.headers["x-ai-wrap-provider"] == "gemini"
+    assert resp.json()["choices"][0]["message"]["content"] == "gemini ok"
+    assert len(calls["claude"]) == 1 and len(calls["gemini"]) == 1
+    assert get_cooldown(tmp_path, "claude") is not None
+
+    with sqlite3.connect(db_path(tmp_path)) as conn:
+        rows = conn.execute("SELECT provider, status, failover_from FROM request_log ORDER BY id").fetchall()
+    assert ("claude", 429, None) in rows
+    assert ("gemini", 200, "claude") in rows
+
+
+def test_proactive_85_percent_cap_reroutes_without_calling(tmp_path: Path) -> None:
+    cfg = _cfg()
+    cfg.providers["claude"].hourly_request_cap = 1  # already exhausted -> >=85%
+    record_request(tmp_path, provider="claude", status=200)
+
+    def claude_should_not_run(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("claude must be skipped proactively")
+
+    client, calls = _client(tmp_path, {"claude": claude_should_not_run, "gemini": _ok_json}, cfg)
+    resp = client.post(
+        "/v1/chat/completions",
+        json={"model": "generic", "messages": [{"role": "user", "content": "design a system"}]},
+    )
+    assert resp.status_code == 200
+    assert resp.headers["x-ai-wrap-provider"] == "gemini"
+    assert calls["claude"] == []
+
+
+def _ok_with(text: str):
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(json.dumps(OPENAI_OK))
+        body["choices"][0]["message"]["content"] = text
+        return httpx.Response(200, json=body)
+
+    return handler
+
+
+def test_tag_is_stripped_and_forces_provider(tmp_path: Path) -> None:
+    client, calls = _client(tmp_path, {"gemini": _ok_json, "local": _ok_with("local ok")}, _cfg())
+    resp = client.post(
+        "/v1/chat/completions",
+        json={"model": "generic", "messages": [{"role": "user", "content": "@gemini say hi UNIQUEPAYLOAD"}]},
+    )
+    assert resp.status_code == 200
+    assert resp.headers["x-ai-wrap-provider"] == "gemini"
+    upstream = json.loads(calls["gemini"][0].content)
+    assert upstream["messages"][0]["content"] == "say hi UNIQUEPAYLOAD"  # tag removed
+    assert upstream["model"] == "gemini-test"
+
+    # Privacy: neither the prompt payload nor keys may appear in telemetry.
+    with sqlite3.connect(db_path(tmp_path)) as conn:
+        dump = " ".join(str(r) for r in conn.execute("SELECT * FROM request_log").fetchall())
+    assert "UNIQUEPAYLOAD" not in dump
+    assert "secret" not in dump
+
+
+def test_streaming_sse_passthrough_and_metering(tmp_path: Path) -> None:
+    def sse_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=SSE_OK.encode(), headers={"content-type": "text/event-stream"})
+
+    client, _ = _client(tmp_path, {"local": sse_handler}, _cfg())
+    with client.stream(
+        "POST",
+        "/v1/chat/completions",
+        json={"model": "local", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+    ) as resp:
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/event-stream")
+        body = "".join(resp.iter_text())
+    assert "Hel" in body
+    assert body.rstrip().endswith("data: [DONE]")
+    with sqlite3.connect(db_path(tmp_path)) as conn:
+        row = conn.execute(
+            "SELECT provider, prompt_tokens, completion_tokens FROM request_log ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    assert row == ("local", 3, 2)  # usage recovered from the stream's final chunk
+
+
+def test_handoff_injection_on_switch_and_no_duplicate(tmp_path: Path) -> None:
+    init_context(tmp_path)
+    state = load_state(tmp_path)
+    state.ai_brief = "BRIEF-CONTENT-123"
+    save_state(tmp_path, state)
+
+    def claude_ok(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=ANTHROPIC_OK)
+
+    client, calls = _client(tmp_path, {"claude": claude_ok}, _cfg())
+    payload = {"model": "generic", "messages": [{"role": "user", "content": "continue the work"}]}
+
+    resp1 = client.post("/v1/chat/completions", json=payload)
+    assert resp1.status_code == 200
+    assert resp1.json()["choices"][0]["message"]["content"] == "claude ok"  # translated upstream
+    body1 = json.loads(calls["claude"][0].content)
+    assert "<ai-wrap-handoff" in body1.get("system", "")
+    assert "BRIEF-CONTENT-123" in body1["system"]
+    assert load_state(tmp_path).active_provider == "claude"  # switch recorded
+
+    resp2 = client.post("/v1/chat/completions", json=payload)
+    assert resp2.status_code == 200
+    body2 = json.loads(calls["claude"][1].content)
+    assert "system" not in body2  # same provider now: no duplicate injection

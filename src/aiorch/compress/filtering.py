@@ -60,7 +60,7 @@ def split_diff(diff_text: str) -> list[DiffFile]:
     for line in diff_text.splitlines():
         if line.startswith("diff --git "):
             flush()
-            match = re.match(r'diff --git a/(.*?) b/(.*)$', line)
+            match = re.match(r"diff --git a/(.*?) b/(.*)$", line)
             path = match.group(2) if match else line
         current.append(line)
     flush()
@@ -93,9 +93,7 @@ def _truncate_patch(patch: str, token_share: int) -> tuple[str, int]:
     return patch, 0
 
 
-def filter_and_truncate(
-    files: list[DiffFile], *, input_budget_tokens: int = 6000, max_files: int = 40
-) -> FilteredDiff:
+def filter_and_truncate(files: list[DiffFile], *, input_budget_tokens: int = 6000, max_files: int = 40) -> FilteredDiff:
     notes: list[str] = []
     kept: list[DiffFile] = []
     for f in sorted(files, key=lambda f: f.path):

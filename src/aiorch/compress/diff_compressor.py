@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import cast
 
-from aiorch.compress.diffsource import collect_diff
+from aiorch.compress.diffsource import collect_diff, collect_stat
 from aiorch.compress.filtering import FilteredDiff, filter_and_truncate, split_diff
 from aiorch.compress.ollama_client import OllamaClient, OllamaError
 from aiorch.compress.schemas import DiffSummary, enforce_budget
@@ -28,11 +28,15 @@ risks: concrete regression risks introduced (empty list if none).
 test_notes: what to run to verify the change (deterministic commands if obvious)."""
 
 
-def _user_prompt(filtered: FilteredDiff) -> str:
+def _user_prompt(filtered: FilteredDiff, stat: str) -> str:
     notes = "\n".join(f"- {n}" for n in filtered.notes) or "- none"
+    stat_block = stat or "(no stat available)"
     return (
         "Compress this git diff into the required JSON handoff digest.\n\n"
-        f"Filtering notes:\n{notes}\n\nDIFF:\n{filtered.text}"
+        "COMPLETE FILE LIST (git diff --stat, every changed file with line counts):\n"
+        f"{stat_block}\n\n"
+        f"Filtering notes (patches below were filtered/truncated for budget):\n{notes}\n\n"
+        f"DIFF PATCHES:\n{filtered.text}"
     )
 
 
@@ -50,16 +54,13 @@ def run_diff_compression(
 
     raw = collect_diff(root, staged=staged, ref=ref)
     if not raw.strip():
-        raise CompressorInputError(
-            "No diff to compress (clean working tree?). Use --staged or --ref A..B."
-        )
+        raise CompressorInputError("No diff to compress (clean working tree?). Use --staged or --ref A..B.")
+    stat = collect_stat(root, staged=staged, ref=ref)
     filtered = filter_and_truncate(
         split_diff(raw), input_budget_tokens=cfg.input_budget_tokens, max_files=cfg.max_files
     )
     if not filtered.text.strip():
-        raise CompressorInputError(
-            "Diff contains only excluded files (lockfiles / .ai-context / minified / binary)."
-        )
+        raise CompressorInputError("Diff contains only excluded files (lockfiles / .ai-context / minified / binary).")
 
     owns_client = client is None
     client = client or make_client()
@@ -69,7 +70,7 @@ def run_diff_compression(
             summary, stats, attempts = client.chat_structured(
                 model=model,
                 system=SYSTEM_PROMPT,
-                user=_user_prompt(filtered),
+                user=_user_prompt(filtered, stat),
                 response_model=DiffSummary,
                 num_ctx=cfg.num_ctx,
                 keep_alive=profile.keep_alive,

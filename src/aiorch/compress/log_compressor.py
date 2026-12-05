@@ -66,8 +66,11 @@ def run_log_compression(
             record_run(
                 root,
                 RunMetrics(
-                    kind="log", model=model, status="error",
-                    input_est_tokens=estimate_tokens(text), error=str(exc)[:300],
+                    kind="log",
+                    model=model,
+                    status="error",
+                    input_est_tokens=estimate_tokens(text),
+                    error=str(exc)[:300],
                 ),
             )
             raise
@@ -75,14 +78,22 @@ def run_log_compression(
         record_run(
             root,
             RunMetrics(
-                kind="log", model=model,
-                prompt_tokens=stats.prompt_tokens, eval_tokens=stats.eval_tokens,
-                input_est_tokens=estimate_tokens(text), ttft_ms=stats.ttft_ms, total_ms=stats.total_ms,
+                kind="log",
+                model=model,
+                prompt_tokens=stats.prompt_tokens,
+                eval_tokens=stats.eval_tokens,
+                input_est_tokens=estimate_tokens(text),
+                ttft_ms=stats.ttft_ms,
+                total_ms=stats.total_ms,
             ),
         )
         return CompressionOutcome(
-            summary=summary, stats=stats, model=model,
-            input_est_tokens=estimate_tokens(text), attempts=attempts, notes=notes,
+            summary=summary,
+            stats=stats,
+            model=model,
+            input_est_tokens=estimate_tokens(text),
+            attempts=attempts,
+            notes=notes,
         )
     finally:
         if owns_client:

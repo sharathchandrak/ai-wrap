@@ -15,7 +15,7 @@ from aiorch.compress.log_compressor import run_log_compression
 from aiorch.compress.ollama_client import OllamaError
 from aiorch.compress.schemas import DiffSummary, render_diff_brief, render_log_brief
 from aiorch.compress.service import CompressionOutcome, CompressorInputError
-from aiorch.config import write_global_config
+from aiorch.config import load_global_config, write_global_config
 from aiorch.state import gitinfo
 from aiorch.state.gitinfo import GitError
 from aiorch.state.schema import SessionState, Stack
@@ -207,6 +207,7 @@ def compress_log_cmd(
         console.print(f"[dim]{note}[/dim]")
     _print_metrics(outcome)
 
+
 @handoff_app.command("generate")
 def handoff_generate(
     path: Path = typer.Option(Path("."), help="Repository root."),
@@ -274,3 +275,23 @@ def hook_remove(path: Path = typer.Option(Path("."), help="Repository root.")) -
         console.print("Nothing to remove (no ai-wrap hook installed).")
 
 
+@app.command()
+def serve(
+    path: Path = typer.Option(Path("."), help="Repo root whose .ai-context/ drives handoff injection + telemetry."),
+    host: str | None = typer.Option(None, help="Bind host (default 127.0.0.1; loopback only)."),
+    port: int | None = typer.Option(None, help="Bind port (default 8787)."),
+) -> None:
+    """Run the OpenAI-compatible localhost proxy (Phase 3)."""
+    import uvicorn
+
+    from aiorch.proxy.app import create_app
+
+    cfg = load_global_config()
+    bind_host = host or cfg.proxy.host
+    bind_port = port or cfg.proxy.port
+    if bind_host not in ("127.0.0.1", "localhost", "::1"):
+        console.print("[red]Refusing to bind a non-loopback host: the proxy is local-only by design.[/red]")
+        raise typer.Exit(1)
+    application = create_app(path.resolve(), global_cfg=cfg)
+    console.print(f"[green]ai-wrap proxy[/green] listening on http://{bind_host}:{bind_port} (Ctrl+C to stop)")
+    uvicorn.run(application, host=bind_host, port=bind_port, log_level="warning")

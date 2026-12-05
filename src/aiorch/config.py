@@ -47,10 +47,36 @@ def default_profiles() -> dict[str, ModelProfile]:
     }
 
 
+class ProxyConfig(BaseModel):
+    host: str = "127.0.0.1"  # never 0.0.0.0: local-only by design (ADR D5)
+    port: int = 8787
+
+
+class RoutingConfig(BaseModel):
+    preset: str = "balanced"  # max_quality | balanced | quota_saver
+    failover_threshold: float = 0.85  # proactive reroute at 85% of a rolling 60-min cap
+    inject_handoff: bool = True
+    local_fallback: bool = True  # terminal local-degraded hop after cloud providers
+    triage: bool = True  # llama3.2 classification only when heuristics are ambiguous
+
+
+class ProviderConfig(BaseModel):
+    adapter: str  # "anthropic" | "gemini" | "ollama"
+    base_url: str = ""  # optional override of the adapter default
+    model: str = ""
+    api_key_env: str = ""  # defaults: ANTHROPIC_API_KEY / GEMINI_API_KEY / none
+    hourly_request_cap: int = 0  # 0 = unlimited
+    hourly_token_cap: int = 0
+    priority: int = 100  # lower = preferred in the Tier 2 failover chain
+
+
 class GlobalConfig(BaseModel):
     default_profile: str = "6gb"
     ollama: OllamaConfig = Field(default_factory=OllamaConfig)
     profiles: dict[str, ModelProfile] = Field(default_factory=default_profiles)
+    proxy: ProxyConfig = Field(default_factory=ProxyConfig)
+    routing: RoutingConfig = Field(default_factory=RoutingConfig)
+    providers: dict[str, ProviderConfig] = Field(default_factory=dict)  # empty = local-only
 
     def profile(self, name: str | None = None) -> ModelProfile:
         key = name or self.default_profile

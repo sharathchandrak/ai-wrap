@@ -57,9 +57,7 @@ def test_malformed_output_retries_once_then_succeeds() -> None:
         return httpx.Response(200, content=ndjson([content]))
 
     client = _client(handler)
-    summary, _, attempts = client.chat_structured(
-        model="m", system="sys", user="usr", response_model=DiffSummary
-    )
+    summary, _, attempts = client.chat_structured(model="m", system="sys", user="usr", response_model=DiffSummary)
     client.close()
     assert attempts == 2 and calls["n"] == 2
     assert summary.intent == "Add Phase 2 compression"

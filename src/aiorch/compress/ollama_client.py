@@ -96,9 +96,7 @@ class OllamaClient:
             raise self._offline(f"/api/tags returned HTTP {resp.status_code}")
         names = {m.get("name", "") for m in resp.json().get("models", [])}
         if model not in names and f"{model}:latest" not in names:
-            raise ModelNotFoundError(
-                f"Model '{model}' is not pulled on {self.base_url}. Run: ollama pull {model}"
-            )
+            raise ModelNotFoundError(f"Model '{model}' is not pulled on {self.base_url}. Run: ollama pull {model}")
 
     def chat(
         self,
@@ -200,4 +198,3 @@ class OllamaClient:
             f"Local model '{model}' returned invalid structured output twice ({last_error}). "
             "Try a smaller diff/log, or pin a stronger router model in config."
         )
-

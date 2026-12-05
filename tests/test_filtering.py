@@ -10,8 +10,7 @@ from aiorch.compress.log_compressor import truncate_log
 
 def patch_for(path: str, body_lines: int = 5) -> str:
     header = (
-        f"diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\n"
-        f"--- a/{path}\n+++ b/{path}\n@@ -1,3 +1,3 @@\n"
+        f"diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\n--- a/{path}\n+++ b/{path}\n@@ -1,3 +1,3 @@\n"
     )
     return header + "\n".join(f"+line {i} of {path}" for i in range(body_lines)) + "\n"
 

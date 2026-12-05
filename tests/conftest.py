@@ -91,4 +91,3 @@ def mock_ollama_client(content: str | list[str] = VALID_DIFF_JSON) -> OllamaClie
         return httpx.Response(200, content=ndjson(chunks), headers={"Content-Type": "application/x-ndjson"})
 
     return OllamaClient(transport=httpx.MockTransport(handler))
-

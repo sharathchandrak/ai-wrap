@@ -71,9 +71,7 @@ def test_compress_diff_offline_is_clean_error(git_repo: Path, monkeypatch: pytes
 
 
 def test_compress_log_success(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        "aiorch.compress.log_compressor.make_client", lambda: mock_ollama_client(VALID_LOG_JSON)
-    )
+    monkeypatch.setattr("aiorch.compress.log_compressor.make_client", lambda: mock_ollama_client(VALID_LOG_JSON))
     _init(git_repo)
     log = git_repo / "build.log"
     log.write_text("Traceback ...\nModuleNotFoundError: No module named 'left-pad'\n", encoding="utf-8")
@@ -85,9 +83,10 @@ def test_compress_log_success(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -
 
 def test_handoff_generate_preserves_human_fields(git_repo: Path, diff_client: OllamaClient) -> None:
     _init(git_repo)
-    assert runner.invoke(
-        app, ["handoff", "update", "--path", str(git_repo), "--yes", "-o", "Human objective"]
-    ).exit_code == 0
+    assert (
+        runner.invoke(app, ["handoff", "update", "--path", str(git_repo), "--yes", "-o", "Human objective"]).exit_code
+        == 0
+    )
     _make_change(git_repo)
     result = runner.invoke(app, ["handoff", "generate", "--path", str(git_repo), "--yes"])
     assert result.exit_code == 0, result.output
@@ -116,3 +115,31 @@ def test_hook_install_and_remove(git_repo: Path) -> None:
     result = runner.invoke(app, ["hook", "remove", "--path", str(git_repo)])
     assert "Nothing to remove" in result.output  # foreign hook is not ours to delete
     assert hook.exists()
+
+
+def test_prompt_contains_complete_stat_file_list(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M3.0: even when patches are truncated, the full --stat list reaches the model."""
+    import json
+
+    from tests.conftest import ndjson
+
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "llama3.2:latest"}]})
+        payload = json.loads(request.content)
+        captured["user"] = payload["messages"][1]["content"]
+        return httpx.Response(200, content=ndjson(['{"intent":"x","files":[],"risks":[],"test_notes":""}']))
+
+    monkeypatch.setattr(
+        "aiorch.compress.diff_compressor.make_client",
+        lambda: OllamaClient(transport=httpx.MockTransport(handler)),
+    )
+    _init(git_repo)
+    _make_change(git_repo)
+    result = runner.invoke(app, ["compress", "diff", "--path", str(git_repo)])
+    assert result.exit_code == 0, result.output
+    assert "COMPLETE FILE LIST" in captured["user"]
+    assert "app.py" in captured["user"]  # stat line present
+    assert "1 file changed" in captured["user"]

@@ -1,0 +1,139 @@
+from __future__ import annotations
+
+import json
+
+import httpx
+
+from aiorch.proxy.adapters.anthropic import (
+    anthropic_sse_to_openai,
+    to_anthropic_request,
+    to_openai_response,
+)
+from aiorch.proxy.adapters.openai_compat import OpenAICompatAdapter
+
+
+def test_anthropic_request_translation_full() -> None:
+    payload = {
+        "model": "gpt-ignored",
+        "max_tokens": 512,
+        "temperature": 0.3,
+        "messages": [
+            {"role": "system", "content": "You are careful."},
+            {"role": "user", "content": "Run the tool"},
+            {
+                "role": "assistant",
+                "content": "Calling now",
+                "tool_calls": [
+                    {"id": "call_1", "type": "function", "function": {"name": "run", "arguments": '{"cmd": "ls"}'}}
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": "file.txt"},
+        ],
+        "tools": [
+            {"type": "function", "function": {"name": "run", "description": "Run", "parameters": {"type": "object"}}}
+        ],
+        "tool_choice": "required",
+    }
+    body = to_anthropic_request(payload, "claude-test", stream=True)
+    assert body["model"] == "claude-test"
+    assert body["max_tokens"] == 512
+    assert body["stream"] is True
+    assert body["system"] == "You are careful."
+    assert body["tool_choice"] == {"type": "any"}
+    assert body["tools"][0]["name"] == "run"
+    assert body["tools"][0]["input_schema"] == {"type": "object"}
+    assistant = body["messages"][1]
+    assert assistant["content"][0] == {"type": "text", "text": "Calling now"}
+    assert assistant["content"][1]["type"] == "tool_use"
+    assert assistant["content"][1]["input"] == {"cmd": "ls"}
+    tool_result = body["messages"][2]
+    assert tool_result["role"] == "user"
+    assert tool_result["content"][0]["type"] == "tool_result"
+    assert tool_result["content"][0]["tool_use_id"] == "call_1"
+
+
+def test_anthropic_response_translation() -> None:
+    data = {
+        "id": "msg_1",
+        "model": "claude-test",
+        "content": [
+            {"type": "text", "text": "I'll run it."},
+            {"type": "tool_use", "id": "tu_1", "name": "run", "input": {"cmd": "ls"}},
+        ],
+        "stop_reason": "tool_use",
+        "usage": {"input_tokens": 10, "output_tokens": 4},
+    }
+    out = to_openai_response(data, "claude-test")
+    choice = out["choices"][0]
+    assert choice["message"]["content"] == "I'll run it."
+    assert choice["message"]["tool_calls"][0]["function"]["name"] == "run"
+    assert json.loads(choice["message"]["tool_calls"][0]["function"]["arguments"]) == {"cmd": "ls"}
+    assert choice["finish_reason"] == "tool_calls"
+    assert out["usage"] == {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14}
+
+
+def test_anthropic_sse_translation() -> None:
+    events = [
+        {"type": "message_start", "message": {"id": "msg_9", "usage": {"input_tokens": 7}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hel"}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "lo"}},
+        {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "tu_2", "name": "run"}},
+        {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": '{"cmd":'}},
+        {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": ' "ls"}'}},
+        {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}},
+        {"type": "message_stop"},
+    ]
+    lines = [f"data: {json.dumps(e)}" for e in events]
+    raw = b"".join(anthropic_sse_to_openai(lines, "claude-test"))
+    assert raw.endswith(b"data: [DONE]\n\n")
+    chunks = [
+        json.loads(line.removeprefix("data: ")) for line in raw.decode().splitlines() if line.startswith("data: {")
+    ]
+    deltas = [c["choices"][0]["delta"] for c in chunks]
+    assert deltas[0]["role"] == "assistant"
+    assert "".join(d.get("content", "") for d in deltas) == "Hello"
+    tool_deltas = [d for d in deltas if "tool_calls" in d]
+    assert tool_deltas[0]["tool_calls"][0]["id"] == "tu_2"
+    args = "".join(d["tool_calls"][0]["function"].get("arguments", "") for d in tool_deltas)
+    assert json.loads(args) == {"cmd": "ls"}
+    final = chunks[-1]
+    assert final["choices"][0]["finish_reason"] == "tool_calls"
+    assert final["usage"] == {"prompt_tokens": 7, "completion_tokens": 5, "total_tokens": 12}
+
+
+def test_openai_compat_complete_and_stream_status() -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["auth"] = request.headers.get("authorization")
+        seen["body"] = json.loads(request.content)
+        if seen["body"].get("stream"):
+            return httpx.Response(429, json={"error": "slow down"}, headers={"retry-after": "7"})
+        return httpx.Response(
+            200,
+            json={
+                "id": "x",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            },
+        )
+
+    adapter = OpenAICompatAdapter(
+        name="gemini",
+        base_url="https://example.test/v1beta/openai",
+        model="gemini-test",
+        api_key="secret",
+        transport=httpx.MockTransport(handler),
+    )
+    result = adapter.complete({"model": "client-model", "messages": []})
+    assert result.status == 200
+    assert seen["auth"] == "Bearer secret"
+    assert seen["body"]["model"] == "gemini-test"  # provider model overrides client model
+    assert result.json_body["choices"][0]["message"]["content"] == "ok"
+
+    # Pre-stream contract: non-200 status is known before any bytes are streamed.
+    streamed = adapter.stream({"model": "client-model", "messages": []})
+    assert streamed.status == 429
+    assert streamed.byte_stream is None
+    assert streamed.retry_after == "7"
+    adapter.close()
