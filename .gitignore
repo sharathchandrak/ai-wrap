@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+dist/
+build/
+
+# Tooling
+.pytest_cache/
+.ruff_cache/
+
+# ai-wrap runtime state (never tracked; see ADR-001 D1/D2)
+.ai-context/local/

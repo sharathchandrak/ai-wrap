@@ -1,0 +1,137 @@
+# ADR-001 — Unified Architecture: ai-wrap
+
+**Status:** Accepted (approved by project owner) · **Date:** 2026-12-05
+**Supersedes:** overlapping sections of the two source specifications —
+*AI Development Workflow Orchestration — Strategy & MVP Blueprint* (Doc 1) and
+*Hybrid AI Development Workflow & Orchestration Strategy* (Doc 2).
+
+## 1. Reconciliation of the source documents
+
+Both documents describe the same system: a local-first control plane that keeps
+project state provider-agnostic, offloads routine work to local models, and
+reserves frontier cloud models for high-leverage reasoning. They differ only in
+naming and emphasis; resolutions:
+
+| Concept | Doc 1 | Doc 2 | Resolution |
+|---|---|---|---|
+| State directory | `.orchestrator/` or SQLite | `.ai-context/` (git-tracked) | `.ai-context/` tracked markdown/JSON + gitignored `local/` for SQLite |
+| Delivery form | Proxy is primary product | Proxy is Layer 4 of 5 | One system, phased: CLI → proxy → MCP/dashboard |
+| Routing | Rules + `@local/@gemini/@claude` + pruning | Tier 0/1/2 | Tier 0/1/2 with override tags; pruning on Tier 2 dispatch |
+| Failover | 429 + 85% threshold | 429 + "approaching limit" | Reactive 429 + proactive ≥85% of rolling hourly window |
+| Handoff | Compressed brief injected on switch | 7-field `HANDOFF.md` + `SESSION_STATE.json` | Doc 2 schema; injection is a Phase 3 consumer |
+
+## 2. Decisions
+
+### D1 — State layout (locked)
+
+```
+<repo>/.ai-context/
+├── ARCHITECTURE.md      # stack, conventions, non-negotiable constraints (human-owned)
+├── DECISIONS.md         # append-only decision log (human-owned)
+├── HANDOFF.md           # 7 mandatory sections; rendered from state
+├── SESSION_STATE.json   # machine-readable mirror / source of truth for session facts
+├── config.toml          # repo config: stack preset, budgets, optional profile override
+└── local/               # GITIGNORED runtime state
+    ├── telemetry.db     # SQLite (Phase 2+: compression_runs; Phase 3: requests/quota)
+    ├── cache/
+    └── logs/
+```
+
+Human edits always win; regeneration requires explicit confirmation. The seven
+handoff sections: Project Identity & Stack, Architectural Guardrails, Current
+Objective, Completed Steps, Active Working Set, Known Issues & Open Decisions,
+Immediate Next Action.
+
+### D2 — Storage & secrets (locked)
+
+SQLite is telemetry/quota only, never project truth. Phase 2 table:
+`compression_runs(id, ts, kind, model, prompt_tokens, completion_tokens, duration_ms, status)`.
+Phase 3 adds `request_log`, `provider_windows`, `cooldowns`, `savings_daily`.
+Secrets live only in `~/.ai-wrap/credentials.env` (Phase 3), never in repos.
+Machine-global config: `~/.ai-wrap/config.toml` (override dir via `AI_WRAP_HOME`).
+
+### D3 — Tech stack (locked)
+
+Python (`requires-python = ">=3.12"`) + uv + Typer + httpx + pydantic + rich;
+Phase 3 adds FastAPI/uvicorn; stdlib `sqlite3`; pytest + ruff. Rationale:
+Ollama's OpenAI-compatible endpoint makes local models just another backend;
+Python's `litellm` library de-risks the Claude↔OpenAI SSE translation (Gemini
+has a native OpenAI-compatible endpoint, Anthropic does not); FastAPI
+StreamingResponse + httpx streaming is the proven LiteLLM-proxy pattern; one
+language for CLI, proxy, tests and telemetry.
+
+### D4 — Local model assignment (locked: dual-hardware, no hardcoded GPU)
+
+| Role | 6 GB profile (GTX 1060 laptop) | 12 GB profile (RTX 5070 desktop) |
+|---|---|---|
+| Router / compression / handoff drafting | `llama3.2:latest` (3B) | `llama3.2:latest` |
+| Tier 1 codegen | `qwen2.5-coder:1.5b` | `qwen2.5-coder:latest` (7.6B Q4_K_M) |
+| Heavy codegen (opt-in `@local`) | `qwen2.5-coder:latest` (CPU-offloaded) | `qwen2.5-coder:latest` |
+| Embeddings (post-MVP) | `nomic-embed-text` | `nomic-embed-text` |
+
+`ollama.base_url` is configurable (`http://localhost:11434` default; Tailscale
+IP for the desktop). Profile resolution: CLI flag > repo config > global
+default (`6gb` on the laptop). Tier 0 is deterministic tooling only (ruff /
+pytest / eslint / tsc / vitest / playwright), never an LLM.
+
+### D5 — Subscription boundary (locked)
+
+Phases 1, 2 and 4 use **only** local files + local Ollama: zero cloud calls,
+zero API keys, fully compatible with Antigravity ⇄ VS Code ⇄ CLI handoffs on
+plain subscriptions. **Phase 3 alone** introduces the API-key path (Gemini API +
+Anthropic API adapters). Hard boundary: no Phase 1/2 module may import from
+`proxy/` or `router/`.
+
+### D6 — Failover semantics (Phase 3 contract, locked)
+
+On HTTP 429/529: mark provider cooldown (honor `retry-after`, else 5-minute
+default) and replay against the next provider in chain
+`claude → gemini → local-degraded`. Proactive: when rolling 60-minute usage
+≥ 0.85 × cap, pre-route subsequent Tier 2 requests to the secondary. Failover
+replays attach the latest compressed handoff pack. Proxy binds 127.0.0.1 only.
+
+### D7 — Roadmap (locked)
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 | Scaffold (uv, Typer, pydantic, pytest, ruff) | Done |
+| 1 | State & handoff protocol: `init`, `status`, `handoff update`, `validate` | Done (this commit) |
+| 2 | Ollama compressor CLI: `compress diff`, `compress log`, `handoff generate`; `compression_runs` telemetry | Next |
+| 3 | OpenAI-compatible proxy, Tier 0/1/2 router, `@tag` overrides, 429/85% failover (API keys) | Planned |
+| 4 | MCP server + minimal status dashboard | Planned |
+
+### D8 — Dual-stack presets (locked)
+
+`ai-wrap init` auto-detects `python` (pyproject/setup.py/requirements.txt),
+`ts-next` (package.json) or `mixed`; overridable via `--stack`. Tier 0 presets:
+Python → `ruff check`, `ruff format`, `pytest`; TS/Next.js → `eslint`,
+`tsc --noEmit`, `vitest run`, `playwright test`.
+
+### D9 — Protocol fixed point (locked, discovered during implementation)
+
+Commits touching **only** `.ai-context/` are excluded from staleness detection
+and from Completed-Steps appends (`git log sha..HEAD -- . ":(exclude).ai-context/"`).
+Otherwise committing the handoff artifacts would itself make the handoff stale,
+and the protocol could never reach a clean fixed point. Corollary of diff-based
+pathspec filtering: empty (`--allow-empty`) commits carry no diff and are
+therefore not counted as new work either.
+
+## 3. Phase 1 verification criteria (met)
+
+- `uv run ai-wrap --help` renders all commands; `uv run ruff check .` clean.
+- `ai-wrap init` in a scratch repo produces schema-valid artifacts; `.gitignore`
+  gains `.ai-context/local/`; re-init preserves human-owned files.
+- `handoff update` auto-fills ≥5/7 handoff fields from git (identity, guardrails
+  pointer, completed steps via commits, working set via working-tree changes,
+  metadata), prompting only for objective/next action.
+- `status` flags staleness after a real commit and reports fresh after update;
+  state-only commits never trigger staleness (D9).
+- Full test suite passes **offline** (no Ollama, no network, no credentials).
+
+## 4. Deferred to Phase 2+
+
+`compress diff` / `compress log` / `handoff generate` (llama3.2:3b, `num_ctx`
+8k, budget 1200 tokens, review-by-default with `--yes` to overwrite);
+`compression_runs` SQLite telemetry; TTFT < 1.5 s triage benchmark; semantic
+caching is post-MVP.
+

@@ -1,0 +1,274 @@
+"""Read/write ``.ai-context/`` artifacts.
+
+``SESSION_STATE.json`` is the machine-readable source of truth for session
+facts; ``HANDOFF.md`` is rendered from it (single format owner, no drift).
+``ARCHITECTURE.md`` / ``DECISIONS.md`` are human-owned and never overwritten
+after init.
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import UTC, datetime
+from importlib.resources import files
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from aiorch.config import CONTEXT_DIR, repo_config_path
+from aiorch.state import gitinfo
+from aiorch.state.schema import (
+    CompletedStep,
+    ProjectIdentity,
+    SessionState,
+    Stack,
+)
+
+STATE_FILE = "SESSION_STATE.json"
+HANDOFF_FILE = "HANDOFF.md"
+ARCH_FILE = "ARCHITECTURE.md"
+DECISIONS_FILE = "DECISIONS.md"
+LOCAL_DIR = "local"
+
+HANDOFF_SECTIONS = [
+    "Project Identity & Stack",
+    "Architectural Guardrails",
+    "Current Objective",
+    "Completed Steps",
+    "Active Working Set",
+    "Known Issues & Open Decisions",
+    "Immediate Next Action",
+]
+
+TIER0_PRESETS: dict[Stack, list[tuple[str, str]]] = {
+    Stack.PYTHON: [
+        ("Lint", "uv run ruff check ."),
+        ("Format", "uv run ruff format ."),
+        ("Tests", "uv run pytest"),
+    ],
+    Stack.TS_NEXT: [
+        ("Lint", "npx eslint ."),
+        ("Typecheck", "npx tsc --noEmit"),
+        ("Unit tests", "npx vitest run"),
+        ("E2E tests", "npx playwright test"),
+    ],
+}
+
+
+class StateError(RuntimeError):
+    pass
+
+
+def context_dir(root: Path) -> Path:
+    return root / CONTEXT_DIR
+
+
+def state_path(root: Path) -> Path:
+    return context_dir(root) / STATE_FILE
+
+
+def handoff_path(root: Path) -> Path:
+    return context_dir(root) / HANDOFF_FILE
+
+
+def detect_stack(root: Path) -> Stack:
+    has_py = any((root / f).exists() for f in ("pyproject.toml", "setup.py", "requirements.txt"))
+    has_ts = (root / "package.json").exists()
+    if has_py and has_ts:
+        return Stack.MIXED
+    if has_py:
+        return Stack.PYTHON
+    if has_ts:
+        return Stack.TS_NEXT
+    return Stack.MIXED
+
+
+def _template(name: str) -> str:
+    return (files("aiorch") / "templates" / name).read_text(encoding="utf-8")
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def ensure_gitignore(root: Path) -> None:
+    entry = f"{CONTEXT_DIR}/{LOCAL_DIR}/"
+    gi = root / ".gitignore"
+    lines = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
+    if entry not in [line.strip() for line in lines]:
+        with gi.open("a", encoding="utf-8") as fh:
+            fh.write(("\n" if lines else "") + f"# ai-wrap runtime state (never commit)\n{entry}\n")
+
+
+def tier0_markdown(stack: Stack) -> str:
+    if stack == Stack.MIXED:
+        presets = TIER0_PRESETS[Stack.PYTHON] + TIER0_PRESETS[Stack.TS_NEXT]
+    else:
+        presets = TIER0_PRESETS[stack]
+    return "\n".join(f"- **{label}:** `{cmd}`" for label, cmd in presets)
+
+
+def initial_state(root: Path, name: str, stack: Stack) -> SessionState:
+    state = SessionState(project=ProjectIdentity(name=name, stack=stack))
+    if gitinfo.is_git_repo(root):
+        state.branch = gitinfo.current_branch(root)
+        state.head_sha = gitinfo.head_sha(root)
+        state.recent_commits = gitinfo.recent_commits(root)
+        state.working_tree_changes = gitinfo.changed_files(root)
+    return state
+
+
+def init_context(root: Path, name: str | None = None, stack: Stack | None = None) -> dict[str, list[str]]:
+    """Scaffold .ai-context/. Returns {'created': [...], 'kept': [...]}."""
+    created: list[str] = []
+    kept: list[str] = []
+    ctx = context_dir(root)
+    for sub in (ctx, ctx / LOCAL_DIR / "cache", ctx / LOCAL_DIR / "logs"):
+        sub.mkdir(parents=True, exist_ok=True)
+    stack = stack or detect_stack(root)
+    name = name or root.name
+    today = datetime.now(UTC).strftime("%Y-%m-%d")
+    replacements = {
+        "{{project_name}}": name,
+        "{{stack}}": stack.value,
+        "{{tier0}}": tier0_markdown(stack),
+        "{{date}}": today,
+    }
+
+    def render(text: str) -> str:
+        for key, value in replacements.items():
+            text = text.replace(key, value)
+        return text
+
+    for filename in (ARCH_FILE, DECISIONS_FILE):
+        target = ctx / filename
+        if target.exists():
+            kept.append(filename)
+        else:
+            _atomic_write(target, render(_template(filename)))
+            created.append(filename)
+    cfg = repo_config_path(root)
+    if cfg.exists():
+        kept.append("config.toml")
+    else:
+        body = (
+            f'stack = "{stack.value}"\n'
+            '# profile = "12gb"  # optional per-repo override\n'
+            "\n[compression]\nbudget_tokens = 1200\nnum_ctx = 8192\n"
+        )
+        _atomic_write(cfg, body)
+        created.append("config.toml")
+    if state_path(root).exists():
+        kept.extend([STATE_FILE, HANDOFF_FILE])
+    else:
+        save_state(root, initial_state(root, name, stack))
+        created.extend([STATE_FILE, HANDOFF_FILE])
+    ensure_gitignore(root)
+    return {"created": created, "kept": kept}
+
+
+def load_state(root: Path) -> SessionState:
+    path = state_path(root)
+    if not path.exists():
+        raise StateError(f"No {CONTEXT_DIR}/{STATE_FILE} in {root}. Run `ai-wrap init` first.")
+    try:
+        return SessionState.model_validate_json(path.read_text(encoding="utf-8"))
+    except ValidationError as exc:
+        raise StateError(f"{path} failed schema validation:\n{exc}") from exc
+    except ValueError as exc:
+        raise StateError(f"{path} is not valid JSON: {exc}") from exc
+
+
+def save_state(root: Path, state: SessionState) -> None:
+    _atomic_write(state_path(root), state.model_dump_json(indent=2) + "\n")
+    _atomic_write(handoff_path(root), render_handoff(state))
+
+
+def refresh_git_facts(state: SessionState, root: Path, *, append_commits: bool = True) -> tuple[SessionState, int]:
+    """Refresh auto-owned fields from git. Returns (new_state, new_commit_count)."""
+    state = state.model_copy(deep=True)
+    appended = 0
+    if gitinfo.is_git_repo(root):
+        new_commits = gitinfo.commits_since(root, state.head_sha)
+        if append_commits:
+            for commit in new_commits:
+                state.completed_steps.append(CompletedStep(description=commit.subject, commit=commit.sha))
+            appended = len(new_commits)
+        state.branch = gitinfo.current_branch(root)
+        state.head_sha = gitinfo.head_sha(root)
+        state.recent_commits = gitinfo.recent_commits(root)
+        state.working_tree_changes = gitinfo.changed_files(root)
+    state.touch()
+    return state, appended
+
+
+def render_handoff(state: SessionState) -> str:
+    def block(text: str, hint: str) -> str:
+        return text if text.strip() else hint
+
+    lines = [
+        f"# Handoff — {state.project.name}",
+        "",
+        f"> Updated {state.updated_at:%Y-%m-%d %H:%M} UTC · Branch `{state.branch or 'n/a'}` "
+        f"· HEAD `{(state.head_sha or 'no commits')[:7]}` · Provider: {state.active_provider}",
+        "> Maintained by ai-wrap. `(auto)` sections refresh via `ai-wrap handoff update`; "
+        "other sections are human-owned.",
+        "",
+        "## Project Identity & Stack",
+        f"- **Project:** {state.project.name}",
+        f"- **Stack:** {state.project.stack.value}",
+        f"- **Machine mirror:** `{CONTEXT_DIR}/{STATE_FILE}` (schema v{state.version})",
+        "",
+        "## Architectural Guardrails",
+    ]
+    lines += [f"- {g}" for g in state.guardrails] or ["_None recorded._"]
+    lines += ["", "Full records: `ARCHITECTURE.md`, `DECISIONS.md`.", "", "## Current Objective"]
+    lines += [
+        block(state.current_objective, "_Not set — run `ai-wrap handoff update`._"),
+        "",
+        "## Completed Steps",
+    ]
+    lines += [f"- [x] {s.description}" + (f" (`{s.commit}`)" if s.commit else "") for s in state.completed_steps] or [
+        "_None recorded._"
+    ]
+    lines += ["", "## Active Working Set"]
+    lines += [f"- `{w.path}` — {w.purpose}" if w.purpose else f"- `{w.path}`" for w in state.active_working_set] or [
+        "_None recorded._"
+    ]
+    lines += ["", "### Working tree changes (auto)"]
+    lines += [f"- `{c.status.strip() or '??'}` `{c.path}`" for c in state.working_tree_changes] or [
+        "_Clean working tree._"
+    ]
+    lines += ["", "## Known Issues & Open Decisions"]
+    lines += [f"- {i}" for i in state.known_issues] or ["_None recorded._"]
+    lines += ["", "## Immediate Next Action"]
+    lines += [block(state.next_action, "_Not set — run `ai-wrap handoff update`._"), ""]
+    lines += [
+        f"<sub>Generated by ai-wrap · state updated {state.updated_at.isoformat()} · "
+        f"HEAD {state.head_sha or 'n/a'}</sub>",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def validate_context(root: Path) -> list[str]:
+    issues: list[str] = []
+    ctx = context_dir(root)
+    if not ctx.is_dir():
+        return [f"{CONTEXT_DIR}/ is missing. Run `ai-wrap init`."]
+    for filename in (ARCH_FILE, DECISIONS_FILE, HANDOFF_FILE):
+        if not (ctx / filename).exists():
+            issues.append(f"Missing {CONTEXT_DIR}/{filename}")
+    try:
+        load_state(root)
+    except StateError as exc:
+        issues.append(str(exc))
+    hand = handoff_path(root)
+    if hand.exists():
+        text = hand.read_text(encoding="utf-8")
+        for section in HANDOFF_SECTIONS:
+            if f"## {section}" not in text:
+                issues.append(f"{HANDOFF_FILE} is missing required section: {section}")
+    return issues

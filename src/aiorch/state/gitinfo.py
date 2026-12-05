@@ -1,0 +1,111 @@
+"""Thin subprocess wrapper around git. No GitPython dependency.
+
+All functions are read-only with respect to the repository.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+from aiorch.config import CONTEXT_DIR
+from aiorch.state.schema import Commit, FileChange
+
+_FIELD_SEP = "\x1f"
+
+
+class GitError(RuntimeError):
+    pass
+
+
+def _git(args: list[str], cwd: Path) -> str:
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise GitError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
+    return proc.stdout
+
+
+def is_git_repo(path: Path) -> bool:
+    try:
+        return _git(["rev-parse", "--is-inside-work-tree"], path).strip() == "true"
+    except GitError:
+        return False
+
+
+def current_branch(cwd: Path) -> str:
+    try:
+        return _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd).strip()
+    except GitError:
+        # Repository with zero commits: HEAD does not resolve yet.
+        try:
+            return _git(["symbolic-ref", "--short", "HEAD"], cwd).strip()
+        except GitError:
+            return ""
+
+
+def head_sha(cwd: Path) -> str | None:
+    try:
+        return _git(["rev-parse", "HEAD"], cwd).strip()
+    except GitError:
+        return None
+
+
+def _parse_log(output: str) -> list[Commit]:
+    commits = []
+    for line in output.splitlines():
+        parts = line.split(_FIELD_SEP)
+        if len(parts) == 3:
+            commits.append(Commit(sha=parts[0], subject=parts[1], date=parts[2]))
+    return commits
+
+
+def recent_commits(cwd: Path, n: int = 5) -> list[Commit]:
+    if head_sha(cwd) is None:
+        return []
+    fmt = _FIELD_SEP.join(["%h", "%s", "%cs"])
+    return _parse_log(_git(["log", "-n", str(n), f"--pretty=format:{fmt}"], cwd))
+
+
+def commits_since(cwd: Path, sha: str | None, fallback_n: int = 5) -> list[Commit]:
+    """Commits in ``sha..HEAD`` (oldest first), excluding state-only changes.
+
+    ``.ai-context/`` is excluded so that committing the handoff artifacts
+    themselves never makes the handoff stale (fixed-point protocol).
+    """
+    if sha is None or head_sha(cwd) is None:
+        return []
+    fmt = _FIELD_SEP.join(["%h", "%s", "%cs"])
+    pathspec = [".", f":(exclude){CONTEXT_DIR}/"]
+    try:
+        out = _git(["log", "--reverse", f"{sha}..HEAD", f"--pretty=format:{fmt}", "--", *pathspec], cwd)
+    except GitError:
+        # Recorded sha is unknown to this clone (rebase, filter, ...).
+        return recent_commits(cwd, fallback_n)
+    return _parse_log(out)
+
+
+def changed_files(cwd: Path) -> list[FileChange]:
+    """Staged, unstaged and untracked changes from porcelain v1 (-z parsing)."""
+    out = _git(["status", "--porcelain=v1", "-z"], cwd)
+    changes: list[FileChange] = []
+    entries = out.split("\0")
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        if len(entry) < 4:
+            i += 1
+            continue
+        status, path = entry[:2], entry[3:]
+        changes.append(FileChange(status=status, path=path))
+        if status.startswith(("R", "C")):
+            i += 1  # skip the rename/copy source path entry
+        i += 1
+    return changes

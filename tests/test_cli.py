@@ -1,0 +1,89 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from typer.testing import CliRunner
+
+from aiorch.cli import app
+from aiorch.state.store import handoff_path, load_state
+from tests.conftest import run_git
+
+runner = CliRunner()
+
+
+def _init(repo: Path) -> None:
+    result = runner.invoke(app, ["init", "--path", str(repo)])
+    assert result.exit_code == 0, result.output
+
+
+def test_cli_init_status_validate_flow(git_repo: Path) -> None:
+    _init(git_repo)
+    result = runner.invoke(
+        app,
+        ["handoff", "update", "--path", str(git_repo), "--yes", "-o", "Build the thing", "-n", "Write tests"],
+    )
+    assert result.exit_code == 0, result.output
+
+    result = runner.invoke(app, ["status", "--path", str(git_repo)])
+    assert result.exit_code == 0, result.output
+    assert "Build the thing" in result.output
+    assert "fresh" in result.output
+
+    result = runner.invoke(app, ["validate", "--path", str(git_repo)])
+    assert result.exit_code == 0, result.output
+
+
+def test_cli_status_flags_staleness(git_repo: Path) -> None:
+    _init(git_repo)
+    assert runner.invoke(app, ["handoff", "update", "--path", str(git_repo), "--yes"]).exit_code == 0
+    (git_repo / "app.py").write_text("print('v2')\n", encoding="utf-8")
+    run_git(git_repo, "add", "app.py")
+    run_git(git_repo, "commit", "-m", "feat: new work")
+
+    result = runner.invoke(app, ["status", "--path", str(git_repo)])
+    assert "STALE" in result.output
+    assert "1 commit(s)" in result.output
+
+
+def test_cli_handoff_update_captures_commits_and_objective(git_repo: Path) -> None:
+    _init(git_repo)
+    (git_repo / "api.py").write_text("def endpoint():\n    return 200\n", encoding="utf-8")
+    run_git(git_repo, "add", "api.py")
+    run_git(git_repo, "commit", "-m", "feat: add endpoint")
+    result = runner.invoke(
+        app,
+        ["handoff", "update", "--path", str(git_repo), "--yes", "-o", "Add endpoints", "-n", "Add tests"],
+    )
+    assert result.exit_code == 0, result.output
+
+    state = load_state(git_repo)
+    assert state.current_objective == "Add endpoints"
+    assert state.next_action == "Add tests"
+    assert [s.description for s in state.completed_steps] == ["feat: add endpoint"]
+    handoff = handoff_path(git_repo).read_text(encoding="utf-8")
+    assert "feat: add endpoint" in handoff
+    assert "Add endpoints" in handoff
+
+
+def test_cli_validate_fails_on_broken_context(git_repo: Path) -> None:
+    _init(git_repo)
+    handoff_path(git_repo).unlink()
+    result = runner.invoke(app, ["validate", "--path", str(git_repo)])
+    assert result.exit_code == 1
+
+
+def test_cli_status_without_init_fails_cleanly(git_repo: Path) -> None:
+    result = runner.invoke(app, ["status", "--path", str(git_repo)])
+    assert result.exit_code == 1
+    assert "ai-wrap init" in result.output
+
+
+def test_cli_init_global_writes_machine_config(git_repo: Path, tmp_path: Path) -> None:
+    result = runner.invoke(app, ["init", "--global"])
+    assert result.exit_code == 0, result.output
+    config = tmp_path / "global-home" / "config.toml"
+    assert config.exists()
+    text = config.read_text(encoding="utf-8")
+    assert 'default_profile = "6gb"' in text
+    assert 'base_url = "http://localhost:11434"' in text
+    assert "[profiles.12gb]" in text
