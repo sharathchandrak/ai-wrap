@@ -12,19 +12,19 @@
   "next_action": "Implement compress/ollama_client.py (httpx, num_ctx, token counts), then ai-wrap compress diff against llama3.2:latest",
   "active_provider": "local",
   "branch": "main",
-  "head_sha": "1b53c5aa3412f0a460b1b242d82817ff3b38045c",
+  "head_sha": "3cb4bbe312fcb3324e4e06b0cc065b9ff4039519",
   "recent_commits": [
+    {
+      "sha": "3cb4bbe",
+      "subject": "docs: adopt .ai-context state & handoff protocol",
+      "date": "2026-12-05"
+    },
     {
       "sha": "1b53c5a",
       "subject": "feat: phase 0+1 — scaffold and .ai-context state & handoff protocol",
       "date": "2026-12-05"
     }
   ],
-  "working_tree_changes": [
-    {
-      "status": "??",
-      "path": ".ai-context/"
-    }
-  ],
-  "updated_at": "2026-12-05T11:06:08.870287Z"
+  "working_tree_changes": [],
+  "updated_at": "2026-12-05T11:06:48.448107Z"
 }
