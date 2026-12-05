@@ -223,6 +223,15 @@ def set_cooldown(root: Path, provider: str, seconds: float, reason: str) -> None
         )
 
 
+def clear_cooldown(root: Path, provider: str) -> bool:
+    """Delete a provider's cooldown row (manual dashboard action). True if cleared."""
+    if not db_path(root).exists():
+        return False
+    with connect(root) as conn:
+        cursor = conn.execute("DELETE FROM cooldowns WHERE provider = ?", (provider,))
+    return cursor.rowcount > 0
+
+
 def get_cooldown(root: Path, provider: str) -> str | None:
     """ISO timestamp of the active cooldown, or None if expired/absent."""
     if not db_path(root).exists():

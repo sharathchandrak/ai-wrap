@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Phase 3 complete: OpenAI-compatible proxy, tiered routing, pre-first-byte failover",
+  "current_objective": "MVP complete: state/handoff protocol, Ollama compression, failover proxy, MCP server + dashboard",
   "guardrails": [],
   "completed_steps": [
     {
@@ -18,12 +18,17 @@
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Review Phase 3 results; approve Phase 4 (MCP server + minimal status dashboard) when ready",
+  "next_action": "Choose post-MVP work: semantic caching, savings_daily aggregation, or VS Code status-bar extension",
   "active_provider": "local",
   "ai_brief": "**Intent:** Add Phase 2 compression\n\n**Key changes:**\n- `src/aiorch/cli.py` - wire compress commands\n\n**Risks:**\n- _None reported._\n\n**Verify with:** uv run pytest\n\n**Input filtering:** truncated README.md (27 lines) to fit input budget; truncated docs/adr-001-unified-architecture.md (40 lines) to fit input budget; truncated src/aiorch/cli.py (161 lines) to fit input budget; truncated src/aiorch/compress/diff_compressor.py (89 lines) to fit input budget; truncated src/aiorch/compress/filtering.py (110 lines) to fit input budget; truncated src/aiorch/compress/log_compressor.py (67 lines) to fit input budget; truncated src/aiorch/compress/ollama_client.py (175 lines) to fit input budget; truncated src/aiorch/compress/schemas.py (44 lines) to fit input budget; truncated src/aiorch/compress/service.py (10 lines) to fit input budget; truncated src/aiorch/config.py (4 lines) to fit input budget; truncated src/aiorch/state/store.py (2 lines) to fit input budget; truncated src/aiorch/telemetry/db.py (74 lines) to fit input budget; truncated tests/conftest.py (34 lines) to fit input budget; truncated tests/test_compress_cli.py (86 lines) to fit input budget; truncated tests/test_filtering.py (60 lines) to fit input budget; truncated tests/test_ollama_client.py (85 lines) to fit input budget; truncated tests/test_telemetry.py (4 lines) to fit input budget",
   "branch": "main",
-  "head_sha": "d1794fba62f98bd73c625273f2532366401e46fb",
+  "head_sha": "fe7dc51a7a32fbe543af6cac05b1e809992cc148",
   "recent_commits": [
+    {
+      "sha": "fe7dc51",
+      "subject": "docs: refresh handoff after phase 3 closeout",
+      "date": "2026-12-05"
+    },
     {
       "sha": "d1794fb",
       "subject": "feat: clean 400 on malformed JSON + phase 3 docs/closeout",
@@ -43,13 +48,57 @@
       "sha": "59c125a",
       "subject": "fix: cp1252-safe CLI output + line-anchored binary detection",
       "date": "2026-12-05"
-    },
-    {
-      "sha": "e211c3d",
-      "subject": "feat: phase 2 — Ollama compression CLI, telemetry, AI diff briefs",
-      "date": "2026-12-05"
     }
   ],
-  "working_tree_changes": [],
-  "updated_at": "2026-12-05T17:26:09.103277Z"
+  "working_tree_changes": [
+    {
+      "status": " M",
+      "path": "README.md"
+    },
+    {
+      "status": " M",
+      "path": "docs/adr-001-unified-architecture.md"
+    },
+    {
+      "status": " M",
+      "path": "pyproject.toml"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/cli.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/config.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/proxy/app.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/telemetry/db.py"
+    },
+    {
+      "status": "??",
+      "path": "src/aiorch/mcp/"
+    },
+    {
+      "status": "??",
+      "path": "src/aiorch/proxy/dashboard.py"
+    },
+    {
+      "status": "??",
+      "path": "src/aiorch/status.py"
+    },
+    {
+      "status": "??",
+      "path": "tests/test_dashboard.py"
+    },
+    {
+      "status": "??",
+      "path": "tests/test_mcp_server.py"
+    }
+  ],
+  "updated_at": "2026-12-05T17:44:07.629937Z"
 }

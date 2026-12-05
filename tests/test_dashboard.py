@@ -1,0 +1,40 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from aiorch.config import load_global_config
+from aiorch.telemetry.db import get_cooldown, set_cooldown
+from tests.test_proxy_app import _cfg, _client, _ok_json
+
+
+def test_dashboard_page_and_status_api(tmp_path: Path) -> None:
+    client, _ = _client(tmp_path, {"local": _ok_json}, _cfg())
+    page = client.get("/dashboard")
+    assert page.status_code == 200
+    assert "ai-wrap dashboard" in page.text
+    assert page.headers["content-type"].startswith("text/html")
+
+    status = client.get("/api/status").json()
+    assert status["preset"] == "max_quality"
+    assert "roi" in status and "recent" in status
+    assert set(status["providers"]) == {"claude", "gemini", "local"}
+
+
+def test_preset_toggle_applies_and_persists(tmp_path: Path) -> None:
+    client, _ = _client(tmp_path, {"local": _ok_json}, _cfg())
+    resp = client.post("/api/preset", json={"preset": "quota_saver"})
+    assert resp.status_code == 200
+    assert client.get("/api/status").json()["preset"] == "quota_saver"
+    assert load_global_config().routing.preset == "quota_saver"  # isolated AI_WRAP_HOME
+
+    bad = client.post("/api/preset", json={"preset": "nonsense"})
+    assert bad.status_code == 400
+
+
+def test_cooldown_clear_endpoint(tmp_path: Path) -> None:
+    set_cooldown(tmp_path, "claude", 300, "test")
+    client, _ = _client(tmp_path, {"local": _ok_json}, _cfg())
+    resp = client.post("/api/cooldowns/claude/clear")
+    assert resp.json() == {"ok": True, "provider": "claude", "cleared": True}
+    assert get_cooldown(tmp_path, "claude") is None
+    assert client.post("/api/cooldowns/claude/clear").json()["cleared"] is False

@@ -5,15 +5,17 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from aiorch import __version__
-from aiorch.config import GlobalConfig, load_global_config
+from aiorch.config import GlobalConfig, load_global_config, set_global_preset
 from aiorch.proxy.adapters.factory import build_adapters
+from aiorch.proxy.dashboard import DASHBOARD_HTML
 from aiorch.proxy.engine import AllProvidersFailed, handle_chat
 from aiorch.router.rules import RoutingError
-from aiorch.telemetry.db import get_cooldown
+from aiorch.status import status_report
+from aiorch.telemetry.db import clear_cooldown, get_cooldown
 
 
 def create_app(
@@ -75,5 +77,29 @@ def create_app(
                 background=BackgroundTask(result.close),
             )
         return JSONResponse(content=result.json_body, status_code=result.status, headers=headers)
+
+    # --- Phase 4: local status dashboard + reusable JSON API -----------------
+
+    @app.get("/api/status")
+    def api_status() -> dict:
+        return status_report(root, cfg)  # effective runtime config (kept in sync by /api/preset)
+
+    @app.post("/api/preset")
+    async def api_preset(request: Request):
+        body = await request.json()
+        try:
+            set_global_preset(str(body.get("preset", "")))
+        except ValueError as exc:
+            return JSONResponse(status_code=400, content={"error": {"message": str(exc)}})
+        cfg.routing.preset = str(body["preset"])  # apply immediately, not just on restart
+        return {"ok": True, "preset": cfg.routing.preset}
+
+    @app.post("/api/cooldowns/{provider}/clear")
+    def api_clear_cooldown(provider: str) -> dict:
+        return {"ok": True, "provider": provider, "cleared": clear_cooldown(root, provider)}
+
+    @app.get("/dashboard", response_class=HTMLResponse)
+    def dashboard() -> HTMLResponse:
+        return HTMLResponse(DASHBOARD_HTML)
 
     return app

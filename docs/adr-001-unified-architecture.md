@@ -98,7 +98,7 @@ replays attach the latest compressed handoff pack. Proxy binds 127.0.0.1 only.
 | 1 | State & handoff protocol: `init`, `status`, `handoff update`, `validate` | Done (this commit) |
 | 2 | Ollama compressor CLI: `compress diff`, `compress log`, `handoff generate`; `compression_runs` telemetry | Done |
 | 3 | OpenAI-compatible proxy, Tier 0/1/2 router, `@tag` overrides, 429/85% failover (API keys) | Done |
-| 4 | MCP server + minimal status dashboard | Next |
+| 4 | MCP server + minimal status dashboard | Done (MVP complete) |
 
 ### D8 — Dual-stack presets (locked)
 
@@ -182,9 +182,35 @@ therefore not counted as new work either.
   eager and true-streaming paths. PowerShell 5.1 mangles inline curl JSON; smoke
   tests use `--data-binary @file`.
 
-## 6. Deferred to Phase 4+
+## 6. Phase 4 decisions (implemented)
 
-MCP server exposing `.ai-context/` tools to IDEs, minimal status dashboard
-(routing decisions, cooldowns, savings), `savings_daily` aggregation, semantic
-caching (post-MVP), team/cloud sync (explicitly out of scope).
+- **Hand-rolled MCP stdio server (guardrail 1):** `uv pip install --dry-run mcp`
+  resolved cleanly on Python 3.14 (mcp 2.3.0, all wheels) but pulls 17 extra
+  packages (cryptography/cffi/pywin32/pyjwt/jsonschema stack) for HTTP-transport
+  and OAuth features we do not use. A ~200-line JSON-RPC 2.0 stdio server has
+  zero new dependencies and total stdout control. `aiorch/mcp/` stays a narrow
+  boundary so an SDK swap remains a localized change if ever needed.
+- **Stdout hygiene by construction:** stdout = one JSON-RPC frame per line,
+  nothing else; readiness/logs go to stderr. Test asserts every emitted line
+  parses as JSON-RPC (plus live stdio handshake verification).
+- **MCP surface:** 7 tools (`get_handoff`, `get_architecture`, `get_decisions`,
+  `update_handoff`, `record_decision`, `compress_diff`, `get_status`) + 4
+  `ai-context://` resources; `mcp config` prints IDE snippets with real paths.
+  `update_handoff` writes only explicitly provided fields (agent-invoked, same
+  semantics as `handoff update`).
+- **Zero-build dashboard:** single inline HTML/vanilla-JS page at `/dashboard`
+  backed by `/api/status`, `POST /api/preset`, `POST /api/cooldowns/{provider}/clear`.
+  `/api/status` uses the app's effective runtime config (kept in sync by the
+  preset endpoint); preset persists to `~/.ai-wrap/config.toml` via a
+  comment-preserving text patch.
+- **Shared aggregation:** `aiorch/status.py` feeds MCP `get_status` and
+  `/api/status` from one implementation. ROI: offload ratio = local/(local+cloud)
+  tokens from `request_log`; compression tokens summed separately;
+  `est_cost_saved_usd` = (local + compression) tokens × `[dashboard]
+  cost_per_mtok` (default $3/M — heuristic, configurable).
+
+## 7. Post-MVP candidates
+
+Semantic caching, `savings_daily` aggregation, VS Code status-bar extension
+(the `/api/*` endpoints are already reusable), team/cloud sync (out of scope).
 

@@ -295,3 +295,48 @@ def serve(
     application = create_app(path.resolve(), global_cfg=cfg)
     console.print(f"[green]ai-wrap proxy[/green] listening on http://{bind_host}:{bind_port} (Ctrl+C to stop)")
     uvicorn.run(application, host=bind_host, port=bind_port, log_level="warning")
+
+
+mcp_app = typer.Typer(help="MCP stdio server for IDE agents (Phase 4).", invoke_without_command=True)
+app.add_typer(mcp_app, name="mcp")
+
+
+@mcp_app.callback()
+def mcp_main(
+    ctx: typer.Context,
+    path: Path = typer.Option(Path("."), help="Repository root served to MCP clients."),
+) -> None:
+    """Run the MCP stdio server. STDOUT carries JSON-RPC frames ONLY."""
+    if ctx.invoked_subcommand is not None:
+        return
+    from aiorch.mcp.tools import build_server
+
+    server = build_server(path.resolve())
+    # Stdout hygiene: readiness/logging goes to stderr, protocol frames to stdout.
+    print(f"ai-wrap MCP server ready on stdio (root={path.resolve()})", file=sys.stderr)
+    server.serve_stdio()
+
+
+@mcp_app.command("config")
+def mcp_config(
+    path: Path = typer.Option(Path("."), help="Repository root to expose via MCP."),
+) -> None:
+    """Print ready-to-paste MCP client configuration for VS Code/Cline and Antigravity."""
+    import json
+    import shutil
+
+    import aiorch
+
+    uv = shutil.which("uv") or "uv"
+    project_root = str(Path(aiorch.__file__).resolve().parents[2])
+    args = ["--project", project_root, "run", "ai-wrap", "mcp", "--path", str(path.resolve())]
+    base = {"command": uv, "args": args}
+    console.print("[bold]VS Code / Cline (mcp.json):[/bold]")
+    console.print_json(json.dumps({"mcpServers": {"ai-wrap": base}}))
+    console.print("\n[bold]Antigravity (mcp_config.json):[/bold]")
+    console.print_json(json.dumps({"mcpServers": {"ai-wrap": {**base, "type": "stdio"}}}))
+    console.print(
+        "\nRestart the IDE after editing. Tools: get_handoff, get_status, update_handoff,"
+        " record_decision, compress_diff, get_architecture, get_decisions."
+    )
+

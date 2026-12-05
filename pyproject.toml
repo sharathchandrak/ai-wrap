@@ -43,3 +43,5 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.ruff.lint.per-file-ignores]
 # typer.Option(...) in argument defaults is the Typer idiom.
 "src/aiorch/cli.py" = ["B008"]
+# Embedded HTML/JS dashboard template: JS lines are not Python-line-length bound.
+"src/aiorch/proxy/dashboard.py" = ["E501"]

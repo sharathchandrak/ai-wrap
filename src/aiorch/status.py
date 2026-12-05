@@ -1,0 +1,116 @@
+"""Shared local status/ROI aggregation.
+
+Single source for MCP ``get_status``, the dashboard ``/api/status`` endpoint,
+and (later) a status-bar extension. Local data only; no cloud calls.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from aiorch import __version__
+from aiorch.config import GlobalConfig, load_global_config
+from aiorch.state import gitinfo
+from aiorch.state.store import StateError, load_state
+from aiorch.telemetry.db import db_path, get_cooldown, usage_ratio, window_usage
+
+
+def roi_metrics(root: Path, cost_per_mtok: float = 3.0) -> dict:
+    """Offload ratio + token/cost savings.
+
+    ``est_cost_saved_usd`` treats locally-handled tokens as cloud tokens not
+    spent, priced at ``cost_per_mtok`` per million (heuristic, configurable).
+    """
+    empty = {
+        "local_tokens": 0,
+        "cloud_tokens": 0,
+        "offload_ratio": 0.0,
+        "compression_tokens": 0,
+        "est_cost_saved_usd": 0.0,
+    }
+    if not db_path(root).exists():
+        return empty
+    with sqlite3.connect(db_path(root)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT COALESCE(SUM(CASE WHEN provider = 'local' THEN prompt_tokens + completion_tokens"
+            " ELSE 0 END), 0) AS local, COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total"
+            " FROM request_log WHERE status = 200"
+        ).fetchone()
+        crow = conn.execute(
+            "SELECT COALESCE(SUM(prompt_tokens + eval_tokens), 0) AS t FROM compression_runs WHERE status = 'ok'"
+        ).fetchone()
+    local = int(row["local"])
+    total = int(row["total"])
+    compression = int(crow["t"])
+    return {
+        "local_tokens": local,
+        "cloud_tokens": total - local,
+        "offload_ratio": round(local / total, 3) if total else 0.0,
+        "compression_tokens": compression,
+        "est_cost_saved_usd": round((local + compression) / 1_000_000 * cost_per_mtok, 4),
+    }
+
+
+def recent_activity(root: Path, limit: int = 10) -> dict:
+    if not db_path(root).exists():
+        return {"requests": [], "compressions": []}
+    with sqlite3.connect(db_path(root)) as conn:
+        conn.row_factory = sqlite3.Row
+        requests = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT ts, provider, model, tier, route_reason, status, failover_from,"
+                " prompt_tokens, completion_tokens, latency_ms FROM request_log ORDER BY id DESC LIMIT ?",
+                (limit,),
+            )
+        ]
+        compressions = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT ts, kind, model, status, prompt_tokens, eval_tokens, ttft_ms, total_ms"
+                " FROM compression_runs ORDER BY id DESC LIMIT 5"
+            )
+        ]
+    return {"requests": requests, "compressions": compressions}
+
+
+def status_report(root: Path, cfg: GlobalConfig | None = None) -> dict:
+    cfg = cfg or load_global_config()
+    providers: dict[str, dict] = {}
+    for name, p in cfg.providers.items():
+        requests, tokens = window_usage(root, name)
+        providers[name] = {
+            "model": p.model,
+            "cooldown_until": get_cooldown(root, name),
+            "usage_ratio": round(usage_ratio(root, name, p), 3),
+            "caps": {"hourly_requests": p.hourly_request_cap, "hourly_tokens": p.hourly_token_cap},
+            "window": {"requests": requests, "tokens": tokens},
+        }
+    providers["local"] = {
+        "model": cfg.profile().coder,
+        "cooldown_until": get_cooldown(root, "local"),
+        "usage_ratio": 0.0,
+        "caps": {"hourly_requests": 0, "hourly_tokens": 0},
+    }
+    try:
+        state = load_state(root)
+        commits = gitinfo.commits_since(root, state.head_sha) if gitinfo.is_git_repo(root) else []
+        handoff = {
+            "objective": state.current_objective,
+            "next_action": state.next_action,
+            "active_provider": state.active_provider,
+            "stale_commits": len(commits),
+        }
+    except StateError:
+        handoff = None
+    return {
+        "version": __version__,
+        "preset": cfg.routing.preset,
+        "failover_threshold": cfg.routing.failover_threshold,
+        "providers": providers,
+        "roi": roi_metrics(root, cfg.dashboard.cost_per_mtok),
+        "recent": recent_activity(root),
+        "handoff": handoff,
+    }

@@ -15,6 +15,7 @@ global default.
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from pathlib import Path
 
@@ -70,6 +71,10 @@ class ProviderConfig(BaseModel):
     priority: int = 100  # lower = preferred in the Tier 2 failover chain
 
 
+class DashboardConfig(BaseModel):
+    cost_per_mtok: float = 3.0  # USD per million tokens, for the ROI savings heuristic
+
+
 class GlobalConfig(BaseModel):
     default_profile: str = "6gb"
     ollama: OllamaConfig = Field(default_factory=OllamaConfig)
@@ -77,6 +82,7 @@ class GlobalConfig(BaseModel):
     proxy: ProxyConfig = Field(default_factory=ProxyConfig)
     routing: RoutingConfig = Field(default_factory=RoutingConfig)
     providers: dict[str, ProviderConfig] = Field(default_factory=dict)  # empty = local-only
+    dashboard: DashboardConfig = Field(default_factory=DashboardConfig)
 
     def profile(self, name: str | None = None) -> ModelProfile:
         key = name or self.default_profile
@@ -152,6 +158,30 @@ def write_global_config(*, overwrite: bool = False) -> tuple[Path, bool]:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(DEFAULT_GLOBAL_TOML, encoding="utf-8")
     return path, True
+
+
+VALID_PRESETS = ("max_quality", "balanced", "quota_saver")
+
+
+def set_global_preset(preset: str) -> Path:
+    """Persist the routing preset in ~/.ai-wrap/config.toml via a text patch.
+
+    Preserves comments and all other settings (no full-file rewrite).
+    """
+    if preset not in VALID_PRESETS:
+        raise ValueError(f"Unknown preset '{preset}'. Choose from {', '.join(VALID_PRESETS)}")
+    path = global_config_path()
+    if not path.exists():
+        write_global_config()
+    text = path.read_text(encoding="utf-8")
+    if re.search(r"^preset\s*=", text, flags=re.MULTILINE):
+        text = re.sub(r"^preset\s*=.*$", f'preset = "{preset}"', text, count=1, flags=re.MULTILINE)
+    elif re.search(r"^\[routing\]\s*$", text, flags=re.MULTILINE):
+        text = re.sub(r"^\[routing\]\s*$", f'[routing]\npreset = "{preset}"', text, count=1, flags=re.MULTILINE)
+    else:
+        text = text.rstrip() + f'\n\n[routing]\npreset = "{preset}"\n'
+    path.write_text(text, encoding="utf-8")
+    return path
 
 
 def repo_config_path(repo_root: Path) -> Path:

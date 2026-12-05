@@ -17,7 +17,11 @@ opt-in Phase 3 concern — Phases 1, 2 and 4 need **no API keys and no cloud cal
   `@local/@gemini/@claude` overrides, presets, handoff injection on provider switch.
   **This is the only phase that can talk to cloud providers** (API keys in
   `~/.ai-wrap/credentials.env`; without them the proxy is local-only).
-- **Phase 4 — MCP server + status dashboard:** next.
+- **Phase 4 — MCP server + status dashboard:** done. `ai-wrap mcp` (hand-rolled JSON-RPC 2.0
+  stdio, zero new deps), `ai-wrap mcp config` (IDE snippets), and `http://127.0.0.1:8787/dashboard`
+  with `/api/status`, `POST /api/preset`, `POST /api/cooldowns/{provider}/clear`.
+- **MVP complete.** Post-MVP candidates: semantic caching, `savings_daily` aggregation,
+  VS Code status-bar extension (the `/api/*` endpoints are already reusable).
 
 Architecture decisions: [`docs/adr-001-unified-architecture.md`](docs/adr-001-unified-architecture.md).
 
@@ -60,6 +64,30 @@ content-based dedup. Malformed JSON gets a clean 400. Telemetry (`provider_windo
 `cooldowns`, `request_log`) stores routing/token metadata only — never payloads or keys.
 Cloud providers are configured in `~/.ai-wrap/config.toml` (`[providers.*]`), with API keys
 in `~/.ai-wrap/credentials.env` (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`).
+
+# Phase 4 — MCP server + dashboard
+
+```powershell
+ai-wrap mcp                              # stdio MCP server (stdout = JSON-RPC frames only)
+ai-wrap mcp config                       # ready-to-paste client config for VS Code/Cline + Antigravity
+```
+
+## Quickstart for IDE agents
+
+**VS Code / Cline (MCP):** run `ai-wrap mcp config` inside your project, paste the printed
+`mcpServers` block into your MCP config, restart the IDE. The agent can then call
+`get_handoff`, `get_status`, `update_handoff`, `record_decision`, `compress_diff`,
+`get_architecture`, `get_decisions` against your repo's `.ai-context/`.
+
+**Antigravity:** same snippets (with `"type": "stdio"`) via `ai-wrap mcp config`.
+
+**Any OpenAI-compatible client (Cline, Continue, CLI agents):** run `ai-wrap serve` and set
+the provider base URL to `http://127.0.0.1:8787/v1`. Use `@local`, `@gemini`, `@claude`
+inline in prompts to override routing.
+
+**Dashboard:** open `http://127.0.0.1:8787/dashboard` while `serve` runs — preset toggle,
+quota bars, cooldown countdowns with manual clear, request/compression feed, and ROI
+(offload ratio, tokens kept local, estimated savings).
 
 Compression details: noisy paths (`.ai-context/`, lockfiles, binary, `.min.*`) are excluded;
 oversized diffs are truncated deterministically per file with omission notes. Responses use
