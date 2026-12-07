@@ -35,7 +35,65 @@ jobs:
 
       - name: Enforce D5 subscription import boundary
         run: |
-          uv run python -c "import pathlib, re, sys; bad=[str(p) for sub in ('state','compress','mcp','telemetry') for p in pathlib.Path('src/aiorch', sub).glob('*.py') if re.search(r'(?:from|import)\s+aiorch\.(?:proxy|router)', p.read_text('utf-8'))]; print('D5 violations:', bad) if bad else None; sys.exit(1 if bad else 0)"
+          uv run python -c "import pathlib, re, sys; bad=[str(p) for sub in ('state','compress','cache','mcp','telemetry') for p in pathlib.Path('src/aiorch', sub).glob('*.py') if re.search(r'(?:from|import)\s+aiorch\.(?:proxy|router)', p.read_text('utf-8'))]; print('D5 violations:', bad) if bad else None; sys.exit(1 if bad else 0)"
+
+      - name: Validate repository context
+        run: uv run ai-wrap validate
 
       - name: Run offline test suite
         run: uv run pytest
+
+  package-verify:
+    name: Build & verify core wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      - name: Verify wheel and sdist contents
+        run: |
+          python3 -c "import glob, tarfile, zipfile; whl=glob.glob('dist/*.whl')[0]; sdist=glob.glob('dist/*.tar.gz')[0]; wnames=zipfile.ZipFile(whl).namelist(); snames=tarfile.open(sdist).getnames(); assert 'aiorch/mcp/assets/status_app.html' in wnames; assert 'aiorch/py.typed' in wnames; assert not any('node_modules' in n or '.ai-context/local' in n for n in wnames + snames); print('Verified', whl, sdist)"
+
+      - name: Smoke-test core-only wheel install (no proxy extras)
+        run: |
+          uv venv /tmp/aiwrap-core
+          uv pip install --python /tmp/aiwrap-core/bin/python dist/*.whl
+          /tmp/aiwrap-core/bin/ai-wrap validate
+          /tmp/aiwrap-core/bin/ai-wrap map --budget 400 --prefix src/aiorch/mcp
+          python3 -c "import subprocess, sys; r=subprocess.run(['/tmp/aiwrap-core/bin/ai-wrap','serve'], capture_output=True, text=True); assert r.returncode != 0 and 'ai-wrap[proxy]' in (r.stdout + r.stderr), r"
+          python3 -c "import json, subprocess; frames='\n'.join([json.dumps({'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2025-06-18','capabilities':{}}}), json.dumps({'jsonrpc':'2.0','id':2,'method':'resources/read','params':{'uri':'ui://ai-wrap/status.html'}})])+'\n'; r=subprocess.run(['/tmp/aiwrap-core/bin/ai-wrap','mcp'], input=frames, capture_output=True, text=True, check=True); msgs=[json.loads(ln) for ln in r.stdout.splitlines() if ln.strip()]; assert msgs[1]['result']['contents'][0]['mimeType']=='text/html;profile=mcp-app'"
+
+  node-checks:
+    name: Build MCP App & VS Code extension
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Typecheck & build MCP App
+        working-directory: ui/mcp-app
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - name: Typecheck & compile VS Code extension
+        working-directory: extensions/vscode
+        run: |
+          npm ci
+          npm run typecheck
+          npm run compile

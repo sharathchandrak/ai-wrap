@@ -13,12 +13,18 @@ jobs:
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
 
       - name: Set up Python
         run: uv python install 3.12
 
       - name: Build package
         run: uv build
+
+      - name: Verify wheel and sdist integrity
+        run: |
+          python3 -c "import glob, tarfile, zipfile; whls=glob.glob('dist/*.whl'); sdists=glob.glob('dist/*.tar.gz'); assert len(whls)==1 and len(sdists)==1; wnames=zipfile.ZipFile(whls[0]).namelist(); snames=tarfile.open(sdists[0]).getnames(); assert 'aiorch/mcp/assets/status_app.html' in wnames and 'aiorch/py.typed' in wnames; assert not any('node_modules' in n or '.ai-context/local' in n for n in wnames + snames); print('Verified release artifacts:', whls[0], sdists[0])"
 
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@v4
