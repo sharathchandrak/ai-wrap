@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Phase 5C (5C.1-5C.3) complete: Antigravity plugin, run_tier0, status --json, savings_daily, and local semantic cache",
+  "current_objective": "Phase 5C.4 complete: interactive MCP App (ui://) and VS Code status-bar extension",
   "guardrails": [],
   "completed_steps": [
     {
@@ -30,16 +30,30 @@
     {
       "description": "feat: phase 5c — savings_daily, status --json, run_tier0, local semantic cache, and Antigravity plugin",
       "commit": "587a22b"
+    },
+    {
+      "description": "feat: phase 5c.4 — interactive MCP App (ui://) and VS Code status-bar extension",
+      "commit": "cb74d5b"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Optional 5C.4: Interactive MCP App (ui://) and/or VS Code status-bar extension",
+  "next_action": "Verify live in Antigravity/VS Code or prepare PyPI/GitHub release",
   "active_provider": "local",
   "ai_brief": "**Intent:** Add Phase 2 compression\n\n**Key changes:**\n- `src/aiorch/cli.py` - wire compress commands\n\n**Risks:**\n- _None reported._\n\n**Verify with:** uv run pytest\n\n**Input filtering:** truncated README.md (27 lines) to fit input budget; truncated docs/adr-001-unified-architecture.md (40 lines) to fit input budget; truncated src/aiorch/cli.py (161 lines) to fit input budget; truncated src/aiorch/compress/diff_compressor.py (89 lines) to fit input budget; truncated src/aiorch/compress/filtering.py (110 lines) to fit input budget; truncated src/aiorch/compress/log_compressor.py (67 lines) to fit input budget; truncated src/aiorch/compress/ollama_client.py (175 lines) to fit input budget; truncated src/aiorch/compress/schemas.py (44 lines) to fit input budget; truncated src/aiorch/compress/service.py (10 lines) to fit input budget; truncated src/aiorch/config.py (4 lines) to fit input budget; truncated src/aiorch/state/store.py (2 lines) to fit input budget; truncated src/aiorch/telemetry/db.py (74 lines) to fit input budget; truncated tests/conftest.py (34 lines) to fit input budget; truncated tests/test_compress_cli.py (86 lines) to fit input budget; truncated tests/test_filtering.py (60 lines) to fit input budget; truncated tests/test_ollama_client.py (85 lines) to fit input budget; truncated tests/test_telemetry.py (4 lines) to fit input budget",
   "branch": "main",
-  "head_sha": "587a22bd96da13d683ea44f2d23ee5b08ec217ce",
+  "head_sha": "cb74d5b04e832e02f2675b0f12fa363363c4cf93",
   "recent_commits": [
+    {
+      "sha": "cb74d5b",
+      "subject": "feat: phase 5c.4 — interactive MCP App (ui://) and VS Code status-bar extension",
+      "date": "2026-12-07"
+    },
+    {
+      "sha": "dd7fbcd",
+      "subject": "docs: refresh handoff after phase 5c",
+      "date": "2026-12-07"
+    },
     {
       "sha": "587a22b",
       "subject": "feat: phase 5c — savings_daily, status --json, run_tier0, local semantic cache, and Antigravity plugin",
@@ -54,18 +68,8 @@
       "sha": "ee96a47",
       "subject": "feat: phase 5b — OSS v0.2 packaging, optional [proxy] extra, docs, CI, and dogfooded .ai-context",
       "date": "2026-12-07"
-    },
-    {
-      "sha": "de1ab99",
-      "subject": "feat: phase 5a — harden storage, proxy security, Windows stdio/hooks, 6GB VRAM routing, and MCP pull-forward",
-      "date": "2026-12-07"
-    },
-    {
-      "sha": "71902df",
-      "subject": "docs: refresh handoff after phase 4 closeout",
-      "date": "2026-12-05"
     }
   ],
   "working_tree_changes": [],
-  "updated_at": "2026-12-07T11:21:56.291898Z"
+  "updated_at": "2026-12-07T12:17:49.097911Z"
 }
