@@ -22,6 +22,10 @@
     {
       "description": "feat: phase 5a — harden storage, proxy security, Windows stdio/hooks, 6GB VRAM routing, and MCP pull-forward",
       "commit": "de1ab99"
+    },
+    {
+      "description": "feat: phase 5b — OSS v0.2 packaging, optional [proxy] extra, docs, CI, and dogfooded .ai-context",
+      "commit": "ee96a47"
     }
   ],
   "active_working_set": [],
@@ -30,8 +34,13 @@
   "active_provider": "local",
   "ai_brief": "**Intent:** Add Phase 2 compression\n\n**Key changes:**\n- `src/aiorch/cli.py` - wire compress commands\n\n**Risks:**\n- _None reported._\n\n**Verify with:** uv run pytest\n\n**Input filtering:** truncated README.md (27 lines) to fit input budget; truncated docs/adr-001-unified-architecture.md (40 lines) to fit input budget; truncated src/aiorch/cli.py (161 lines) to fit input budget; truncated src/aiorch/compress/diff_compressor.py (89 lines) to fit input budget; truncated src/aiorch/compress/filtering.py (110 lines) to fit input budget; truncated src/aiorch/compress/log_compressor.py (67 lines) to fit input budget; truncated src/aiorch/compress/ollama_client.py (175 lines) to fit input budget; truncated src/aiorch/compress/schemas.py (44 lines) to fit input budget; truncated src/aiorch/compress/service.py (10 lines) to fit input budget; truncated src/aiorch/config.py (4 lines) to fit input budget; truncated src/aiorch/state/store.py (2 lines) to fit input budget; truncated src/aiorch/telemetry/db.py (74 lines) to fit input budget; truncated tests/conftest.py (34 lines) to fit input budget; truncated tests/test_compress_cli.py (86 lines) to fit input budget; truncated tests/test_filtering.py (60 lines) to fit input budget; truncated tests/test_ollama_client.py (85 lines) to fit input budget; truncated tests/test_telemetry.py (4 lines) to fit input budget",
   "branch": "main",
-  "head_sha": "de1ab99ebc5ffe00d3815cb9d0541df4a2fb4852",
+  "head_sha": "ee96a478a40e29703380c6bee89649a731b9acd7",
   "recent_commits": [
+    {
+      "sha": "ee96a47",
+      "subject": "feat: phase 5b — OSS v0.2 packaging, optional [proxy] extra, docs, CI, and dogfooded .ai-context",
+      "date": "2026-12-07"
+    },
     {
       "sha": "de1ab99",
       "subject": "feat: phase 5a — harden storage, proxy security, Windows stdio/hooks, 6GB VRAM routing, and MCP pull-forward",
@@ -51,118 +60,8 @@
       "sha": "fe7dc51",
       "subject": "docs: refresh handoff after phase 3 closeout",
       "date": "2026-12-05"
-    },
-    {
-      "sha": "d1794fb",
-      "subject": "feat: clean 400 on malformed JSON + phase 3 docs/closeout",
-      "date": "2026-12-05"
     }
   ],
-  "working_tree_changes": [
-    {
-      "status": " M",
-      "path": ".ai-context/ARCHITECTURE.md"
-    },
-    {
-      "status": " M",
-      "path": ".ai-context/DECISIONS.md"
-    },
-    {
-      "status": " M",
-      "path": "README.md"
-    },
-    {
-      "status": " M",
-      "path": "docs/adr-001-unified-architecture.md"
-    },
-    {
-      "status": " M",
-      "path": "pyproject.toml"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/__init__.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/cli.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/compress/diff_compressor.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/compress/log_compressor.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/compress/service.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/config.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/state/schema.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/state/store.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/templates/ARCHITECTURE.md"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/templates/DECISIONS.md"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_cli.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_config.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_schema.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_store.py"
-    },
-    {
-      "status": " M",
-      "path": "uv.lock"
-    },
-    {
-      "status": "??",
-      "path": ".github/"
-    },
-    {
-      "status": "??",
-      "path": "CHANGELOG.md"
-    },
-    {
-      "status": "??",
-      "path": "CONTRIBUTING.md"
-    },
-    {
-      "status": "??",
-      "path": "LICENSE"
-    },
-    {
-      "status": "??",
-      "path": "SECURITY.md"
-    },
-    {
-      "status": "??",
-      "path": "src/aiorch/py.typed"
-    }
-  ],
-  "updated_at": "2026-12-07T11:04:52.781013Z"
+  "working_tree_changes": [],
+  "updated_at": "2026-12-07T11:06:39.049766Z"
 }
