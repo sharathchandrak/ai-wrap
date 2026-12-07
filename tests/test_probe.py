@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+
+from aiorch.compress.ollama_client import OllamaClient
+from aiorch.system.probe import (
+    _detect_windows_registry_gpus,
+    detect_gpus,
+    detect_ides,
+    detect_ram_gb,
+    probe_machine,
+    recommend_profile,
+)
+
+
+def test_gpu_and_ram_detection_cross_platform() -> None:
+    # macOS Apple Silicon (Unified Memory 32 GB -> 24 GB usable -> 24gb profile)
+    def mac_runner(argv: list[str]) -> str | None:
+        if argv == ["sysctl", "-n", "hw.memsize"]:
+            return str(32 * 1024**3)
+        return None
+
+    ram = detect_ram_gb(system="Darwin", runner=mac_runner)
+    assert ram == 32.0
+    mac_gpus = detect_gpus(system="Darwin", arch="arm64", ram_gb=ram, runner=mac_runner)
+    assert len(mac_gpus) == 1 and mac_gpus[0].unified is True and mac_gpus[0].usable_vram_gb == 24.0
+    assert recommend_profile(mac_gpus, ram) == "24gb"
+
+    # macOS with iogpu.wired_limit_mb override (12 GB -> 12gb profile)
+    def mac_wired(argv: list[str]) -> str | None:
+        if argv == ["sysctl", "-n", "iogpu.wired_limit_mb"]:
+            return str(12 * 1024)
+        return None
+
+    wired_gpus = detect_gpus(system="Darwin", arch="arm64", ram_gb=16.0, runner=mac_wired)
+    assert wired_gpus[0].usable_vram_gb == 12.0
+    assert recommend_profile(wired_gpus, 16.0) == "12gb"
+
+    # Linux NVIDIA via nvidia-smi (6 GB -> 6gb profile)
+    def linux_nv(argv: list[str]) -> str | None:
+        if argv and argv[0] == "nvidia-smi":
+            return "NVIDIA GeForce GTX 1060 6GB, 6144\n"
+        return None
+
+    nv_gpus = detect_gpus(system="Linux", arch="x86_64", runner=linux_nv, which=lambda _: None)
+    assert nv_gpus[0].total_vram_gb == 6.0 and recommend_profile(nv_gpus, 16.0) == "6gb"
+
+    # Windows registry fallback (64-bit qwMemorySize avoids 4GB overflow)
+    def win_reg(argv: list[str]) -> str | None:
+        if argv and argv[0] == "powershell":
+            return f"AMD Radeon RX 7900|{16 * 1024**3}\n"
+        return None
+
+    win_gpus = _detect_windows_registry_gpus(win_reg)
+    assert win_gpus[0].total_vram_gb == 16.0 and recommend_profile(win_gpus, 32.0) == "12gb"
+
+    # CPU-only fallback
+    assert recommend_profile([], 16.0) == "cpu"
+
+
+def test_probe_machine_ide_detection_and_cloud_key_boolean_safety(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    (home / ".gemini" / "antigravity").mkdir(parents=True)
+    (home / ".cursor").mkdir(parents=True)
+    (tmp_path / ".vscode").mkdir(parents=True)
+    ides = {i.id: i for i in detect_ides(tmp_path, home_dir=home, system="Linux", which=lambda _: None)}
+    assert ides["antigravity"].detected is True
+    assert ides["cursor"].detected is True
+    assert ides["vscode"].detected is True
+    assert ides["claude_code"].detected is False
+
+    report = probe_machine(
+        tmp_path,
+        check_ollama=False,
+        system="Linux",
+        arch="x86_64",
+        runner=lambda _: "git version 2.44.0" if _ == ["git", "--version"] else None,
+        which=lambda b: f"/usr/bin/{b}" if b in ("git", "uv") else None,
+        env={"ANTHROPIC_API_KEY": "sk-ant-super-secret-value-never-leak"},
+        home_dir=home,
+    )
+    dumped = json.dumps(report.to_dict())
+    assert report.cloud_keys_present["ANTHROPIC_API_KEY"] is True
+    assert report.cloud_keys_present["GEMINI_API_KEY"] is False
+    assert "sk-ant-super-secret" not in dumped
+
+
+def test_ollama_client_version_list_and_pull_stream() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/version":
+            return httpx.Response(200, json={"version": "0.5.7"})
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "qwen2.5-coder:1.5b"}, {"name": "llama3.2:latest"}]})
+        if request.url.path == "/api/pull":
+            body = (
+                json.dumps({"status": "pulling manifest", "completed": 0, "total": 100})
+                + "\n"
+                + json.dumps({"status": "success", "completed": 100, "total": 100})
+                + "\n"
+            )
+            return httpx.Response(200, content=body.encode())
+        return httpx.Response(404)
+
+    events: list[tuple[str, int, int]] = []
+    with OllamaClient(transport=httpx.MockTransport(handler)) as client:
+        assert client.version() == "0.5.7"
+        assert client.list_models() == ["llama3.2:latest", "qwen2.5-coder:1.5b"]
+        client.pull_model("nomic-embed-text", on_progress=lambda s, c, t: events.append((s, c, t)))
+    assert events[-1] == ("success", 100, 100)

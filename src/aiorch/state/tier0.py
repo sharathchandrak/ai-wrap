@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import shutil
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,17 +19,19 @@ from aiorch.state.schema import Stack
 from aiorch.state.store import StateError, load_state
 from aiorch.telemetry.db import record_tier0_run
 
+_JS_DEFAULTS: dict[str, list[str]] = {
+    "lint": ["npx", "eslint", "."],
+    "typecheck": ["npx", "tsc", "--noEmit"],
+    "tests": ["npx", "vitest", "run"],
+}
+
 DEFAULT_CHECKS: dict[Stack, dict[str, list[str]]] = {
     Stack.PYTHON: {
         "lint": ["uv", "run", "ruff", "check", "."],
         "format_check": ["uv", "run", "ruff", "format", "--check", "."],
         "tests": ["uv", "run", "pytest"],
     },
-    Stack.TS_NEXT: {
-        "lint": ["npx", "eslint", "."],
-        "typecheck": ["npx", "tsc", "--noEmit"],
-        "tests": ["npx", "vitest", "run"],
-    },
+    Stack.TS_NEXT: {k: list(v) for k, v in _JS_DEFAULTS.items()},
     Stack.MIXED: {
         "py_lint": ["uv", "run", "ruff", "check", "."],
         "py_tests": ["uv", "run", "pytest"],
@@ -50,8 +55,101 @@ class Tier0Result:
     notes: list[str] = field(default_factory=list)
 
 
+def _venv_tool(root: Path, tool: str) -> str | None:
+    for candidate in (
+        root / ".venv" / "Scripts" / f"{tool}.exe",
+        root / ".venv" / "bin" / tool,
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _python_tool_cmd(root: Path, tool: str) -> list[str]:
+    if (root / "uv.lock").is_file() and shutil.which("uv"):
+        return ["uv", "run", tool]
+    if (root / "poetry.lock").is_file() and shutil.which("poetry"):
+        return ["poetry", "run", tool]
+    if local := _venv_tool(root, tool):
+        return [local]
+    if shutil.which(tool):
+        return [tool]
+    if shutil.which("uv"):
+        return ["uv", "run", tool]
+    return [sys.executable, "-m", tool]
+
+
+def _detect_python_checks(root: Path) -> dict[str, list[str]]:
+    return {
+        "lint": [*_python_tool_cmd(root, "ruff"), "check", "."],
+        "format_check": [*_python_tool_cmd(root, "ruff"), "format", "--check", "."],
+        "tests": _python_tool_cmd(root, "pytest"),
+    }
+
+
+def _js_package_manager(root: Path) -> str:
+    if (root / "pnpm-lock.yaml").is_file():
+        return "pnpm"
+    if (root / "yarn.lock").is_file():
+        return "yarn"
+    if (root / "bun.lock").is_file() or (root / "bun.lockb").is_file():
+        return "bun"
+    return "npm"
+
+
+def _package_scripts(root: Path) -> dict[str, str]:
+    pkg_file = root / "package.json"
+    if not pkg_file.is_file():
+        return {}
+    try:
+        data = json.loads(pkg_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    return scripts if isinstance(scripts, dict) else {}
+
+
+def _detect_js_checks(root: Path) -> dict[str, list[str]]:
+    pm = _js_package_manager(root)
+    scripts = _package_scripts(root)
+    checks: dict[str, list[str]] = {}
+    for check_name, script_name in (("lint", "lint"), ("typecheck", "typecheck"), ("tests", "test")):
+        if script_name in scripts:
+            checks[check_name] = [pm, "run", script_name]
+        else:
+            checks[check_name] = list(_JS_DEFAULTS[check_name])
+    return checks
+
+
+def _detect_generic_checks(root: Path) -> dict[str, list[str]]:
+    if (root / "go.mod").is_file():
+        return {"vet": ["go", "vet", "./..."], "tests": ["go", "test", "./..."]}
+    if (root / "Cargo.toml").is_file():
+        return {"check": ["cargo", "check"], "tests": ["cargo", "test"]}
+    return {}
+
+
+def detect_checks(root: Path, stack: Stack) -> dict[str, list[str]]:
+    """Detect toolchain-appropriate default Tier 0 checks for a repository."""
+    if stack == Stack.PYTHON:
+        return _detect_python_checks(root)
+    if stack == Stack.TS_NEXT:
+        return _detect_js_checks(root)
+    if stack == Stack.MIXED:
+        py = _detect_python_checks(root)
+        js = _detect_js_checks(root)
+        return {
+            "py_lint": py["lint"],
+            "py_tests": py["tests"],
+            "ts_lint": js["lint"],
+            "ts_typecheck": js["typecheck"],
+            "ts_tests": js["tests"],
+        }
+    return _detect_generic_checks(root)
+
+
 def available_checks(root: Path) -> dict[str, list[str]]:
-    """Return allowlisted check commands for a repository (stack defaults + [checks])."""
+    """Return allowlisted check commands for a repository (detected stack defaults + [checks])."""
     repo_cfg = load_repo_config(root)
     try:
         stack = load_state(root).project.stack
@@ -61,7 +159,7 @@ def available_checks(root: Path) -> dict[str, list[str]]:
         except ValueError:
             stack = Stack.GENERIC
 
-    checks = {name: list(argv) for name, argv in DEFAULT_CHECKS.get(stack, {}).items()}
+    checks = detect_checks(root, stack)
     for name, argv in repo_cfg.checks.items():
         if argv:
             checks[name] = [str(part) for part in argv]

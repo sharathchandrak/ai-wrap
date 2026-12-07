@@ -33,6 +33,8 @@ from aiorch.state.store import (
 )
 from aiorch.state.tier0 import available_checks, run_check
 from aiorch.status import status_report
+from aiorch.system.probe import probe_machine
+from aiorch.system.wizard import build_doctor_checks
 from aiorch.telemetry.db import clear_cooldown
 
 _DECISION_LOCK = threading.Lock()
@@ -312,6 +314,13 @@ def _sync_ide(root: Path, args: dict) -> str:
     return json.dumps(sync_ide_shims(root, targets=target_list, git_exclude=git_exclude), indent=2)
 
 
+def _doctor_report(root: Path, args: dict) -> str:
+    check_ollama = not bool(args.get("no_ollama", False))
+    report = probe_machine(root, check_ollama=check_ollama)
+    checks, healthy = build_doctor_checks(root, report)
+    return json.dumps({"machine": report.to_dict(), "checks": checks, "healthy": healthy}, indent=2)
+
+
 _EMPTY_SCHEMA: dict = {"type": "object", "properties": {}}
 
 
@@ -535,6 +544,18 @@ def build_server(root: Path) -> McpServer:
             },
             lambda args: _sync_ide(root, args),
             annotations=_WRITE_ANNOTATIONS,
+        ),
+        "doctor": ToolDef(
+            "doctor",
+            "Read-only: inspect hardware/VRAM, recommended profile, Ollama models, IDEs, and repo health.",
+            {
+                "type": "object",
+                "properties": {
+                    "no_ollama": {"type": "boolean", "default": False, "description": "Skip Ollama HTTP check."}
+                },
+            },
+            lambda args: _doctor_report(root, args),
+            annotations=_READONLY_ANNOTATIONS,
         ),
     }
     resources = {

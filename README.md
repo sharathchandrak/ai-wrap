@@ -22,6 +22,20 @@ Local-first AI development workflow orchestration. Provider-agnostic project sta
 
 ## Install
 
+**One-command bootstrap (detects hardware, recommends/pulls Ollama models via `llmfit` or built-in scorer, initializes `.ai-context/`, and offers per-IDE MCP wiring):**
+
+```bash
+# macOS / Linux (pass --from-git before PyPI publish, or --with-proxy for the failover proxy)
+curl -fsSL https://raw.githubusercontent.com/sharathchandrak/ai-wrap/main/scripts/install.sh | sh -s -- --from-git
+```
+
+```powershell
+# Windows (PowerShell 5.1+)
+irm https://raw.githubusercontent.com/sharathchandrak/ai-wrap/main/scripts/install.ps1 | iex
+```
+
+**Or install directly with `uv`:**
+
 ```bash
 # Run without installing globally
 uvx ai-wrap --help
@@ -44,18 +58,20 @@ uv run ai-wrap --help
 
 ## Quickstart
 
-### 1. Initialize machine & repository state
+### 1. Guided machine & repository setup
 
 ```bash
-ai-wrap init --global        # once per machine: writes config.toml (Ollama URL + profiles)
-ai-wrap init                 # inside any repo: scaffolds .ai-context/ (auto-detects stack)
+ai-wrap setup                # scans GPU/RAM, picks profile (cpu|6gb|12gb|24gb) + models, inits repo, wires IDEs
+ai-wrap doctor               # read-only check of OS/GPU, Ollama, llmfit, IDEs, and .ai-context/
+ai-wrap init --global        # write default config.toml manually
+ai-wrap init                 # inside any repo: scaffolds .ai-context/ (auto-detects stack & Tier 0 tools)
 ai-wrap handoff update       # refresh git facts; set current objective & next action
 ai-wrap status               # show objective, working set, staleness tripwire & local ROI
 ai-wrap status --json        # machine-readable JSON (incl. daily_savings & cache ROI)
 ai-wrap preset [NAME]        # view or persist routing preset (max_quality | balanced | quota_saver)
 ai-wrap map [--budget 1200]  # compact structural AST/signature repo map (working-set prioritized)
 ai-wrap sync-ide [--clean]   # write/clean gitignored Claude & Cursor rule shims (.git/info/exclude)
-ai-wrap check --list         # list allowlisted Tier 0 checks (lint, tests, [checks])
+ai-wrap check --list         # list allowlisted Tier 0 checks (auto-detected toolchain or [checks])
 ai-wrap check tests          # run a deterministic Tier 0 check (zero cloud tokens)
 ai-wrap validate             # CI/hook integrity check (exits 1 on missing/invalid files)
 ```
@@ -94,7 +110,7 @@ Run `ai-wrap mcp config` inside your repository to print ready-to-paste configur
 - **Antigravity (`mcp_config.json`)** — uses `"mcpServers"` with `"type": "stdio"`
 
 Restart your IDE after editing. Exposed MCP surface:
-- **Tools (17):** `get_handoff`, `get_architecture`, `get_decisions`, `update_handoff`, `record_decision`, `compress_diff`, `compress_log`, `get_status`, `run_tier0`, `cache_lookup`, `cache_store`, `get_repo_map`, `sync_ide`, `open_dashboard` (interactive MCP App with Antigravity `aux_pane` + `global` entrypoints), plus app-only controls `app_refresh_status`, `app_set_preset`, `app_clear_cooldown`.
+- **Tools (18):** `get_handoff`, `get_architecture`, `get_decisions`, `update_handoff`, `record_decision`, `compress_diff`, `compress_log`, `get_status`, `run_tier0`, `cache_lookup`, `cache_store`, `get_repo_map`, `sync_ide`, `doctor`, `open_dashboard` (interactive MCP App with Antigravity `aux_pane` + `global` entrypoints), plus app-only controls `app_refresh_status`, `app_set_preset`, `app_clear_cooldown`.
 - **Resources (5):** `ai-context://handoff`, `ai-context://architecture`, `ai-context://decisions`, `ai-context://session-state`, `ui://ai-wrap/status.html` (pre-bundled self-contained SEP-1865 MCP App; zero Node.js required at runtime).
 - **Prompt (1):** `handoff_brief` (renders a compact `<ai-wrap-handoff>` block with live git delta).
 

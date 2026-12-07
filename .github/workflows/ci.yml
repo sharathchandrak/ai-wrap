@@ -38,7 +38,7 @@ jobs:
 
       - name: Enforce D5 subscription import boundary
         run: |
-          uv run python -c "import pathlib, re, sys; bad=[str(p) for sub in ('state','compress','cache','mcp','telemetry') for p in pathlib.Path('src/aiorch', sub).glob('*.py') if re.search(r'(?:from|import)\s+aiorch\.(?:proxy|router)', p.read_text('utf-8'))]; print('D5 violations:', bad) if bad else None; sys.exit(1 if bad else 0)"
+          uv run python -c "import pathlib, re, sys; bad=[str(p) for sub in ('state','compress','cache','mcp','telemetry','system') for p in pathlib.Path('src/aiorch', sub).glob('*.py') if re.search(r'(?:from|import)\s+aiorch\.(?:proxy|router)', p.read_text('utf-8'))]; print('D5 violations:', bad) if bad else None; sys.exit(1 if bad else 0)"
 
       - name: Validate repository context
         run: uv run ai-wrap validate

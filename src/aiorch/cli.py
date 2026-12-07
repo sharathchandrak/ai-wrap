@@ -24,9 +24,11 @@ from aiorch.state.ide_sync import SHIM_TARGETS, IdeSyncError, clean_ide_shims, s
 from aiorch.state.repomap import DEFAULT_BUDGET_TOKENS, build_repo_map
 from aiorch.state.schema import SessionState, Stack
 from aiorch.state.store import (
+    HOOK_MARKER,
     StateError,
     handoff_path,
     init_context,
+    install_post_commit_hook,
     load_state,
     refresh_git_facts,
     save_state,
@@ -34,6 +36,9 @@ from aiorch.state.store import (
 )
 from aiorch.state.tier0 import available_checks, run_check
 from aiorch.status import status_report
+from aiorch.system.ide_wire import resolve_mcp_command
+from aiorch.system.probe import probe_machine
+from aiorch.system.wizard import build_doctor_checks, render_doctor_report, run_setup_wizard
 from aiorch.telemetry.db import roi_summary
 
 app = typer.Typer(
@@ -243,6 +248,55 @@ def validate(path: Path = typer.Option(Path("."), help="Repository root.")) -> N
     console.print("[green]OK[/green] .ai-context/ is valid: schema OK, all 7 handoff sections present.")
 
 
+@app.command()
+def doctor(
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable diagnostic JSON."),
+    no_ollama: bool = typer.Option(False, "--no-ollama", help="Skip live Ollama network probe."),
+) -> None:
+    """Inspect machine hardware, tools, Ollama models, detected IDEs, and repo health."""
+    import json
+
+    resolved = path.resolve()
+    report = probe_machine(resolved, check_ollama=not no_ollama)
+    checks, healthy = build_doctor_checks(resolved, report)
+    if as_json:
+        print(json.dumps({"machine": report.to_dict(), "checks": checks, "healthy": healthy}, indent=2))
+    else:
+        render_doctor_report(console, report, checks)
+    if not healthy:
+        raise typer.Exit(1)
+
+
+@app.command()
+def setup(
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Non-interactive: accept default hardware profile & models."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview scan and choices without writing."),
+    no_ollama: bool = typer.Option(False, "--no-ollama", help="Subscription/cloud-IDE setup without Ollama."),
+    use_llmfit: bool | None = typer.Option(None, "--use-llmfit", help="Prefer llmfit when available."),
+    write_ide: bool = typer.Option(False, "--write-ide", help="With --yes, write detected IDE MCP configs."),
+    skip_ide: bool = typer.Option(False, "--skip-ide", help="Skip IDE MCP configuration prompts."),
+    pull_models: bool | None = typer.Option(
+        None, "--pull-models/--no-pull-models", help="Pull missing Ollama models."
+    ),
+) -> None:
+    """Guided out-of-the-box setup: scan hardware, pick models, init repo, and wire IDEs."""
+    result = run_setup_wizard(
+        path.resolve(),
+        console=console,
+        yes=yes,
+        dry_run=dry_run,
+        no_ollama=no_ollama,
+        use_llmfit=use_llmfit,
+        write_ide=write_ide,
+        skip_ide=skip_ide,
+        pull_models=pull_models,
+    )
+    if not result["healthy"] and not dry_run:
+        raise typer.Exit(1)
+
+
 compress_app = typer.Typer(help="Local Ollama compression (zero cloud calls).", no_args_is_help=True)
 app.add_typer(compress_app, name="compress")
 hook_app = typer.Typer(help="Optional git hook helpers.", no_args_is_help=True)
@@ -348,35 +402,17 @@ def handoff_generate(
     _print_metrics(outcome)
 
 
-HOOK_MARKER = "# ai-wrap-post-commit-reminder"
-HOOK_BODY = (
-    "#!/bin/sh\n"
-    + HOOK_MARKER
-    + "\n# Non-blocking staleness reminder; installed by `ai-wrap hook install`.\n"
-    + "if command -v ai-wrap >/dev/null 2>&1; then\n"
-    + '  ai-wrap status 2>/dev/null | grep -E "STALE:|Handoff is fresh" || true\n'
-    + "elif command -v uv >/dev/null 2>&1; then\n"
-    + '  uv run ai-wrap status 2>/dev/null | grep -E "STALE:|Handoff is fresh" || true\n'
-    + "fi\n"
-    + "exit 0\n"
-)
-
-
 @hook_app.command("install")
 def hook_install(path: Path = typer.Option(Path("."), help="Repository root.")) -> None:
     """Install a non-blocking post-commit staleness reminder (opt-in)."""
     try:
-        target = gitinfo.git_path(path.resolve(), "hooks/post-commit")
+        installed, target = install_post_commit_hook(path.resolve())
     except GitError:
         console.print("[red]Not a git repository (cannot resolve hooks directory).[/red]")
         raise typer.Exit(1) from None
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if target.exists() and HOOK_MARKER not in target.read_text(encoding="utf-8", errors="replace"):
+    if not installed:
         console.print("[yellow]Existing post-commit hook left untouched.[/yellow]")
         return
-    with target.open("w", encoding="utf-8", newline="\n") as fh:
-        fh.write(HOOK_BODY)
-    target.chmod(0o755)
     console.print(f"[green]Installed[/green] {target} (non-blocking; always exits 0).")
 
 
@@ -558,21 +594,8 @@ def mcp_config(
 ) -> None:
     """Print ready-to-paste MCP client configuration for VS Code, Cline, and Antigravity."""
     import json
-    import shutil
 
-    import aiorch
-
-    repo_arg = str(path.resolve())
-    candidate_root = Path(aiorch.__file__).resolve().parents[2]
-    if (candidate_root / "pyproject.toml").exists():
-        command = shutil.which("uv") or "uv"
-        args = ["--project", str(candidate_root), "run", "ai-wrap", "mcp", "--path", repo_arg]
-    elif installed_bin := shutil.which("ai-wrap"):
-        command = installed_bin
-        args = ["mcp", "--path", repo_arg]
-    else:
-        command = shutil.which("uvx") or "uvx"
-        args = ["ai-wrap", "mcp", "--path", repo_arg]
+    command, args = resolve_mcp_command(path.resolve())
 
     base = {"command": command, "args": args}
     console.print("[bold]VS Code (.vscode/mcp.json):[/bold]")
@@ -583,7 +606,7 @@ def mcp_config(
     console.print_json(json.dumps({"mcpServers": {"ai-wrap": {**base, "type": "stdio"}}}))
     console.print(
         "\nRestart the IDE after editing. Tools: get_handoff, get_status, open_dashboard, get_repo_map,"
-        " sync_ide, update_handoff, record_decision, compress_diff, compress_log, run_tier0,"
+        " sync_ide, doctor, update_handoff, record_decision, compress_diff, compress_log, run_tier0,"
         " cache_lookup, cache_store, get_architecture, get_decisions."
     )
 

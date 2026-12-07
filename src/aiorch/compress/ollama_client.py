@@ -1,18 +1,18 @@
 """Minimal Ollama client: streaming structured chat with Pydantic validation.
 
 Streaming is deliberate (ADR Phase 2 / guardrail G3): httpx's read timeout then
-measures silence BETWEEN chunks — correct for slow or Tailscale-remote hosts —
+measures silence BETWEEN chunks — correct for slow or remote hosts —
 and time-to-first-chunk yields a true TTFT metric. A non-streaming call would
-turn read_timeout into a total-wall-time cap and abort legitimate cold loads
-(observed: 41.6 s model load on the GTX 1060).
+turn read_timeout into a total-wall-time cap and abort legitimate cold loads.
 
-No cloud calls, ever. Local (or LAN/Tailscale) Ollama only.
+No cloud calls, ever. Local (or LAN/VPN) Ollama only.
 """
 
 from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
@@ -82,10 +82,27 @@ class OllamaClient:
     def _offline(self, detail: str) -> OllamaOfflineError:
         return OllamaOfflineError(
             f"Ollama problem at {self.base_url}: {detail} "
-            "(start it with `ollama serve`, or fix ollama.base_url / Tailscale IP)."
+            "(start it with `ollama serve`, or fix ollama.base_url in config.toml)."
         )
 
-    def ensure_model(self, model: str) -> None:
+    def version(self) -> str | None:
+        """Return Ollama server version from /api/version, or None if unavailable."""
+        try:
+            resp = self._client.get("/api/version")
+        except httpx.ConnectError as exc:
+            raise self._offline("cannot connect") from exc
+        except httpx.TimeoutException as exc:
+            raise self._offline("connection timed out") from exc
+        if resp.status_code != 200:
+            return None
+        try:
+            val = resp.json().get("version")
+            return str(val) if val else None
+        except ValueError:
+            return None
+
+    def list_models(self) -> list[str]:
+        """Return sorted model names installed on this Ollama server."""
         try:
             resp = self._client.get("/api/tags")
         except httpx.ConnectError as exc:
@@ -98,9 +115,48 @@ class OllamaClient:
             data = resp.json()
         except ValueError as exc:
             raise OllamaError(f"Unexpected non-JSON /api/tags response from {self.base_url}: {exc}") from exc
-        names = {m.get("name", "") for m in data.get("models", [])}
+        return sorted({str(m.get("name", "")) for m in data.get("models", []) if m.get("name")})
+
+    def ensure_model(self, model: str) -> None:
+        names = set(self.list_models())
         if model not in names and f"{model}:latest" not in names:
             raise ModelNotFoundError(f"Model '{model}' is not pulled on {self.base_url}. Run: ollama pull {model}")
+
+    def pull_model(
+        self,
+        model: str,
+        *,
+        on_progress: Callable[[str, int, int], None] | None = None,
+    ) -> None:
+        """Stream POST /api/pull until completion, reporting progress via callback."""
+        try:
+            with self._client.stream(
+                "POST",
+                "/api/pull",
+                json={"name": model, "stream": True},
+                timeout=httpx.Timeout(max(self._read_timeout, 120.0), connect=3.0),
+            ) as resp:
+                if resp.status_code != 200:
+                    body = resp.read().decode("utf-8", errors="replace")[:300]
+                    raise OllamaError(f"Failed to pull '{model}' (HTTP {resp.status_code}): {body}")
+                for line in resp.iter_lines():
+                    if not line.strip():
+                        continue
+                    data = json.loads(line)
+                    if err := data.get("error"):
+                        raise OllamaError(f"Ollama pull '{model}' failed: {err}")
+                    if on_progress is not None:
+                        on_progress(
+                            str(data.get("status", "")),
+                            int(data.get("completed") or 0),
+                            int(data.get("total") or 0),
+                        )
+        except httpx.ConnectError as exc:
+            raise self._offline("cannot connect") from exc
+        except httpx.TimeoutException as exc:
+            raise self._offline("model pull timed out") from exc
+        except json.JSONDecodeError as exc:
+            raise OllamaError(f"Unexpected non-JSON /api/pull stream from Ollama: {exc}") from exc
 
     def loaded_models(self) -> set[str]:
         """Return currently VRAM-resident model names from Ollama /api/ps."""

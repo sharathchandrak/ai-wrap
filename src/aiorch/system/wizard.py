@@ -1,0 +1,404 @@
+"""`ai-wrap doctor` diagnostics and guided `ai-wrap setup` onboarding wizard (D5-safe)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import typer
+from rich.console import Console
+from rich.markup import escape as rich_escape
+from rich.panel import Panel
+from rich.table import Table
+
+from aiorch.compress.ollama_client import OllamaClient, OllamaError
+from aiorch.config import ConfigError, GlobalConfig, load_global_config, save_profile_selection
+from aiorch.state.ide_sync import sync_ide_shims
+from aiorch.state.store import context_dir, init_context, install_post_commit_hook, validate_context
+from aiorch.state.tier0 import available_checks
+from aiorch.system.ide_wire import wire_ide_mcp
+from aiorch.system.probe import MachineReport, probe_machine
+from aiorch.system.recommender import ModelChoice, recommend_models
+
+
+def _check_hardware_item(report: MachineReport, cfg: GlobalConfig) -> dict:
+    if report.gpus:
+        gpu_desc = ", ".join(f"{g.name} ({g.usable_vram_gb:.1f} GB usable)" for g in report.gpus)
+    else:
+        gpu_desc = "No dedicated GPU detected (CPU mode)"
+    detail = f"{report.os_name} {report.arch} | RAM {report.total_ram_gb:.1f} GB | {gpu_desc}"
+    fix = ""
+    if cfg.default_profile != report.recommended_profile:
+        detail += f" (configured='{cfg.default_profile}', recommended='{report.recommended_profile}')"
+        fix = f"Run `ai-wrap setup` to switch profile to '{report.recommended_profile}'."
+    return {"name": "Hardware & Profile", "status": "PASS", "detail": detail, "fix": fix}
+
+
+def _check_ollama_item(report: MachineReport, cfg: GlobalConfig) -> dict:
+    ol = report.ollama
+    if not ol.reachable and ol.error == "skipped":
+        return {
+            "name": "Ollama (local LLM)",
+            "status": "PASS" if ol.binary_found else "WARN",
+            "detail": (
+                f"Binary installed; live check skipped (--no-ollama) for {ol.base_url}"
+                if ol.binary_found
+                else "Not installed; live check skipped (--no-ollama)"
+            ),
+            "fix": "" if ol.binary_found else f"Install: {report.install_commands['ollama']}",
+        }
+    if not ol.binary_found and not ol.reachable:
+        return {
+            "name": "Ollama (local LLM)",
+            "status": "WARN",
+            "detail": "Not installed/reachable (optional: subscription IDE & MCP work without it).",
+            "fix": f"Install: {report.install_commands['ollama']}",
+        }
+    if not ol.reachable:
+        return {
+            "name": "Ollama (local LLM)",
+            "status": "WARN",
+            "detail": f"Installed but unreachable at {ol.base_url}",
+            "fix": "Start Ollama (`ollama serve` or launch the desktop app).",
+        }
+    profile = cfg.profile()
+    needed = [profile.router, profile.coder]
+    installed = set(ol.models)
+    missing = [m for m in needed if m not in installed and (":" in m or f"{m}:latest" not in installed)]
+    if missing:
+        return {
+            "name": "Ollama (local LLM)",
+            "status": "WARN",
+            "detail": f"v{ol.version or '?'} at {ol.base_url} — missing: {', '.join(missing)}",
+            "fix": " ".join(f"ollama pull {m}" for m in dict.fromkeys(missing)),
+        }
+    return {
+        "name": "Ollama (local LLM)",
+        "status": "PASS",
+        "detail": f"v{ol.version or '?'} at {ol.base_url} ({len(ol.models)} model(s) ready)",
+        "fix": "",
+    }
+
+
+def _check_repo_item(root: Path) -> dict:
+    if not context_dir(root).is_dir():
+        return {
+            "name": "Repo .ai-context/",
+            "status": "WARN",
+            "detail": f"Not initialized in {root}",
+            "fix": "Run `ai-wrap init` inside your repository.",
+        }
+    issues = validate_context(root)
+    if issues:
+        return {
+            "name": "Repo .ai-context/",
+            "status": "MISSING",
+            "detail": "; ".join(issues[:2]),
+            "fix": "Run `ai-wrap validate` for full details.",
+        }
+    checks = available_checks(root)
+    return {
+        "name": "Repo .ai-context/",
+        "status": "PASS",
+        "detail": f"Valid ({len(checks)} Tier 0 check(s) detected)",
+        "fix": "",
+    }
+
+
+def build_doctor_checks(root: Path, report: MachineReport, cfg: GlobalConfig | None = None) -> tuple[list[dict], bool]:
+    """Assemble structured PASS/WARN/MISSING readiness checks and overall health flag."""
+    active_cfg = cfg or load_global_config()
+    git_item = (
+        {"name": "Git", "status": "PASS", "detail": report.git_version or "installed", "fix": ""}
+        if report.tools.get("git")
+        else {"name": "Git", "status": "MISSING", "detail": "git not found on PATH", "fix": "Install Git."}
+    )
+    uv_item = (
+        {"name": "uv / uvx", "status": "PASS", "detail": "available", "fix": ""}
+        if report.tools.get("uv")
+        else {"name": "uv / uvx", "status": "WARN", "detail": "not on PATH", "fix": report.install_commands["uv"]}
+    )
+    llmfit_item = (
+        {"name": "llmfit", "status": "PASS", "detail": "available (hardware model fitter)", "fix": ""}
+        if report.tools.get("llmfit")
+        else {
+            "name": "llmfit",
+            "status": "WARN",
+            "detail": "optional (using built-in hardware scorer)",
+            "fix": report.install_commands["llmfit"],
+        }
+    )
+    found_ides = [i.name for i in report.ides if i.detected]
+    ide_item = {
+        "name": "Detected IDEs",
+        "status": "PASS" if found_ides else "WARN",
+        "detail": ", ".join(found_ides) if found_ides else "none detected automatically",
+        "fix": "" if found_ides else "Run `ai-wrap mcp config` for manual IDE snippets.",
+    }
+    proxy_item = {
+        "name": "Optional [proxy]",
+        "status": "PASS" if report.proxy_installed else "WARN",
+        "detail": "fastapi + uvicorn installed" if report.proxy_installed else "not installed (core-only mode)",
+        "fix": "" if report.proxy_installed else "pip install 'ai-wrap[proxy]'",
+    }
+
+    repo_item = _check_repo_item(root)
+    checks = [
+        _check_hardware_item(report, active_cfg),
+        git_item,
+        uv_item,
+        _check_ollama_item(report, active_cfg),
+        llmfit_item,
+        ide_item,
+        proxy_item,
+        repo_item,
+    ]
+    healthy = all(c["status"] != "MISSING" for c in checks)
+    return checks, healthy
+
+
+def render_doctor_report(console: Console, report: MachineReport, checks: list[dict]) -> None:
+    table = Table(title=f"ai-wrap doctor ({report.os_name} / recommended profile: {report.recommended_profile})")
+    table.add_column("Check", style="bold")
+    table.add_column("Status")
+    table.add_column("Detail")
+    colors = {"PASS": "green", "WARN": "yellow", "MISSING": "red"}
+    for item in checks:
+        col = colors.get(item["status"], "white")
+        table.add_row(rich_escape(item["name"]), f"[{col}]{item['status']}[/{col}]", rich_escape(item["detail"]))
+    console.print(table)
+
+    fixes = [item for item in checks if item.get("fix")]
+    if fixes:
+        console.print("\n[bold]Suggested next actions / optional installs:[/bold]")
+        for item in fixes:
+            console.print(f"  - [dim]{rich_escape(item['name'])}:[/dim] {rich_escape(item['fix'])}")
+
+
+def _pick_model(
+    console: Console,
+    role: str,
+    choices: list[ModelChoice],
+    *,
+    interactive: bool,
+) -> str:
+    default_tag = choices[0].ollama_tag
+    if not interactive:
+        return default_tag
+    console.print(f"\n[bold]Select {role} model[/bold] (source: {choices[0].source}):")
+    for idx, ch in enumerate(choices, start=1):
+        star = " [green]* default[/green]" if ch.recommended else ""
+        installed = " [cyan](installed)[/cyan]" if ch.installed else ""
+        console.print(
+            f"  [{idx}] {rich_escape(ch.ollama_tag)}  "
+            f"[dim]({ch.fit_level}, {ch.run_mode}, ~{ch.est_size_gb:.1f}GB)[/dim]{installed}{star}"
+        )
+    raw = typer.prompt(f"Choose 1-{len(choices)} or enter custom Ollama tag", default="1").strip()
+    if raw.isdigit() and 1 <= int(raw) <= len(choices):
+        return choices[int(raw) - 1].ollama_tag
+    return raw or default_tag
+
+
+def _maybe_install_ollama(console: Console, report: MachineReport, *, interactive: bool, dry_run: bool) -> bool:
+    if report.ollama.binary_found or report.ollama.reachable:
+        return False
+    cmd = report.install_commands["ollama"]
+    console.print(f"\n[yellow]Ollama not detected.[/yellow] Install command: [bold]{rich_escape(cmd)}[/bold]")
+    if not interactive or dry_run:
+        return False
+    if not typer.confirm("Run the Ollama installer now?", default=False):
+        return False
+    if os.name == "nt":
+        proc = subprocess.run(["winget", "install", "--exact", "--id", "Ollama.Ollama"], check=False)
+    elif report.os_name == "Darwin":
+        proc = subprocess.run(["brew", "install", "ollama"], check=False)
+    else:
+        proc = subprocess.run(["sh", "-c", "curl -fsSL https://ollama.com/install.sh | sh"], check=False)
+    return proc.returncode == 0
+
+
+def _pull_missing_models(
+    console: Console,
+    report: MachineReport,
+    chosen_tags: list[str],
+    *,
+    interactive: bool,
+    dry_run: bool,
+    pull_models: bool | None,
+) -> list[str]:
+    if not report.ollama.reachable:
+        return []
+    installed = set(report.ollama.models)
+    missing = [t for t in dict.fromkeys(chosen_tags) if t not in installed and f"{t}:latest" not in installed]
+    if not missing:
+        return []
+    should_pull = pull_models if pull_models is not None else (
+        True if not interactive else typer.confirm(f"Pull missing Ollama model(s): {', '.join(missing)}?", default=True)
+    )
+    if not should_pull or dry_run:
+        return []
+    pulled: list[str] = []
+    with OllamaClient(base_url=report.ollama.base_url) as client:
+        for tag in missing:
+            with console.status(f"Pulling {tag} from Ollama..."):
+                try:
+                    client.pull_model(tag)
+                    pulled.append(tag)
+                except OllamaError as exc:
+                    console.print(f"[red]Failed to pull {tag}:[/red] {rich_escape(str(exc))}")
+    return pulled
+
+
+def _wire_detected_ides(
+    console: Console,
+    root: Path,
+    report: MachineReport,
+    *,
+    interactive: bool,
+    write_ide: bool,
+    dry_run: bool,
+) -> list[dict]:
+    detected = [i for i in report.ides if i.detected]
+    if not detected:
+        console.print("\n[dim]No IDEs auto-detected. Run `ai-wrap mcp config` anytime for snippets.[/dim]")
+        return []
+    wired: list[dict] = []
+    for ide in detected:
+        if interactive:
+            default_yes = ide.id == "vscode"
+            confirmed = typer.confirm(f"Configure ai-wrap MCP for {ide.name} ({ide.config_path})?", default=default_yes)
+        else:
+            confirmed = write_ide
+        if not confirmed:
+            continue
+        res = wire_ide_mcp(ide.id, root, config_path=Path(ide.config_path), dry_run=dry_run)
+        wired.append(res)
+        verb = "Would write" if dry_run else "Configured"
+        console.print(f"  [green]{verb}[/green] {ide.name} -> {ide.config_path}")
+    return wired
+
+
+def _configure_ollama_step(
+    console: Console,
+    report: MachineReport,
+    *,
+    interactive: bool,
+    dry_run: bool,
+    no_ollama: bool,
+    use_llmfit: bool | None,
+    pull_models: bool | None,
+) -> tuple[dict[str, str], list[str]]:
+    profile_name = report.recommended_profile
+    if no_ollama:
+        if not dry_run:
+            save_profile_selection(profile_name)
+        return {}, []
+    if interactive and not report.tools.get("llmfit"):
+        tip = report.install_commands["llmfit"]
+        console.print(f"[dim]Tip: install llmfit for expanded model benchmarking: {tip}[/dim]")
+    _maybe_install_ollama(console, report, interactive=interactive, dry_run=dry_run)
+    choices = recommend_models(report, use_llmfit=use_llmfit)
+    selected = {
+        role: _pick_model(console, role, choices[role], interactive=interactive)
+        for role in ("router", "coder", "embed")
+    }
+    if not dry_run:
+        save_profile_selection(
+            profile_name,
+            router=selected["router"],
+            coder=selected["coder"],
+            embed_model=selected["embed"],
+            ollama_base_url=report.ollama.base_url,
+        )
+        console.print(f"\n[green]Saved[/green] profile '{profile_name}' in global config.toml")
+    pulled = _pull_missing_models(
+        console,
+        report,
+        list(selected.values()),
+        interactive=interactive,
+        dry_run=dry_run,
+        pull_models=pull_models,
+    )
+    return selected, pulled
+
+
+def _bootstrap_repo_step(console: Console, resolved: Path, *, interactive: bool, dry_run: bool) -> bool:
+    initialized = False
+    if not context_dir(resolved).is_dir():
+        do_init = True if not interactive else typer.confirm(f"Initialize .ai-context/ in {resolved}?", default=True)
+        if do_init and not dry_run:
+            init_context(resolved)
+            initialized = True
+            console.print(f"[green]Initialized[/green] {context_dir(resolved)}")
+    if context_dir(resolved).is_dir() and interactive and not dry_run:
+        if typer.confirm("Write gitignored IDE rule shims (.claude/.cursor via .git/info/exclude)?", default=False):
+            sync_ide_shims(resolved)
+        if typer.confirm("Install non-blocking post-commit staleness hook?", default=False):
+            install_post_commit_hook(resolved)
+    return initialized
+
+
+def run_setup_wizard(
+    root: Path,
+    *,
+    console: Console,
+    yes: bool = False,
+    dry_run: bool = False,
+    no_ollama: bool = False,
+    use_llmfit: bool | None = None,
+    write_ide: bool = False,
+    skip_ide: bool = False,
+    pull_models: bool | None = None,
+) -> dict:
+    """Guided machine scan, model selection (llmfit/builtin), config write, and per-IDE wiring."""
+    resolved = root.resolve()
+    interactive = not yes
+    report = probe_machine(resolved, check_ollama=not no_ollama)
+
+    gpus_text = ", ".join(f"{g.name} ({g.usable_vram_gb:.1f}GB)" for g in report.gpus) or "CPU-only"
+    llmfit_text = "available" if report.tools.get("llmfit") else "not found (using built-in scorer)"
+    console.print(
+        Panel(
+            f"[bold]OS:[/bold] {report.os_name} {report.arch} | [bold]RAM:[/bold] {report.total_ram_gb:.1f} GB\n"
+            f"[bold]GPU:[/bold] {rich_escape(gpus_text)}\n"
+            f"[bold]Recommended profile:[/bold] {report.recommended_profile} | [bold]llmfit:[/bold] {llmfit_text}",
+            title="ai-wrap Machine Scan",
+        )
+    )
+
+    selected_models, pulled = _configure_ollama_step(
+        console,
+        report,
+        interactive=interactive,
+        dry_run=dry_run,
+        no_ollama=no_ollama,
+        use_llmfit=use_llmfit,
+        pull_models=pull_models,
+    )
+    repo_initialized = _bootstrap_repo_step(console, resolved, interactive=interactive, dry_run=dry_run)
+    wired_ides = (
+        []
+        if skip_ide
+        else _wire_detected_ides(
+            console, resolved, report, interactive=interactive, write_ide=write_ide, dry_run=dry_run
+        )
+    )
+
+    try:
+        final_cfg = load_global_config()
+    except ConfigError:
+        final_cfg = None
+    final_report = probe_machine(resolved, check_ollama=not no_ollama, cfg=final_cfg) if not dry_run else report
+    checks, healthy = build_doctor_checks(resolved, final_report, final_cfg)
+    console.print("")
+    render_doctor_report(console, final_report, checks)
+    return {
+        "profile": report.recommended_profile,
+        "selected_models": selected_models,
+        "pulled_models": pulled,
+        "repo_initialized": repo_initialized,
+        "wired_ides": wired_ides,
+        "healthy": healthy,
+        "dry_run": dry_run,
+    }

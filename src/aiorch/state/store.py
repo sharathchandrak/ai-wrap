@@ -103,7 +103,13 @@ def ensure_gitignore(root: Path) -> None:
             fh.write(("\n" if lines else "") + f"# ai-wrap runtime state (never commit)\n{entry}\n")
 
 
-def tier0_markdown(stack: Stack) -> str:
+def tier0_markdown(stack: Stack, *, root: Path | None = None) -> str:
+    if root is not None:
+        from aiorch.state.tier0 import detect_checks
+
+        detected = detect_checks(root, stack)
+        if detected:
+            return "\n".join(f"- **{name}:** `{' '.join(argv)}`" for name, argv in detected.items())
     if stack == Stack.MIXED:
         presets = TIER0_PRESETS[Stack.PYTHON] + TIER0_PRESETS[Stack.TS_NEXT]
     else:
@@ -134,7 +140,7 @@ def init_context(root: Path, name: str | None = None, stack: Stack | None = None
     replacements = {
         "{{project_name}}": name,
         "{{stack}}": stack.value,
-        "{{tier0}}": tier0_markdown(stack),
+        "{{tier0}}": tier0_markdown(stack, root=root),
         "{{date}}": today,
     }
 
@@ -288,3 +294,29 @@ def validate_context(root: Path) -> list[str]:
             if f"## {section}" not in text:
                 issues.append(f"{HANDOFF_FILE} is missing required section: {section}")
     return issues
+
+
+HOOK_MARKER = "# ai-wrap-post-commit-reminder"
+HOOK_BODY = (
+    "#!/bin/sh\n"
+    + HOOK_MARKER
+    + "\n# Non-blocking staleness reminder; installed by `ai-wrap hook install`.\n"
+    + "if command -v ai-wrap >/dev/null 2>&1; then\n"
+    + '  ai-wrap status 2>/dev/null | grep -E "STALE:|Handoff is fresh" || true\n'
+    + "elif command -v uv >/dev/null 2>&1; then\n"
+    + '  uv run ai-wrap status 2>/dev/null | grep -E "STALE:|Handoff is fresh" || true\n'
+    + "fi\n"
+    + "exit 0\n"
+)
+
+
+def install_post_commit_hook(root: Path) -> tuple[bool, Path]:
+    """Install the non-blocking post-commit staleness reminder. Returns (installed, path)."""
+    target = gitinfo.git_path(root, "hooks/post-commit")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists() and HOOK_MARKER not in target.read_text(encoding="utf-8", errors="replace"):
+        return False, target
+    with target.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(HOOK_BODY)
+    target.chmod(0o755)
+    return True, target

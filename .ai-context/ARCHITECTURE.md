@@ -1,6 +1,6 @@
 # Architecture — ai-wrap
 
-> Stack preset: `python` · Updated for v0.5.0.
+> Stack preset: `python` · Updated for v0.6.0.
 > Human-owned: ai-wrap never overwrites this file after init. Keep it current —
 > every AI agent (any IDE, any provider) reads this first.
 
@@ -27,9 +27,11 @@ ai-wrap/
 │   ├── compress/                  # Diff/log filtering, Ollama streaming/embed client, JSON-schema compressors
 │   ├── cache/                     # Zero-dep SQLite cosine Q&A cache (nomic-embed-text, HEAD-scoped)
 │   ├── telemetry/                 # SQLite WAL: repo request_log/compression_runs/savings_daily + global quotas
-│   ├── mcp/                       # Zero-dep JSON-RPC 2.0 stdio server (17 tools, 5 resources, 1 prompt) + assets/status_app.html
+│   ├── mcp/                       # Zero-dep JSON-RPC 2.0 stdio server (18 tools, 5 resources, 1 prompt) + assets/status_app.html
+│   ├── system/                    # Cross-platform hardware probe, llmfit/builtin recommender, doctor, setup, IDE wiring
 │   ├── router/                    # Heuristic + @tag + resident-aware 6 GB VRAM triage (for [proxy])
 │   └── proxy/                     # Optional FastAPI localhost proxy, OpenAI + Anthropic /v1/messages ingress, dashboard
+├── scripts/                       # 1-line OS bootstrap installers (install.sh, install.ps1)
 ├── ui/mcp-app/                    # TypeScript/esbuild source for pre-bundled ui://ai-wrap/status.html
 ├── extensions/vscode/             # VS Code status-bar extension (proxy + CLI fallback)
 ├── plugins/antigravity/           # Antigravity plugin bundle (MCP, rules, workflow skill)
@@ -53,7 +55,7 @@ what models miss:
 
 ## Non-Negotiable Constraints
 
-- **D5 Subscription Boundary:** `state/`, `compress/`, `cache/`, `mcp/`, and `telemetry/` must **never** import from `proxy/` or `router/`, and must never require cloud API keys.
+- **D5 Subscription Boundary:** `state/`, `compress/`, `cache/`, `mcp/`, `telemetry/`, and `system/` must **never** import from `proxy/` or `router/`, and must never require cloud API keys.
 - **D9 Fixed Point:** `.ai-context/`-only commits are excluded from staleness checks (`:(exclude).ai-context/`).
 - **`.ai-context/local/`** is machine-local runtime state (SQLite telemetry, caches, logs) and must never be committed.
 - **Metadata-only telemetry:** SQLite tables never store prompts, message payloads, diffs, or API keys.

@@ -97,3 +97,20 @@ Format:
 - Consequences: JS/TS/Go/Rust repo maps capture top-level declarations via regex rather than
   full type resolution; existing unmanaged `.claude`/`.cursor`/`.github` rule files are never
   overwritten unless `--force` is passed.
+
+## D-0006 — Zero-dep machine probe, llmfit-backed recommender, and ask-per-IDE setup wizard
+
+- Date: 2026-12-08
+- Status: accepted
+- Decision: Implement `aiorch.system` (`probe.py`, `recommender.py`, `ide_wire.py`, `wizard.py`)
+  using Python stdlib OS/GPU telemetry (Apple Silicon Unified Memory `hw.memsize`, Linux
+  sysfs/`nvidia-smi`/`rocm-smi`, Windows `nvidia-smi`/64-bit registry `qwMemorySize`),
+  four built-in profiles (`cpu`, `6gb`, `12gb`, `24gb`), optional `llmfit --json` integration
+  with a curated built-in hardware fallback, toolchain-aware Tier 0 detection, and thin
+  `scripts/install.{sh,ps1}` bootstrappers.
+- Rationale: Eliminates manual hardware config and hardcoded `uv`/`npx` assumptions for new
+  users on any OS without adding native Python dependencies (`psutil`/`pynvml`), while
+  consent-first ask-per-IDE merging (`.ai-wrap.bak`) protects existing IDE MCP setups.
+- Consequences: `aiorch.system` stays under the D5 subscription boundary (zero `proxy`/`router`
+  imports; cloud keys checked by boolean presence only); `--yes` non-interactive `setup`
+  never mutates global IDE configs unless `--write-ide` is explicitly passed.

@@ -2,6 +2,14 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [0.6.0] — 2026-12-08
+
+### Added
+- **Cross-platform machine probe (`aiorch.system.probe`) & `ai-wrap doctor`:** Zero-dep stdlib detection of OS, RAM, NVIDIA/AMD/Apple Silicon VRAM, developer tools (`git`, `uv`, `ollama`, `llmfit`), installed IDEs (`Antigravity`, `VS Code`, `Cursor`, `Claude Code`, `Cline`), and cloud key presence (boolean only), exposed via CLI `ai-wrap doctor [--json]` and MCP tool `doctor` (`18` tools total).
+- **Model recommender (`aiorch.system.recommender`) & expanded hardware profiles:** Added `cpu`, `6gb`, `12gb`, and `24gb` profiles; integrates `llmfit` (`AlexsJones/llmfit`) when installed with a curated zero-dep hardware scorer fallback, numbered interactive choices, and Ollama `/api/pull` streaming.
+- **Guided onboarding (`ai-wrap setup`) & per-IDE MCP wiring (`aiorch.system.ide_wire`):** Interactive and `--yes` / `--dry-run` setup flows with ask-per-IDE confirmation, safe JSON merging, `.ai-wrap.bak` backups, and zero-prereq OS bootstrap scripts ([scripts/install.sh](scripts/install.sh), [scripts/install.ps1](scripts/install.ps1)).
+- **Toolchain-aware Tier 0 detection (`aiorch.state.tier0`):** Auto-detects `uv`, `poetry`, `.venv`, direct binaries, `pnpm`/`yarn`/`bun`/`npm` scripts, `go.mod`, and `Cargo.toml`.
+
 ## [0.5.0] — 2026-12-07
 
 ### Added

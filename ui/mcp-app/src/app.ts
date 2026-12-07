@@ -76,7 +76,7 @@ interface StatusReport {
 
 const PRESETS = ["max_quality", "balanced", "quota_saver"] as const;
 
-const app = new App({ name: "ai-wrap-status", version: "0.5.0" });
+const app = new App({ name: "ai-wrap-status", version: "0.6.0" });
 
 let currentReport: StatusReport | null = null;
 let busy = false;

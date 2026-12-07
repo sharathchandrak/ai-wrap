@@ -47,6 +47,7 @@ def test_initialize_tools_list_and_notifications(tmp_path: Path) -> None:
         "app_clear_cooldown",
         "get_repo_map",
         "sync_ide",
+        "doctor",
     }
     assert all("annotations" in t for t in tools)
     assert "prompts" in resp["result"]["capabilities"]
@@ -291,3 +292,9 @@ def test_mcp_repo_map_and_sync_ide_tools(git_repo: Path) -> None:
     cleaned = _call(server, "sync_ide", {"targets": ["claude"], "clean": True})
     assert cleaned["result"]["isError"] is False
     assert not (git_repo / ".claude" / "CLAUDE.local.md").exists()
+
+    doc = _call(server, "doctor", {"no_ollama": True})
+    assert doc["result"]["isError"] is False
+    doc_payload = json.loads(doc["result"]["content"][0]["text"])
+    assert doc_payload["healthy"] is True
+    assert doc_payload["machine"]["recommended_profile"] in {"cpu", "6gb", "12gb", "24gb"}

@@ -76,8 +76,23 @@ class ModelProfile(BaseModel):
 
 def default_profiles() -> dict[str, ModelProfile]:
     return {
+        "cpu": ModelProfile(
+            router="qwen2.5-coder:1.5b",
+            coder="qwen2.5-coder:1.5b",
+            heavy="qwen2.5-coder:3b",
+            embed_num_gpu=0,
+            max_loaded_models=1,
+            keep_alive="10m",
+        ),
         "6gb": ModelProfile(coder="qwen2.5-coder:1.5b", embed_num_gpu=0, max_loaded_models=1),
         "12gb": ModelProfile(coder="qwen2.5-coder:latest", embed_num_gpu=None, max_loaded_models=2),
+        "24gb": ModelProfile(
+            router="llama3.2:latest",
+            coder="qwen2.5-coder:14b",
+            heavy="qwen2.5-coder:14b",
+            embed_num_gpu=None,
+            max_loaded_models=3,
+        ),
     }
 
 
@@ -145,26 +160,44 @@ DEFAULT_GLOBAL_TOML = """\
 default_profile = "6gb"
 
 [ollama]
-# Local Ollama by default. For a remote LAN/VPN host (e.g. Tailscale/WireGuard), set:
+# Local Ollama by default. For a remote LAN/VPN host, set:
 # base_url = "http://100.x.y.z:11434"
 base_url = "http://localhost:11434"
 connect_timeout_s = 3
 read_timeout_s = 60  # inter-chunk silence cap (streaming), NOT total wall time
 
-# Profile for ~6 GB VRAM GPUs (keeps one resident model at a time)
+# Profile for CPU-only machines or <4 GB VRAM
+[profiles.cpu]
+router = "qwen2.5-coder:1.5b"
+coder = "qwen2.5-coder:1.5b"
+heavy = "qwen2.5-coder:3b"
+embed_num_gpu = 0
+max_loaded_models = 1
+keep_alive = "10m"
+
+# Profile for ~4-9 GB VRAM GPUs (keeps one resident model at a time)
 [profiles.6gb]
 router = "llama3.2:latest"
 coder = "qwen2.5-coder:1.5b"
 heavy = "qwen2.5-coder:latest"
+embed_num_gpu = 0
 max_loaded_models = 1
 keep_alive = "30m"
 
-# Profile for 12 GB+ VRAM GPUs (can hold router + coder concurrently)
+# Profile for ~10-19 GB VRAM GPUs or 16 GB Apple Silicon
 [profiles.12gb]
 router = "llama3.2:latest"
 coder = "qwen2.5-coder:latest"
 heavy = "qwen2.5-coder:latest"
 max_loaded_models = 2
+keep_alive = "30m"
+
+# Profile for 20 GB+ VRAM GPUs or 32 GB+ Apple Silicon
+[profiles.24gb]
+router = "llama3.2:latest"
+coder = "qwen2.5-coder:14b"
+heavy = "qwen2.5-coder:14b"
+max_loaded_models = 3
 keep_alive = "30m"
 
 # --- Optional proxy / routing / dashboard settings (requires `ai-wrap[proxy]`) ---
@@ -239,47 +272,119 @@ def write_global_config(*, overwrite: bool = False) -> tuple[Path, bool]:
 
 
 VALID_PRESETS = ("max_quality", "balanced", "quota_saver")
-_ROUTING_HDR_RE = re.compile(r"^\s*\[routing\]\s*(?:#.*)?$")
 _ANY_HDR_RE = re.compile(r"^\s*\[[^\]]+\]")
-_PRESET_LINE_RE = re.compile(r"^\s*preset\s*=")
 
 
-def _patch_routing_section(text: str, preset: str) -> str:
+def _format_toml_value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return str(value)
+    escaped = str(value).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _patch_toml_top_level(text: str, key: str, value: object) -> str:
     lines = text.splitlines(keepends=True)
-    header_idx = next((i for i, ln in enumerate(lines) if _ROUTING_HDR_RE.match(ln.rstrip("\r\n"))), None)
+    key_re = re.compile(rf"^\s*{re.escape(key)}\s*=")
+    rendered = f"{key} = {_format_toml_value(value)}\n"
+    first_section = next(
+        (i for i, ln in enumerate(lines) if _ANY_HDR_RE.match(ln.rstrip("\r\n"))),
+        len(lines),
+    )
+    for i in range(first_section):
+        if key_re.match(lines[i]):
+            lines[i] = rendered
+            return "".join(lines)
+    lines.insert(first_section, rendered)
+    return "".join(lines)
+
+
+def _upsert_section_key(lines: list[str], header_idx: int, end_idx: int, key: str, value: object) -> int:
+    key_re = re.compile(rf"^\s*{re.escape(key)}\s*=")
+    rendered = f"{key} = {_format_toml_value(value)}\n"
+    for i in range(header_idx + 1, end_idx):
+        if key_re.match(lines[i]):
+            lines[i] = rendered
+            return end_idx
+    lines.insert(header_idx + 1, rendered)
+    return end_idx + 1
+
+
+def _patch_toml_section(text: str, section: str, updates: dict[str, object]) -> str:
+    if not updates:
+        return text
+    lines = text.splitlines(keepends=True)
+    hdr_re = re.compile(rf"^\s*\[{re.escape(section)}\]\s*(?:#.*)?$")
+    header_idx = next((i for i, ln in enumerate(lines) if hdr_re.match(ln.rstrip("\r\n"))), None)
     if header_idx is None:
-        return text.rstrip() + f'\n\n[routing]\npreset = "{preset}"\n'
+        tail = "\n".join(f"{k} = {_format_toml_value(v)}" for k, v in updates.items())
+        return text.rstrip() + f"\n\n[{section}]\n{tail}\n"
     end_idx = next(
         (i for i in range(header_idx + 1, len(lines)) if _ANY_HDR_RE.match(lines[i].rstrip("\r\n"))),
         len(lines),
     )
-    for i in range(header_idx + 1, end_idx):
-        if _PRESET_LINE_RE.match(lines[i]):
-            lines[i] = f'preset = "{preset}"\n'
-            return "".join(lines)
     if not lines[header_idx].endswith("\n"):
         lines[header_idx] += "\n"
-    lines.insert(header_idx + 1, f'preset = "{preset}"\n')
+    for key, value in updates.items():
+        end_idx = _upsert_section_key(lines, header_idx, end_idx, key, value)
     return "".join(lines)
 
 
-def set_global_preset(preset: str) -> Path:
-    """Persist the routing preset in ~/.ai-wrap/config.toml via section-scoped patching.
+def _write_validated_global_toml(path: Path, new_text: str) -> Path:
+    try:
+        parsed = tomllib.loads(new_text)
+        GlobalConfig.model_validate(parsed)
+    except (tomllib.TOMLDecodeError, ValidationError) as exc:
+        raise ConfigError(f"Refusing to write invalid TOML to {path}: {exc}") from exc
+    atomic_write_text(path, new_text)
+    return path
 
-    Preserves comments and all other settings, and validates TOML before writing.
-    """
+
+def set_global_preset(preset: str) -> Path:
+    """Persist the routing preset in ~/.ai-wrap/config.toml via section-scoped patching."""
     if preset not in VALID_PRESETS:
         raise ConfigError(f"Unknown preset '{preset}'. Choose from {', '.join(VALID_PRESETS)}")
     path = global_config_path()
     if not path.exists():
         write_global_config()
-    new_text = _patch_routing_section(path.read_text(encoding="utf-8"), preset)
-    try:
-        tomllib.loads(new_text)
-    except tomllib.TOMLDecodeError as exc:
-        raise ConfigError(f"Refusing to write invalid TOML to {path}: {exc}") from exc
-    atomic_write_text(path, new_text)
-    return path
+    new_text = _patch_toml_section(path.read_text(encoding="utf-8"), "routing", {"preset": preset})
+    return _write_validated_global_toml(path, new_text)
+
+
+def save_profile_selection(
+    profile_name: str,
+    *,
+    router: str | None = None,
+    coder: str | None = None,
+    heavy: str | None = None,
+    embed_model: str | None = None,
+    ollama_base_url: str | None = None,
+) -> Path:
+    """Persist selected hardware profile + model choices atomically in global config.toml."""
+    clean_name = profile_name.strip()
+    if not clean_name:
+        raise ConfigError("Profile name cannot be empty.")
+    path = global_config_path()
+    if not path.exists():
+        write_global_config()
+    text = _patch_toml_top_level(path.read_text(encoding="utf-8"), "default_profile", clean_name)
+    if ollama_base_url:
+        text = _patch_toml_section(text, "ollama", {"base_url": ollama_base_url.strip()})
+    updates: dict[str, object] = {}
+    if router:
+        updates["router"] = router.strip()
+    if coder:
+        updates["coder"] = coder.strip()
+    if heavy:
+        updates["heavy"] = heavy.strip()
+    if embed_model:
+        updates["embed_model"] = embed_model.strip()
+    if updates:
+        text = _patch_toml_section(text, f"profiles.{clean_name}", updates)
+    return _write_validated_global_toml(path, text)
 
 
 def repo_config_path(repo_root: Path) -> Path:
