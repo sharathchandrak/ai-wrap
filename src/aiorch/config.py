@@ -68,14 +68,16 @@ class ModelProfile(BaseModel):
     router: str = "llama3.2:latest"  # triage / compression / handoff drafting
     coder: str = "qwen2.5-coder:1.5b"  # Tier 1 code generation
     heavy: str = "qwen2.5-coder:latest"  # opt-in only (@local); CPU-offloaded on 6 GB
+    embed_model: str = "nomic-embed-text"  # local semantic Q&A cache embeddings
+    embed_num_gpu: int | None = None  # 0 forces CPU RAM so 6 GB VRAM coder stays resident
     max_loaded_models: int = 1
     keep_alive: str = "30m"
 
 
 def default_profiles() -> dict[str, ModelProfile]:
     return {
-        "6gb": ModelProfile(coder="qwen2.5-coder:1.5b", max_loaded_models=1),
-        "12gb": ModelProfile(coder="qwen2.5-coder:latest", max_loaded_models=2),
+        "6gb": ModelProfile(coder="qwen2.5-coder:1.5b", embed_num_gpu=0, max_loaded_models=1),
+        "12gb": ModelProfile(coder="qwen2.5-coder:latest", embed_num_gpu=None, max_loaded_models=2),
     }
 
 
@@ -134,6 +136,7 @@ class RepoConfig(BaseModel):
     stack: str = "mixed"
     profile: str | None = None  # per-repo override of the machine default
     compression: CompressionConfig = Field(default_factory=CompressionConfig)
+    checks: dict[str, list[str]] = Field(default_factory=dict)  # allowlisted Tier 0 argv checks
 
 
 DEFAULT_GLOBAL_TOML = """\
@@ -222,7 +225,7 @@ def load_global_config() -> GlobalConfig:
     try:
         with path.open("rb") as fh:
             return GlobalConfig.model_validate(tomllib.load(fh))
-    except (tomllib.TOMLDecodeError, ValidationError) as exc:
+    except (OSError, tomllib.TOMLDecodeError, ValidationError) as exc:
         raise ConfigError(f"Invalid global config in {path}: {exc}") from exc
 
 
@@ -290,5 +293,5 @@ def load_repo_config(repo_root: Path) -> RepoConfig:
     try:
         with path.open("rb") as fh:
             return RepoConfig.model_validate(tomllib.load(fh))
-    except (tomllib.TOMLDecodeError, ValidationError) as exc:
+    except (OSError, tomllib.TOMLDecodeError, ValidationError) as exc:
         raise ConfigError(f"Invalid repo config in {path}: {exc}") from exc

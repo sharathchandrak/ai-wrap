@@ -9,10 +9,13 @@ from aiorch.telemetry.db import (
     RunMetrics,
     connect,
     connect_global,
+    daily_savings,
     db_path,
     get_runtime_state,
+    record_cache_hit,
     record_request,
     record_run,
+    record_tier0_run,
     roi_summary,
     set_runtime_state,
     window_usage,
@@ -79,7 +82,7 @@ def test_status_handles_phase2_db_and_custom_ollama_roi(tmp_path: Path) -> None:
     report = status_report(tmp_path)
     assert report["roi"]["local_tokens"] == 0
 
-    record_request(tmp_path, provider="desktop", status=200, prompt_tokens=100, completion_tokens=50)
+    record_request(tmp_path, provider="desktop", status=200, prompt_tokens=100, completion_tokens=50, is_local=True)
     record_request(tmp_path, provider="claude", status=200, prompt_tokens=50, completion_tokens=0)
     roi = roi_metrics(tmp_path, local_providers={"local", "desktop"})
     assert roi["local_tokens"] == 150
@@ -87,3 +90,16 @@ def test_status_handles_phase2_db_and_custom_ollama_roi(tmp_path: Path) -> None:
 
     set_runtime_state(tmp_path, "active_provider", "desktop")
     assert get_runtime_state(tmp_path, "active_provider") == "desktop"
+
+    record_run(tmp_path, RunMetrics(kind="diff", model="m", prompt_tokens=200, eval_tokens=50))
+    record_cache_hit(tmp_path, 120)
+    record_tier0_run(tmp_path)
+    days = daily_savings(tmp_path)
+    assert len(days) == 1
+    assert days[0]["local_tokens"] == 150
+    assert days[0]["cloud_tokens"] == 50
+    assert days[0]["compression_tokens"] == 250
+    assert days[0]["cache_hits"] == 1
+    assert days[0]["cache_tokens_saved"] == 120
+    assert days[0]["tier0_runs"] == 1
+    assert status_report(tmp_path)["daily_savings"] == days

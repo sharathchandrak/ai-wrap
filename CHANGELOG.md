@@ -2,6 +2,14 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [0.3.0] — 2026-12-07
+
+### Added
+- **`savings_daily` rollup & `ai-wrap status --json`:** Added daily SQLite aggregation (`local_tokens`, `cloud_tokens`, `compression_tokens`, `cache_hits`, `cache_tokens_saved`, `tier0_runs`) and machine-readable JSON output for `ai-wrap status --json` (plus `rich.markup.escape` in panel rendering).
+- **Allowlisted Tier 0 runner (`aiorch.state.tier0`):** Added `ai-wrap check` CLI command and `run_tier0` MCP tool executing allowlisted stack or `.ai-context/config.toml` `[checks]` commands without shell interpolation, with optional Ollama failure-log compression.
+- **Local semantic Q&A cache (`aiorch.cache.semantic`):** Added `OllamaClient.embed()` (`/api/embed`) and a zero-dependency SQLite cosine cache (`nomic-embed-text`, asymmetric `search_document:`/`search_query:` prefixes, `embed_num_gpu=0` on `6gb` to protect VRAM, auto-scoped by `head_sha`), exposed via `ai-wrap cache` CLI and `cache_lookup`/`cache_store` MCP tools.
+- **Antigravity Plugin bundle (`plugins/antigravity/`):** Added publishable `plugin.json`, `mcp_config.json`, `rules/AGENTS.md`, and `skills/ai-wrap-workflow/SKILL.md`.
+
 ## [0.2.0] — 2026-12-07
 
 ### Added

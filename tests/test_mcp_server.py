@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 
 from aiorch.mcp.tools import build_server
@@ -37,6 +38,9 @@ def test_initialize_tools_list_and_notifications(tmp_path: Path) -> None:
         "compress_diff",
         "compress_log",
         "get_status",
+        "run_tier0",
+        "cache_lookup",
+        "cache_store",
     }
     assert all("annotations" in t for t in tools)
     assert "prompts" in resp["result"]["capabilities"]
@@ -183,3 +187,24 @@ def test_mcp_hardening_compress_log_decisions_and_errors(git_repo: Path, monkeyp
     assert "## D-0001 — Line1 Line2" in dec_text
     assert "\\## D-9999 fake" in dec_text
     assert "- Consequences: Cleaner log" in dec_text
+
+    # run_tier0 list + cache_store/cache_lookup over MCP
+    tier0_list = _call(server, "run_tier0", {})
+    assert tier0_list["result"]["isError"] is False
+    assert "lint" in json.loads(tier0_list["result"]["content"][0]["text"])["available"]
+
+    def fake_embed_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/embed":
+            return httpx.Response(200, json={"embeddings": [[1.0, 0.0, 0.0]]})
+        return httpx.Response(404)
+
+    from aiorch.compress.ollama_client import OllamaClient
+
+    monkeypatch.setattr(
+        "aiorch.cache.semantic.make_client",
+        lambda: OllamaClient(transport=httpx.MockTransport(fake_embed_handler)),
+    )
+    stored = _call(server, "cache_store", {"question": "Where is auth?", "answer": "src/auth.py"})
+    assert stored["result"]["isError"] is False
+    hit = _call(server, "cache_lookup", {"question": "Where is auth?"})
+    assert json.loads(hit["result"]["content"][0]["text"])["hit"] is True

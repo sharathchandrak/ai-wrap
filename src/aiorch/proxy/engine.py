@@ -102,6 +102,8 @@ def _metered_stream(
     started: float,
     failover_from: str | None,
     stream: Iterator[bytes],
+    *,
+    is_local: bool = False,
 ) -> Iterator[bytes]:
     """Pass SSE bytes through unchanged; parse lines incrementally and log true status."""
     buf = b""
@@ -141,6 +143,7 @@ def _metered_stream(
             completion_tokens=completion,
             latency_ms=int((time.perf_counter() - started) * 1000),
             error=stream_error,
+            is_local=is_local,
         )
 
 
@@ -201,12 +204,22 @@ def _finalize_success(
     reason: str,
     started: float,
     previous_failure: str | None,
+    *,
+    is_local: bool = False,
 ) -> EngineResult:
     note_provider(root, candidate)
     model_name = getattr(adapter, "model", "")
     if result.byte_stream is not None:  # type: ignore[attr-defined]
         metered = _metered_stream(
-            root, candidate, model_name, tier, reason, started, previous_failure, result.byte_stream  # type: ignore[attr-defined]
+            root,
+            candidate,
+            model_name,
+            tier,
+            reason,
+            started,
+            previous_failure,
+            result.byte_stream,  # type: ignore[attr-defined]
+            is_local=is_local,
         )
         return EngineResult(
             status=200, provider=candidate, route_reason=reason, byte_stream=metered, closer=result.closer  # type: ignore[attr-defined]
@@ -225,6 +238,7 @@ def _finalize_success(
         prompt_tokens=int(usage.get("prompt_tokens") or 0),
         completion_tokens=int(usage.get("completion_tokens") or 0),
         latency_ms=int((time.perf_counter() - started) * 1000),
+        is_local=is_local,
     )
     return EngineResult(
         status=200, provider=candidate, route_reason=reason, json_body=result.json_body, closer=result.closer  # type: ignore[attr-defined]
@@ -269,7 +283,12 @@ def handle_chat(root: Path, payload: dict, *, adapters: dict, global_cfg: Global
             continue
 
         if result.status == 200:
-            return _finalize_success(root, candidate, adapter, result, tier, reason, started, previous_failure)
+            is_local = candidate == "local" or (
+                candidate in global_cfg.providers and global_cfg.providers[candidate].adapter == "ollama"
+            )
+            return _finalize_success(
+                root, candidate, adapter, result, tier, reason, started, previous_failure, is_local=is_local
+            )
 
         record_request(
             root,

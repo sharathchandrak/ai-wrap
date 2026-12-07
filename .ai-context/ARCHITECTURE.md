@@ -23,10 +23,11 @@ ai-wrap/
 │   ├── cli.py                     # Typer CLI entrypoint (`ai-wrap`)
 │   ├── config.py                  # Global/repo TOML loading, validation, atomic writes, preset patching
 │   ├── status.py                  # Shared status/ROI aggregation for MCP get_status & /api/status
-│   ├── state/                     # .ai-context/ schema, gitinfo (D9), atomic store, brief builder
-│   ├── compress/                  # Diff/log filtering, Ollama streaming client, JSON-schema compressors
-│   ├── telemetry/                 # SQLite WAL: repo request_log/compression_runs + global quota_events/cooldowns
-│   ├── mcp/                       # Zero-dep JSON-RPC 2.0 stdio server (8 tools, 4 resources, 1 prompt)
+│   ├── state/                     # .ai-context/ schema, gitinfo (D9), atomic store, brief builder, tier0 runner
+│   ├── compress/                  # Diff/log filtering, Ollama streaming/embed client, JSON-schema compressors
+│   ├── cache/                     # Zero-dep SQLite cosine Q&A cache (nomic-embed-text, HEAD-scoped)
+│   ├── telemetry/                 # SQLite WAL: repo request_log/compression_runs/savings_daily + global quotas
+│   ├── mcp/                       # Zero-dep JSON-RPC 2.0 stdio server (11 tools, 4 resources, 1 prompt)
 │   ├── router/                    # Heuristic + @tag + resident-aware 6 GB VRAM triage (for [proxy])
 │   └── proxy/                     # Optional FastAPI localhost proxy, adapters (Anthropic/OpenAI), dashboard
 └── tests/                         # 100% offline pytest suite (httpx.MockTransport + TestClient)
@@ -49,7 +50,7 @@ what models miss:
 
 ## Non-Negotiable Constraints
 
-- **D5 Subscription Boundary:** `state/`, `compress/`, `mcp/`, and `telemetry/` must **never** import from `proxy/` or `router/`, and must never require cloud API keys.
+- **D5 Subscription Boundary:** `state/`, `compress/`, `cache/`, `mcp/`, and `telemetry/` must **never** import from `proxy/` or `router/`, and must never require cloud API keys.
 - **D9 Fixed Point:** `.ai-context/`-only commits are excluded from staleness checks (`:(exclude).ai-context/`).
 - **`.ai-context/local/`** is machine-local runtime state (SQLite telemetry, caches, logs) and must never be committed.
 - **Metadata-only telemetry:** SQLite tables never store prompts, message payloads, diffs, or API keys.

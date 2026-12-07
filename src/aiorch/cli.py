@@ -8,8 +8,10 @@ from typing import cast
 
 import typer
 from rich.console import Console
+from rich.markup import escape as rich_escape
 from rich.panel import Panel
 
+from aiorch.cache.semantic import cache_stats, clear_cache, lookup_qa, store_qa
 from aiorch.compress.diff_compressor import run_diff_compression
 from aiorch.compress.log_compressor import run_log_compression
 from aiorch.compress.ollama_client import OllamaError
@@ -28,6 +30,8 @@ from aiorch.state.store import (
     save_state,
     validate_context,
 )
+from aiorch.state.tier0 import available_checks, run_check
+from aiorch.status import status_report
 from aiorch.telemetry.db import roi_summary
 
 app = typer.Typer(
@@ -78,20 +82,36 @@ def init(
 
 
 @app.command()
-def status(path: Path = typer.Option(Path("."), help="Repository root.")) -> None:
+def status(
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable JSON status."),
+) -> None:
     """Show current objective, working set, blockers and handoff staleness."""
+    import json
+
     root = path.resolve()
+    if as_json:
+        try:
+            report = status_report(root)
+        except ConfigError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(1) from None
+        print(json.dumps(report, indent=2, default=str))
+        return
     state = _load_or_exit(root)
+    obj = rich_escape(state.current_objective) if state.current_objective else "[dim]not set[/dim]"
+    nxt = rich_escape(state.next_action) if state.next_action else "[dim]not set[/dim]"
     body = [
-        f"[bold]Objective:[/bold] {state.current_objective or '[dim]not set[/dim]'}",
-        f"[bold]Next action:[/bold] {state.next_action or '[dim]not set[/dim]'}",
-        f"[bold]Branch:[/bold] {state.branch or 'n/a'}  [bold]Updated:[/bold] {state.updated_at:%Y-%m-%d %H:%M} UTC",
+        f"[bold]Objective:[/bold] {obj}",
+        f"[bold]Next action:[/bold] {nxt}",
+        f"[bold]Branch:[/bold] {rich_escape(state.branch or 'n/a')}  "
+        f"[bold]Updated:[/bold] {state.updated_at:%Y-%m-%d %H:%M} UTC",
         f"[bold]Working set:[/bold] {len(state.active_working_set)} entr(ies)  "
         f"[bold]Known issues:[/bold] {len(state.known_issues)}  "
         f"[bold]Completed steps:[/bold] {len(state.completed_steps)}",
     ]
     for issue in state.known_issues:
-        body.append(f"  [red]-[/red] {issue}")
+        body.append(f"  [red]-[/red] {rich_escape(issue)}")
     console.print(Panel("\n".join(body), title=f"{state.project.name} ({state.project.stack.value})"))
 
     if not gitinfo.is_git_repo(root):
@@ -348,6 +368,99 @@ def serve(
     application = create_app(repo_root, global_cfg=cfg)
     console.print(f"[green]ai-wrap proxy[/green] listening on http://{bind_host}:{bind_port} (Ctrl+C to stop)")
     uvicorn.run(application, host=bind_host, port=bind_port, log_level="warning")
+
+
+@app.command("check")
+def check_cmd(
+    name: str | None = typer.Argument(None, help="Check name to run (omit or --list to show available checks)."),
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    list_checks: bool = typer.Option(False, "--list", help="List available allowlisted checks."),
+    compress_on_fail: bool = typer.Option(False, "--compress-on-fail", help="Summarize failure output with Ollama."),
+) -> None:
+    """Run an allowlisted deterministic Tier 0 check (zero cloud tokens)."""
+    root = path.resolve()
+    try:
+        checks = available_checks(root)
+    except ConfigError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    if list_checks or not name:
+        if not checks:
+            console.print("[dim]No checks configured for this stack (add [checks] in .ai-context/config.toml).[/dim]")
+            return
+        for cname, argv in sorted(checks.items()):
+            console.print(f"  [bold]{cname}[/bold]: {' '.join(argv)}")
+        return
+    try:
+        res = run_check(root, name, compress_on_fail=compress_on_fail)
+    except (ValueError, ConfigError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    tag = "[green]PASS[/green]" if res.ok else f"[red]FAIL ({res.returncode})[/red]"
+    console.print(f"{tag} {res.name} ({res.duration_ms} ms)")
+    if res.output:
+        console.print(res.output, markup=False)
+    if res.compressed_digest:
+        console.print(Panel(res.compressed_digest, title="AI Log Digest"))
+    if not res.ok:
+        raise typer.Exit(res.returncode or 1)
+
+
+cache_app = typer.Typer(help="Local semantic Q&A cache (Ollama embeddings, zero cloud calls).", no_args_is_help=True)
+app.add_typer(cache_app, name="cache")
+
+
+@cache_app.command("stats")
+def cache_stats_cmd(path: Path = typer.Option(Path("."), help="Repository root.")) -> None:
+    """Show semantic cache entry count, hits, and active HEAD SHA."""
+    s = cache_stats(path.resolve())
+    sha = s["current_head_sha"][:7] if s["current_head_sha"] else "n/a"
+    console.print(f"Entries: {s['entries']} | Total hits: {s['total_hits']} | HEAD: {sha}")
+
+
+@cache_app.command("clear")
+def cache_clear_cmd(
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    namespace: str | None = typer.Option(None, help="Only clear entries in this namespace."),
+) -> None:
+    """Delete cached semantic Q&A entries for this repository."""
+    removed = clear_cache(path.resolve(), namespace=namespace)
+    console.print(f"[green]Cleared[/green] {removed} cache entr(ies).")
+
+
+@cache_app.command("lookup")
+def cache_lookup_cmd(
+    question: str = typer.Argument(..., help="Question to look up in the semantic cache."),
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    threshold: float = typer.Option(0.88, help="Minimum cosine similarity threshold (0-1)."),
+    namespace: str = typer.Option("repo-qa", help="Cache namespace."),
+) -> None:
+    """Look up a semantically similar cached Q&A entry for the current HEAD."""
+    try:
+        match = lookup_qa(path.resolve(), question, threshold=threshold, namespace=namespace)
+    except (OllamaError, ConfigError, ValueError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    if match is None:
+        console.print("[dim]Cache miss.[/dim]")
+        raise typer.Exit(1)
+    console.print(f"[green]HIT[/green] (score={match.score:.4f}, hits={match.hits}):\n{match.answer}", markup=False)
+
+
+@cache_app.command("store")
+def cache_store_cmd(
+    question: str = typer.Argument(..., help="Question text."),
+    answer: str = typer.Argument(..., help="Verified answer text."),
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    namespace: str = typer.Option("repo-qa", help="Cache namespace."),
+) -> None:
+    """Store a question/answer pair in the local semantic cache."""
+    try:
+        row_id = store_qa(path.resolve(), question, answer, namespace=namespace)
+    except (OllamaError, ConfigError, ValueError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    console.print(f"[green]Stored[/green] cache entry #{row_id}.")
 
 
 mcp_app = typer.Typer(help="MCP stdio server for IDE agents.", invoke_without_command=True)

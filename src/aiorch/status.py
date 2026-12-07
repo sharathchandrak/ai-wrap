@@ -14,6 +14,7 @@ from aiorch.state import gitinfo
 from aiorch.state.store import StateError, load_state
 from aiorch.telemetry.db import (
     connect,
+    daily_savings,
     db_path,
     get_cooldown,
     get_runtime_state,
@@ -35,6 +36,8 @@ def roi_metrics(
         "cloud_tokens": 0,
         "offload_ratio": 0.0,
         "compression_tokens": 0,
+        "cache_hits": 0,
+        "cache_tokens_saved": 0,
         "est_cost_saved_usd": 0.0,
     }
     if not db_path(root).exists():
@@ -52,15 +55,23 @@ def roi_metrics(
         crow = conn.execute(
             "SELECT COALESCE(SUM(prompt_tokens + eval_tokens), 0) AS t FROM compression_runs WHERE status = 'ok'"
         ).fetchone()
+        drow = conn.execute(
+            "SELECT COALESCE(SUM(cache_hits), 0) AS hits, COALESCE(SUM(cache_tokens_saved), 0) AS saved"
+            " FROM savings_daily"
+        ).fetchone()
     local = int(row["local"])
     total = int(row["total"])
     compression = int(crow["t"])
+    cache_hits = int(drow["hits"])
+    cache_saved = int(drow["saved"])
     return {
         "local_tokens": local,
         "cloud_tokens": total - local,
         "offload_ratio": round(local / total, 3) if total else 0.0,
         "compression_tokens": compression,
-        "est_cost_saved_usd": round((local + compression) / 1_000_000 * cost_per_mtok, 4),
+        "cache_hits": cache_hits,
+        "cache_tokens_saved": cache_saved,
+        "est_cost_saved_usd": round((local + compression + cache_saved) / 1_000_000 * cost_per_mtok, 4),
     }
 
 
@@ -125,6 +136,7 @@ def status_report(root: Path, cfg: GlobalConfig | None = None) -> dict:
         "failover_threshold": cfg.routing.failover_threshold,
         "providers": providers,
         "roi": roi_metrics(root, cfg.dashboard.cost_per_mtok, local_providers=local_providers),
+        "daily_savings": daily_savings(root),
         "recent": recent_activity(root),
         "handoff": handoff,
     }

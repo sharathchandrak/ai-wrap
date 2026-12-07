@@ -51,6 +51,15 @@ CREATE TABLE IF NOT EXISTS runtime_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS savings_daily (
+    day TEXT PRIMARY KEY,
+    local_tokens INTEGER NOT NULL DEFAULT 0,
+    cloud_tokens INTEGER NOT NULL DEFAULT 0,
+    compression_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_hits INTEGER NOT NULL DEFAULT 0,
+    cache_tokens_saved INTEGER NOT NULL DEFAULT 0,
+    tier0_runs INTEGER NOT NULL DEFAULT 0
+);
 """
 # Privacy contract (guardrail 4): request_log stores routing/token metadata
 # only — NEVER message content, prompts, diffs, or API keys.
@@ -152,6 +161,33 @@ def connect_global() -> Iterator[sqlite3.Connection]:
         yield conn
 
 
+def _bump_daily(
+    conn: sqlite3.Connection,
+    *,
+    day: str | None = None,
+    local_tokens: int = 0,
+    cloud_tokens: int = 0,
+    compression_tokens: int = 0,
+    cache_hits: int = 0,
+    cache_tokens_saved: int = 0,
+    tier0_runs: int = 0,
+) -> None:
+    target_day = day or datetime.now(UTC).strftime("%Y-%m-%d")
+    conn.execute(
+        "INSERT INTO savings_daily"
+        " (day, local_tokens, cloud_tokens, compression_tokens, cache_hits, cache_tokens_saved, tier0_runs)"
+        " VALUES (?,?,?,?,?,?,?)"
+        " ON CONFLICT(day) DO UPDATE SET"
+        " local_tokens = local_tokens + excluded.local_tokens,"
+        " cloud_tokens = cloud_tokens + excluded.cloud_tokens,"
+        " compression_tokens = compression_tokens + excluded.compression_tokens,"
+        " cache_hits = cache_hits + excluded.cache_hits,"
+        " cache_tokens_saved = cache_tokens_saved + excluded.cache_tokens_saved,"
+        " tier0_runs = tier0_runs + excluded.tier0_runs",
+        (target_day, local_tokens, cloud_tokens, compression_tokens, cache_hits, cache_tokens_saved, tier0_runs),
+    )
+
+
 def record_run(root: Path, metrics: RunMetrics) -> None:
     with connect(root) as conn:
         conn.execute(
@@ -170,6 +206,32 @@ def record_run(root: Path, metrics: RunMetrics) -> None:
                 metrics.error,
             ),
         )
+        if metrics.status == "ok":
+            _bump_daily(conn, compression_tokens=metrics.prompt_tokens + metrics.eval_tokens)
+
+
+def record_cache_hit(root: Path, tokens_saved: int) -> None:
+    with connect(root) as conn:
+        _bump_daily(conn, cache_hits=1, cache_tokens_saved=max(0, tokens_saved))
+
+
+def record_tier0_run(root: Path) -> None:
+    with connect(root) as conn:
+        _bump_daily(conn, tier0_runs=1)
+
+
+def daily_savings(root: Path, days: int = 14) -> list[dict]:
+    """Return recent daily ROI rollup rows (newest first)."""
+    if not db_path(root).exists():
+        return []
+    with connect(root) as conn:
+        rows = conn.execute(
+            "SELECT day, local_tokens, cloud_tokens, compression_tokens,"
+            " cache_hits, cache_tokens_saved, tier0_runs"
+            " FROM savings_daily ORDER BY day DESC LIMIT ?",
+            (days,),
+        ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def roi_summary(root: Path) -> str | None:
@@ -223,9 +285,11 @@ def record_request(
     completion_tokens: int = 0,
     latency_ms: int = 0,
     error: str = "",
+    is_local: bool | None = None,
 ) -> None:
     """Log one upstream attempt and charge global rolling quota on HTTP 200."""
     now_iso = datetime.now(UTC).isoformat()
+    local_flag = (provider == "local") if is_local is None else is_local
     with connect(root) as conn:
         conn.execute(
             "INSERT INTO request_log (ts, provider, model, tier, route_reason, status, failover_from,"
@@ -244,6 +308,14 @@ def record_request(
                 error[:300],
             ),
         )
+        if status == 200:
+            total_tok = prompt_tokens + completion_tokens
+            _bump_daily(
+                conn,
+                day=now_iso[:10],
+                local_tokens=total_tok if local_flag else 0,
+                cloud_tokens=0 if local_flag else total_tok,
+            )
     if status == 200:
         with connect_global() as gconn:
             gconn.execute(

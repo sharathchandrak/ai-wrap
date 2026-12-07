@@ -51,6 +51,9 @@ ai-wrap init --global        # once per machine: writes config.toml (Ollama URL 
 ai-wrap init                 # inside any repo: scaffolds .ai-context/ (auto-detects stack)
 ai-wrap handoff update       # refresh git facts; set current objective & next action
 ai-wrap status               # show objective, working set, staleness tripwire & local ROI
+ai-wrap status --json        # machine-readable JSON (incl. daily_savings & cache ROI)
+ai-wrap check --list         # list allowlisted Tier 0 checks (lint, tests, [checks])
+ai-wrap check tests          # run a deterministic Tier 0 check (zero cloud tokens)
 ai-wrap validate             # CI/hook integrity check (exits 1 on missing/invalid files)
 ```
 
@@ -66,6 +69,11 @@ ai-wrap compress diff --profile 12gb     # override model profile for one run
 ai-wrap compress log build.log           # build/test log -> root causes + fix options
 ai-wrap handoff generate --yes           # store an AI Diff Brief in HANDOFF.md (human fields untouched)
 ai-wrap hook install                     # optional non-blocking post-commit staleness reminder
+
+# Semantic Q&A cache (requires `ollama pull nomic-embed-text`; runs on CPU RAM on 6gb profile)
+ai-wrap cache store "How is auth wired?" "JWT via middleware/auth.py"
+ai-wrap cache lookup "Where is authentication handled?"
+ai-wrap cache stats
 ```
 
 Piping logs from stdin works cross-platform:
@@ -83,9 +91,11 @@ Run `ai-wrap mcp config` inside your repository to print ready-to-paste configur
 - **Antigravity (`mcp_config.json`)** — uses `"mcpServers"` with `"type": "stdio"`
 
 Restart your IDE after editing. Exposed MCP surface:
-- **Tools (8):** `get_handoff`, `get_architecture`, `get_decisions`, `update_handoff`, `record_decision`, `compress_diff`, `compress_log`, `get_status` (all annotated with `readOnlyHint` / `destructiveHint`).
+- **Tools (11):** `get_handoff`, `get_architecture`, `get_decisions`, `update_handoff`, `record_decision`, `compress_diff`, `compress_log`, `get_status`, `run_tier0`, `cache_lookup`, `cache_store` (all annotated with `readOnlyHint` / `destructiveHint`).
 - **Resources (4):** `ai-context://handoff`, `ai-context://architecture`, `ai-context://decisions`, `ai-context://session-state`.
 - **Prompt (1):** `handoff_brief` (renders a compact `<ai-wrap-handoff>` block with live git delta).
+
+An installable Antigravity plugin bundle (MCP + rules + workflow skill) also ships in [`plugins/antigravity/`](plugins/antigravity/README.md).
 
 ---
 

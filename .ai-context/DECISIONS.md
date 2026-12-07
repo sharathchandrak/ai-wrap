@@ -47,3 +47,19 @@ Format:
 - Consequences: `ai-wrap serve` fails with install instructions when `[proxy]` is
   absent; proxy tests run against `dev` dependencies; future MCP Apps (`ui://`) will
   reside in an optional extra rather than bloating core.
+
+## D-0003 — Zero-dep SQLite semantic cache, allowlisted Tier 0 runner, and Antigravity plugin
+
+- Date: 2026-12-07
+- Status: accepted
+- Decision: Implement the repo-scoped semantic Q&A cache (`aiorch.cache.semantic`)
+  using Python stdlib `array('f')` + `math.fsum` cosine over SQLite and Ollama
+  `/api/embed` (`nomic-embed-text` with `search_document:` / `search_query:` prefixes,
+  `embed_num_gpu=0` on `6gb` profiles, invalidated by `head_sha`), add an allowlisted
+  argv-only Tier 0 runner (`aiorch.state.tier0`, zero `shell=True`), roll up daily ROI
+  in `savings_daily`, expose `status --json`, and ship `plugins/antigravity/`.
+- Rationale: Preserves the 4-dependency core install (no `sqlite-vec`/`numpy` wheel
+  or C-extension loading assumptions), prevents 6 GB VRAM eviction of the coder model,
+  and lets subscription IDEs offload deterministic checks and recurring repo Q&A via MCP.
+- Consequences: `run_tier0` only executes stack defaults or explicit `.ai-context/config.toml`
+  `[checks]` argv lists; semantic cache entries miss automatically after new commits.

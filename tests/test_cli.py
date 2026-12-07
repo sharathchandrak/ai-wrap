@@ -146,3 +146,30 @@ def test_profile_override_and_serve_missing_proxy_extra(git_repo: Path, monkeypa
     no_proxy = runner.invoke(app, ["serve", "--path", str(git_repo)])
     assert no_proxy.exit_code == 1
     assert "ai-wrap[proxy]" in no_proxy.output
+
+
+def test_status_json_rich_escape_check_and_cache_cli(git_repo: Path) -> None:
+    import json
+
+    _init(git_repo)
+    assert (
+        runner.invoke(
+            app,
+            ["handoff", "update", "--path", str(git_repo), "--yes", "-o", "Ship [proxy] safely", "-n", "Next"],
+        ).exit_code
+        == 0
+    )
+    plain = runner.invoke(app, ["status", "--path", str(git_repo)])
+    assert plain.exit_code == 0, plain.output
+    assert "[proxy]" in plain.output
+
+    as_json = runner.invoke(app, ["status", "--path", str(git_repo), "--json"])
+    assert as_json.exit_code == 0, as_json.output
+    parsed = json.loads(as_json.output)
+    assert "daily_savings" in parsed and parsed["handoff"]["objective"] == "Ship [proxy] safely"
+
+    chk = runner.invoke(app, ["check", "--list", "--path", str(git_repo)])
+    assert chk.exit_code == 0 and "lint" in chk.output
+
+    cs = runner.invoke(app, ["cache", "stats", "--path", str(git_repo)])
+    assert cs.exit_code == 0 and "Entries: 0" in cs.output

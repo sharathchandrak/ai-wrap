@@ -8,6 +8,7 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
+from aiorch.cache.semantic import lookup_qa, store_qa
 from aiorch.compress.diff_compressor import run_diff_compression
 from aiorch.compress.log_compressor import run_log_compression
 from aiorch.compress.schemas import LogSummary, render_diff_brief, render_log_brief
@@ -26,6 +27,7 @@ from aiorch.state.store import (
     refresh_git_facts,
     save_state,
 )
+from aiorch.state.tier0 import available_checks, run_check
 from aiorch.status import status_report
 
 _DECISION_LOCK = threading.Lock()
@@ -177,6 +179,56 @@ def _compress_log(root: Path, args: dict) -> str:
     return rendered
 
 
+def _run_tier0(root: Path, args: dict) -> str:
+    check = str(args.get("check", "") or "").strip()
+    if not check or check == "list":
+        return json.dumps({"available": available_checks(root)}, indent=2)
+    res = run_check(root, check, compress_on_fail=bool(args.get("compress_on_fail", False)))
+    return json.dumps(
+        {
+            "name": res.name,
+            "ok": res.ok,
+            "returncode": res.returncode,
+            "duration_ms": res.duration_ms,
+            "output": res.output,
+            "compressed_digest": res.compressed_digest,
+            "notes": res.notes,
+        },
+        indent=2,
+    )
+
+
+def _cache_lookup(root: Path, args: dict) -> str:
+    question = str(args.get("question", "")).strip()
+    if not question:
+        raise ValueError("'question' is required")
+    threshold = float(args.get("threshold", 0.88))
+    namespace = str(args.get("namespace", "repo-qa") or "repo-qa")
+    match = lookup_qa(root, question, threshold=threshold, namespace=namespace)
+    if match is None:
+        return json.dumps({"hit": False})
+    return json.dumps(
+        {
+            "hit": True,
+            "id": match.id,
+            "question": match.question,
+            "answer": match.answer,
+            "score": match.score,
+            "head_sha": match.head_sha,
+            "hits": match.hits,
+        },
+        indent=2,
+    )
+
+
+def _cache_store(root: Path, args: dict) -> str:
+    question = str(args.get("question", "")).strip()
+    answer = str(args.get("answer", "")).strip()
+    namespace = str(args.get("namespace", "repo-qa") or "repo-qa")
+    row_id = store_qa(root, question, answer, namespace=namespace)
+    return json.dumps({"stored_id": row_id, "namespace": namespace})
+
+
 _EMPTY_SCHEMA: dict = {"type": "object", "properties": {}}
 
 
@@ -286,6 +338,49 @@ def build_server(root: Path) -> McpServer:
             _EMPTY_SCHEMA,
             lambda args: json.dumps(status_report(root), indent=2, default=str),
             annotations=_READONLY_ANNOTATIONS,
+        ),
+        "run_tier0": ToolDef(
+            "run_tier0",
+            "Run an allowlisted deterministic Tier 0 check (or omit check to list available checks).",
+            {
+                "type": "object",
+                "properties": {
+                    "check": {"type": "string", "description": "Check name (e.g. lint, tests), or 'list'."},
+                    "compress_on_fail": {"type": "boolean", "default": False},
+                },
+            },
+            lambda args: _run_tier0(root, args),
+            annotations=_READONLY_ANNOTATIONS,
+        ),
+        "cache_lookup": ToolDef(
+            "cache_lookup",
+            "Look up a semantically similar repo Q&A answer in the local Ollama embedding cache.",
+            {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
+                    "threshold": {"type": "number", "default": 0.88},
+                    "namespace": {"type": "string", "default": "repo-qa"},
+                },
+                "required": ["question"],
+            },
+            lambda args: _cache_lookup(root, args),
+            annotations=_READONLY_ANNOTATIONS,
+        ),
+        "cache_store": ToolDef(
+            "cache_store",
+            "Store a verified repo Q&A pair in the local Ollama embedding cache for the current HEAD.",
+            {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
+                    "answer": {"type": "string"},
+                    "namespace": {"type": "string", "default": "repo-qa"},
+                },
+                "required": ["question", "answer"],
+            },
+            lambda args: _cache_store(root, args),
+            annotations=_WRITE_ANNOTATIONS,
         ),
     }
     resources = {

@@ -226,3 +226,34 @@ class OllamaClient:
             f"Local model '{model}' returned invalid structured output twice ({last_error}). "
             "Try a smaller diff/log, or pin a stronger router model in config."
         )
+
+    def embed(
+        self,
+        *,
+        model: str,
+        inputs: str | list[str],
+        keep_alive: str = "5m",
+        num_gpu: int | None = None,
+    ) -> list[list[float]]:
+        """Generate normalized embedding vectors via Ollama POST /api/embed."""
+        payload: dict[str, Any] = {"model": model, "input": inputs, "keep_alive": keep_alive}
+        if num_gpu is not None:
+            payload["options"] = {"num_gpu": num_gpu}
+        try:
+            resp = self._client.post("/api/embed", json=payload)
+        except httpx.ConnectError as exc:
+            raise self._offline("cannot connect") from exc
+        except httpx.TimeoutException as exc:
+            raise self._offline("embedding request timed out") from exc
+        if resp.status_code == 404:
+            raise ModelNotFoundError(f"Model '{model}' not found on {self.base_url}. Run: ollama pull {model}")
+        if resp.status_code != 200:
+            raise OllamaError(f"Ollama /api/embed returned HTTP {resp.status_code}: {resp.text[:300]}")
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise OllamaError(f"Invalid JSON from Ollama /api/embed: {exc}") from exc
+        embeddings = data.get("embeddings")
+        if not isinstance(embeddings, list) or not embeddings:
+            raise OllamaError("Ollama /api/embed response missing 'embeddings' list.")
+        return [[float(x) for x in vec] for vec in embeddings]

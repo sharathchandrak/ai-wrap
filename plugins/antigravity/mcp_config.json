@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "ai-wrap": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["ai-wrap", "mcp"]
+    }
+  }
+}
