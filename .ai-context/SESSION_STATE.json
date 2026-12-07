@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "v0.5.0 release-ready: wheel/sdist verified, CI hardened, 101/101 tests passing",
+  "current_objective": "GitHub remote sharathchandrak/ai-wrap configured and main pushed",
   "guardrails": [],
   "completed_steps": [
     {
@@ -42,16 +42,30 @@
     {
       "description": "chore: release readiness — wheel verification, CI Node/package checks, and version lockstep",
       "commit": "2a1c895"
+    },
+    {
+      "description": "chore: add GitHub repository metadata URLs",
+      "commit": "04fe6ac"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Wire local Antigravity/VS Code daily-driver or push & tag v0.5.0/v1.0.0 release",
+  "next_action": "Verify GitHub Actions CI run, then live-test daily-driver setup or tag v0.5.0",
   "active_provider": "local",
   "ai_brief": "**Intent:** Add Phase 2 compression\n\n**Key changes:**\n- `src/aiorch/cli.py` - wire compress commands\n\n**Risks:**\n- _None reported._\n\n**Verify with:** uv run pytest\n\n**Input filtering:** truncated README.md (27 lines) to fit input budget; truncated docs/adr-001-unified-architecture.md (40 lines) to fit input budget; truncated src/aiorch/cli.py (161 lines) to fit input budget; truncated src/aiorch/compress/diff_compressor.py (89 lines) to fit input budget; truncated src/aiorch/compress/filtering.py (110 lines) to fit input budget; truncated src/aiorch/compress/log_compressor.py (67 lines) to fit input budget; truncated src/aiorch/compress/ollama_client.py (175 lines) to fit input budget; truncated src/aiorch/compress/schemas.py (44 lines) to fit input budget; truncated src/aiorch/compress/service.py (10 lines) to fit input budget; truncated src/aiorch/config.py (4 lines) to fit input budget; truncated src/aiorch/state/store.py (2 lines) to fit input budget; truncated src/aiorch/telemetry/db.py (74 lines) to fit input budget; truncated tests/conftest.py (34 lines) to fit input budget; truncated tests/test_compress_cli.py (86 lines) to fit input budget; truncated tests/test_filtering.py (60 lines) to fit input budget; truncated tests/test_ollama_client.py (85 lines) to fit input budget; truncated tests/test_telemetry.py (4 lines) to fit input budget",
   "branch": "main",
-  "head_sha": "2a1c895398a6707916157351cd7659d21393d0ba",
+  "head_sha": "04fe6acf1f2b7a54912b031512b5cae9ddc4b380",
   "recent_commits": [
+    {
+      "sha": "04fe6ac",
+      "subject": "chore: add GitHub repository metadata URLs",
+      "date": "2026-12-08"
+    },
+    {
+      "sha": "5c0da9f",
+      "subject": "docs: refresh handoff after release readiness",
+      "date": "2026-12-07"
+    },
     {
       "sha": "2a1c895",
       "subject": "chore: release readiness — wheel verification, CI Node/package checks, and version lockstep",
@@ -66,18 +80,8 @@
       "sha": "0327b2c",
       "subject": "feat: phase 5d — repo map, gitignored IDE shims, and Anthropic /v1/messages ingress",
       "date": "2026-12-07"
-    },
-    {
-      "sha": "43a4849",
-      "subject": "docs: refresh handoff after phase 5c.4",
-      "date": "2026-12-07"
-    },
-    {
-      "sha": "cb74d5b",
-      "subject": "feat: phase 5c.4 — interactive MCP App (ui://) and VS Code status-bar extension",
-      "date": "2026-12-07"
     }
   ],
   "working_tree_changes": [],
-  "updated_at": "2026-12-07T18:23:06.363099Z"
+  "updated_at": "2026-12-07T18:46:16.776578Z"
 }
