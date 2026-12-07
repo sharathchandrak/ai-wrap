@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Public repo sharathchandrak/ai-wrap live with v0.5.0 tag and draft release",
+  "current_objective": "v0.6.0 complete: universal machine probe, llmfit recommender, doctor/setup wizard, and 1-line installers",
   "guardrails": [],
   "completed_steps": [
     {
@@ -50,16 +50,30 @@
     {
       "description": "ci: exclude macos-latest Python 3.13 to avoid runner queue timeouts",
       "commit": "4c3b877"
+    },
+    {
+      "description": "feat: v0.6.0 — universal machine probe, llmfit model recommender, doctor/setup wizard, and 1-line installers",
+      "commit": "bc87d14"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Register PyPI Pending Publisher for ai-wrap, then publish draft release v0.5.0",
+  "next_action": "Run live rigorous testing against Ollama/proxy/MCP/IDEs, then push main and publish to PyPI",
   "active_provider": "local",
   "ai_brief": "**Intent:** Add Phase 2 compression\n\n**Key changes:**\n- `src/aiorch/cli.py` - wire compress commands\n\n**Risks:**\n- _None reported._\n\n**Verify with:** uv run pytest\n\n**Input filtering:** truncated README.md (27 lines) to fit input budget; truncated docs/adr-001-unified-architecture.md (40 lines) to fit input budget; truncated src/aiorch/cli.py (161 lines) to fit input budget; truncated src/aiorch/compress/diff_compressor.py (89 lines) to fit input budget; truncated src/aiorch/compress/filtering.py (110 lines) to fit input budget; truncated src/aiorch/compress/log_compressor.py (67 lines) to fit input budget; truncated src/aiorch/compress/ollama_client.py (175 lines) to fit input budget; truncated src/aiorch/compress/schemas.py (44 lines) to fit input budget; truncated src/aiorch/compress/service.py (10 lines) to fit input budget; truncated src/aiorch/config.py (4 lines) to fit input budget; truncated src/aiorch/state/store.py (2 lines) to fit input budget; truncated src/aiorch/telemetry/db.py (74 lines) to fit input budget; truncated tests/conftest.py (34 lines) to fit input budget; truncated tests/test_compress_cli.py (86 lines) to fit input budget; truncated tests/test_filtering.py (60 lines) to fit input budget; truncated tests/test_ollama_client.py (85 lines) to fit input budget; truncated tests/test_telemetry.py (4 lines) to fit input budget",
   "branch": "main",
-  "head_sha": "4c3b877584753aced507169d86ce89905cb25076",
+  "head_sha": "bc87d1456844737e084eb9242ebc5cc47c5c34f9",
   "recent_commits": [
+    {
+      "sha": "bc87d14",
+      "subject": "feat: v0.6.0 — universal machine probe, llmfit model recommender, doctor/setup wizard, and 1-line installers",
+      "date": "2026-12-08"
+    },
+    {
+      "sha": "eb88640",
+      "subject": "docs: refresh handoff for v0.5.0 public release",
+      "date": "2026-12-08"
+    },
     {
       "sha": "4c3b877",
       "subject": "ci: exclude macos-latest Python 3.13 to avoid runner queue timeouts",
@@ -74,18 +88,8 @@
       "sha": "04fe6ac",
       "subject": "chore: add GitHub repository metadata URLs",
       "date": "2026-12-08"
-    },
-    {
-      "sha": "5c0da9f",
-      "subject": "docs: refresh handoff after release readiness",
-      "date": "2026-12-07"
-    },
-    {
-      "sha": "2a1c895",
-      "subject": "chore: release readiness — wheel verification, CI Node/package checks, and version lockstep",
-      "date": "2026-12-07"
     }
   ],
   "working_tree_changes": [],
-  "updated_at": "2026-12-07T19:17:23.462807Z"
+  "updated_at": "2026-12-07T20:16:07.238060Z"
 }
