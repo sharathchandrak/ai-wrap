@@ -107,3 +107,42 @@ def test_mcp_config_and_lf_hook_install(git_repo: Path) -> None:
 
     # Verify generated VS Code / Antigravity JSON snippets parse cleanly when stripped of headers
     assert json.loads('{"servers": {}}') == {"servers": {}}
+
+
+def test_profile_override_and_serve_missing_proxy_extra(git_repo: Path, monkeypatch) -> None:
+    import builtins
+
+    from tests.conftest import mock_ollama_client
+
+    seen_models: list[str] = []
+    base_client = mock_ollama_client()
+    orig_chat_structured = base_client.chat_structured
+
+    def spy_chat_structured(**kwargs):
+        seen_models.append(kwargs["model"])
+        return orig_chat_structured(**kwargs)
+
+    base_client.chat_structured = spy_chat_structured  # type: ignore[method-assign]
+    monkeypatch.setattr("aiorch.compress.diff_compressor.make_client", lambda: base_client)
+    _init(git_repo)
+    (git_repo / "app.py").write_text("print('profile test')\n", encoding="utf-8")
+    ok = runner.invoke(app, ["compress", "diff", "--path", str(git_repo), "--profile", "12gb"])
+    assert ok.exit_code == 0, ok.output
+    assert seen_models == ["llama3.2:latest"]
+
+    bad = runner.invoke(app, ["compress", "diff", "--path", str(git_repo), "--profile", "nope"])
+    assert bad.exit_code == 1
+    assert "Unknown model profile" in bad.output
+    assert "Traceback" not in bad.output
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "uvicorn" or name.startswith("aiorch.proxy"):
+            raise ImportError("no uvicorn")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    no_proxy = runner.invoke(app, ["serve", "--path", str(git_repo)])
+    assert no_proxy.exit_code == 1
+    assert "ai-wrap[proxy]" in no_proxy.output

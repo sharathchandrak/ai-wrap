@@ -1,47 +1,63 @@
 # Architecture — ai-wrap
 
-> Stack preset: `python` · Created by `ai-wrap init` on 2026-12-05.
+> Stack preset: `python` · Updated for v0.2.0.
 > Human-owned: ai-wrap never overwrites this file after init. Keep it current —
 > every AI agent (any IDE, any provider) reads this first.
 
 ## Purpose
 
-<One paragraph: what this project does and for whom.>
+`ai-wrap` is a local-first AI development workflow orchestration layer that keeps project
+state provider-agnostic in git-tracked `.ai-context/`, offloads diff and build-log
+compression to local Ollama models, exposes repo context and local tools to IDEs over a
+zero-cloud MCP stdio server, and optionally provides a loopback OpenAI-compatible failover
+proxy (`ai-wrap[proxy]`) for API-key workloads.
 
 ## Directory Layout
 
-<Tree of key directories and what belongs in each.>
+```text
+ai-wrap/
+├── pyproject.toml                 # uv/hatchling metadata; core (4 deps) + optional [proxy] extra
+├── docs/adr-001-unified-architecture.md
+├── .github/workflows/             # Cross-platform CI matrix + PyPI Trusted Publishing
+├── src/aiorch/
+│   ├── cli.py                     # Typer CLI entrypoint (`ai-wrap`)
+│   ├── config.py                  # Global/repo TOML loading, validation, atomic writes, preset patching
+│   ├── status.py                  # Shared status/ROI aggregation for MCP get_status & /api/status
+│   ├── state/                     # .ai-context/ schema, gitinfo (D9), atomic store, brief builder
+│   ├── compress/                  # Diff/log filtering, Ollama streaming client, JSON-schema compressors
+│   ├── telemetry/                 # SQLite WAL: repo request_log/compression_runs + global quota_events/cooldowns
+│   ├── mcp/                       # Zero-dep JSON-RPC 2.0 stdio server (8 tools, 4 resources, 1 prompt)
+│   ├── router/                    # Heuristic + @tag + resident-aware 6 GB VRAM triage (for [proxy])
+│   └── proxy/                     # Optional FastAPI localhost proxy, adapters (Anthropic/OpenAI), dashboard
+└── tests/                         # 100% offline pytest suite (httpx.MockTransport + TestClient)
+```
 
 ## Conventions
 
-- <Naming, module boundaries, formatting, error-handling patterns.>
-- <Framework-specific rules, e.g. Next.js App Router conventions / Python src layout.>
+- **Python `>= 3.12`** with `from __future__ import annotations`, Ruff (`E,F,I,UP,B,C90`, line-length `120`), and PEP 561 `py.typed`.
+- **Offline tests only:** `tests/` never hits network, Ollama, or real `~/.ai-wrap/` (`isolated_global_home` + `httpx.MockTransport`).
+- **Windows-first safety:** Always close `NamedTemporaryFile` before `os.replace`, write git hooks with `newline="\n"`, and force UTF-8/`\n` on stdio frames.
 
-## Tier 0 — Deterministic Tooling
+## Deterministic Checks (Zero-Token Local Verification)
 
 Run these before/after any AI-assisted change. They cost zero tokens and catch
 what models miss:
 
-- **Lint:** `uv run ruff check .`
-- **Format:** `uv run ruff format .`
+- **Lint & Complexity:** `uv run ruff check .`
 - **Tests:** `uv run pytest`
+- **Context Integrity:** `uv run ai-wrap validate`
 
 ## Non-Negotiable Constraints
 
-- **Privacy:** project state and routine code generation stay local. Only pruned,
-  high-signal context may go to cloud endpoints (Phase 3, opt-in, API keys only).
-- **`.ai-context/local/`** is machine-local runtime state (SQLite telemetry, caches,
-  logs) and must never be committed.
-- **Handoff contract:** `SESSION_STATE.json` + `HANDOFF.md` are the cross-IDE /
-  cross-provider handoff artifacts. Refresh them with `ai-wrap handoff update` at
-  every checkpoint (commit, milestone, or before switching tools).
-- <Project-specific "do not change" items: public APIs, DB schemas, pinned deps.>
+- **D5 Subscription Boundary:** `state/`, `compress/`, `mcp/`, and `telemetry/` must **never** import from `proxy/` or `router/`, and must never require cloud API keys.
+- **D9 Fixed Point:** `.ai-context/`-only commits are excluded from staleness checks (`:(exclude).ai-context/`).
+- **`.ai-context/local/`** is machine-local runtime state (SQLite telemetry, caches, logs) and must never be committed.
+- **Metadata-only telemetry:** SQLite tables never store prompts, message payloads, diffs, or API keys.
+- **Human ownership:** `ARCHITECTURE.md`, `DECISIONS.md`, and human-owned fields of `SESSION_STATE.json` are never silently overwritten.
 
 ## State & Handoff Protocol
 
-1. **Session start:** `ai-wrap status` — read objective, working set, blockers.
-2. **During work:** log significant choices in `DECISIONS.md` (append-only).
-3. **Checkpoint:** `ai-wrap handoff update` — refreshes git facts, appends new
-   commits to Completed Steps, re-renders `HANDOFF.md`.
-4. **Switching IDE/provider:** hand the incoming agent `HANDOFF.md` +
-   `ARCHITECTURE.md` + `DECISIONS.md`. No other context should be needed to resume.
+1. **Session start:** run `ai-wrap status` (or MCP `get_handoff` / `get_architecture` / `get_decisions`).
+2. **During work:** log significant choices in `.ai-context/DECISIONS.md` (append-only, or MCP `record_decision`).
+3. **Checkpoint:** run `ai-wrap handoff update` (or MCP `update_handoff`) — refreshes git facts, appends new commits, and re-renders `HANDOFF.md`. Never edit `(auto)` sections by hand.
+4. **Switching IDE/provider:** hand the incoming agent `.ai-context/HANDOFF.md`, `.ai-context/ARCHITECTURE.md`, and `.ai-context/DECISIONS.md` (or MCP prompt `handoff_brief`).

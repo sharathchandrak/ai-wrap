@@ -30,3 +30,20 @@ Format:
   and diff-able in git; zero cloud calls required (subscription-friendly).
 - Consequences: all agents must read `HANDOFF.md` before acting and must not
   edit auto-generated sections by hand.
+
+## D-0002 — Split optional [proxy] extra, move quotas global, and harden MCP stdio
+
+- Date: 2026-12-07
+- Status: accepted
+- Decision: Keep core `ai-wrap` at 4 dependencies (`typer`, `httpx`, `pydantic`, `rich`),
+  move `fastapi`/`uvicorn` into `ai-wrap[proxy]`, move rolling 60-minute `quota_events`
+  and `cooldowns` to machine-global `~/.ai-wrap/telemetry.db`, track `active_provider`
+  in repo `runtime_state` instead of git-tracked `SESSION_STATE.json`, and keep the
+  hand-rolled MCP stdio server for Core v0.2 with `ToolAnnotations`, `prompts/list`,
+  and `compress_log`.
+- Rationale: Lean `uvx ai-wrap` installs for subscription-IDE users (preserving D5),
+  accurate cross-repo API-key rate-limit protection without dirtying git state, and
+  zero-dependency startup speed over stdio while keeping `aiorch/mcp/` swappable.
+- Consequences: `ai-wrap serve` fails with install instructions when `[proxy]` is
+  absent; proxy tests run against `dev` dependencies; future MCP Apps (`ui://`) will
+  reside in an optional extra rather than bloating core.

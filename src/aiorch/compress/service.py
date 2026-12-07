@@ -33,8 +33,8 @@ def make_client() -> OllamaClient:
     )
 
 
-def active_profile(root: Path) -> tuple[ModelProfile, RepoConfig]:
-    """Profile resolution: repo config override > machine-global default."""
+def active_profile(root: Path, *, profile_override: str | None = None) -> tuple[ModelProfile, RepoConfig]:
+    """Profile resolution: CLI flag > repo config override > machine-global default."""
     global_cfg = load_global_config()
     repo_cfg = load_repo_config(root)
-    return global_cfg.profile(repo_cfg.profile), repo_cfg
+    return global_cfg.profile(profile_override or repo_cfg.profile), repo_cfg

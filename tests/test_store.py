@@ -29,6 +29,11 @@ def test_detect_stack(git_repo: Path, tmp_path: Path) -> None:
     (ts_only / "package.json").write_text("{}", encoding="utf-8")
     assert detect_stack(ts_only) == Stack.TS_NEXT
 
+    go_only = tmp_path / "go-only"
+    go_only.mkdir()
+    (go_only / "go.mod").write_text("module demo\n", encoding="utf-8")
+    assert detect_stack(go_only) == Stack.GENERIC
+
 
 def test_init_creates_valid_artifacts(git_repo: Path) -> None:
     result = init_context(git_repo)
@@ -112,3 +117,10 @@ def test_state_only_commits_do_not_count_as_new_work(git_repo: Path) -> None:
     assert appended == 0
     assert state.completed_steps == []
     assert state.head_sha is not None
+
+
+def test_validate_reports_invalid_repo_config(git_repo: Path) -> None:
+    init_context(git_repo)
+    (git_repo / ".ai-context" / "config.toml").write_text("broken = [toml", encoding="utf-8")
+    issues = validate_context(git_repo)
+    assert any("Invalid repo config" in issue for issue in issues)

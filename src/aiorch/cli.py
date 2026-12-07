@@ -32,7 +32,7 @@ from aiorch.telemetry.db import roi_summary
 
 app = typer.Typer(
     name="ai-wrap",
-    help="Local-first AI workflow orchestration: state & handoff protocol (Phase 1).",
+    help="Local-first AI workflow orchestration: repo state, Ollama compression, MCP server, and optional proxy.",
     no_args_is_help=True,
     add_completion=False,
 )
@@ -52,7 +52,9 @@ def _load_or_exit(root: Path) -> SessionState:
 @app.command()
 def init(
     path: Path = typer.Option(Path("."), help="Repository root."),
-    stack: str | None = typer.Option(None, help="Stack preset: ts-next | python | mixed (default: auto-detect)."),
+    stack: str | None = typer.Option(
+        None, help="Stack preset: ts-next | python | mixed | generic (default: auto-detect)."
+    ),
     name: str | None = typer.Option(None, help="Project name (default: directory name)."),
     global_config: bool = typer.Option(False, "--global", help="Write machine-global config only."),
 ) -> None:
@@ -152,7 +154,7 @@ def validate(path: Path = typer.Option(Path("."), help="Repository root.")) -> N
     console.print("[green]OK[/green] .ai-context/ is valid: schema OK, all 7 handoff sections present.")
 
 
-compress_app = typer.Typer(help="Local Ollama compression (Phase 2). No cloud calls.", no_args_is_help=True)
+compress_app = typer.Typer(help="Local Ollama compression (zero cloud calls).", no_args_is_help=True)
 app.add_typer(compress_app, name="compress")
 hook_app = typer.Typer(help="Optional git hook helpers.", no_args_is_help=True)
 app.add_typer(hook_app, name="hook")
@@ -174,10 +176,13 @@ def compress_diff_cmd(
     staged: bool = typer.Option(False, "--staged", help="Compress the staged diff (git diff --cached)."),
     ref: str | None = typer.Option(None, "--ref", help="Git ref range, e.g. HEAD~1..HEAD."),
     model: str | None = typer.Option(None, help="Override the profile's router model."),
+    profile: str | None = typer.Option(None, "--profile", help="Override model profile (e.g. 6gb, 12gb)."),
 ) -> None:
     """Compress a git diff into a structured handoff digest using a local model."""
     try:
-        outcome = run_diff_compression(path.resolve(), staged=staged, ref=ref, model_override=model)
+        outcome = run_diff_compression(
+            path.resolve(), staged=staged, ref=ref, model_override=model, profile_override=profile
+        )
     except (OllamaError, CompressorInputError, GitError, ConfigError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None
@@ -201,6 +206,7 @@ def compress_log_cmd(
     source: Path = typer.Argument(..., help="Log file to analyze, or '-' to read stdin."),
     path: Path = typer.Option(Path("."), help="Repository root (for config/telemetry)."),
     model: str | None = typer.Option(None, help="Override the profile's router model."),
+    profile: str | None = typer.Option(None, "--profile", help="Override model profile (e.g. 6gb, 12gb)."),
 ) -> None:
     """Compress a build/test log into root-cause candidates and fix options."""
     try:
@@ -209,7 +215,9 @@ def compress_log_cmd(
         console.print(f"[red]Cannot read log file {source}: {exc}[/red]")
         raise typer.Exit(1) from None
     try:
-        outcome = run_log_compression(path.resolve(), log_text, model_override=model)
+        outcome = run_log_compression(
+            path.resolve(), log_text, model_override=model, profile_override=profile
+        )
     except (OllamaError, CompressorInputError, ConfigError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None
@@ -224,6 +232,7 @@ def handoff_generate(
     path: Path = typer.Option(Path("."), help="Repository root."),
     ref: str | None = typer.Option(None, "--ref", help="Git ref range, e.g. HEAD~1..HEAD."),
     model: str | None = typer.Option(None, help="Override the profile's router model."),
+    profile: str | None = typer.Option(None, "--profile", help="Override model profile (e.g. 6gb, 12gb)."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Store without interactive confirmation."),
 ) -> None:
     """Draft an AI Diff Brief from a diff and store it in HANDOFF.md.
@@ -234,7 +243,7 @@ def handoff_generate(
     root = path.resolve()
     state = _load_or_exit(root)
     try:
-        outcome = run_diff_compression(root, ref=ref, model_override=model)
+        outcome = run_diff_compression(root, ref=ref, model_override=model, profile_override=profile)
     except (OllamaError, CompressorInputError, GitError, ConfigError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None
@@ -302,14 +311,26 @@ def serve(
     path: Path = typer.Option(Path("."), help="Repo root whose .ai-context/ drives handoff injection + telemetry."),
     host: str | None = typer.Option(None, help="Bind host (default 127.0.0.1; loopback only)."),
     port: int | None = typer.Option(None, help="Bind port (default 8787)."),
+    profile: str | None = typer.Option(None, "--profile", help="Override model profile (e.g. 6gb, 12gb)."),
 ) -> None:
-    """Run the OpenAI-compatible localhost proxy (Phase 3)."""
-    import uvicorn
+    """Run the OpenAI-compatible localhost failover proxy and status dashboard."""
+    try:
+        import uvicorn
 
-    from aiorch.proxy.app import create_app
+        from aiorch.proxy.app import create_app
+    except ImportError:
+        console.print(
+            "[red]The local proxy requires optional dependencies.[/red]\n"
+            "Install with: [bold]pip install 'ai-wrap\\[proxy]'[/bold]"
+            " or [bold]uv tool install 'ai-wrap\\[proxy]'[/bold]"
+        )
+        raise typer.Exit(1) from None
 
     try:
         cfg = load_global_config()
+        if profile is not None:
+            cfg.profile(profile)
+            cfg.default_profile = profile
     except ConfigError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None
@@ -329,7 +350,7 @@ def serve(
     uvicorn.run(application, host=bind_host, port=bind_port, log_level="warning")
 
 
-mcp_app = typer.Typer(help="MCP stdio server for IDE agents (Phase 4).", invoke_without_command=True)
+mcp_app = typer.Typer(help="MCP stdio server for IDE agents.", invoke_without_command=True)
 app.add_typer(mcp_app, name="mcp")
 
 

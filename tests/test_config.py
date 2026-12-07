@@ -49,3 +49,13 @@ def test_set_global_preset_rejects_unknown_and_corrupt_toml(tmp_path: Path) -> N
     repo_cfg.write_text("bad = [toml", encoding="utf-8")
     with pytest.raises(ConfigError):
         load_repo_config(tmp_path)
+
+
+def test_default_global_toml_parses_and_documents_proxy_sections() -> None:
+    from aiorch.config import DEFAULT_GLOBAL_TOML
+
+    parsed = tomllib.loads(DEFAULT_GLOBAL_TOML)
+    assert parsed["default_profile"] == "6gb"
+    assert "[providers.claude]" in DEFAULT_GLOBAL_TOML
+    assert "[routing]" in DEFAULT_GLOBAL_TOML
+    assert "RTX 5070" not in DEFAULT_GLOBAL_TOML

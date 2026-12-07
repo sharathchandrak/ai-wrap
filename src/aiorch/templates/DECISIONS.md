@@ -26,7 +26,7 @@ Format:
   IDEs/providers use `HANDOFF.md` + `SESSION_STATE.json`, refreshed via
   `ai-wrap handoff update` at every checkpoint.
 - Rationale: eliminates manual context reconstruction when switching between
-  Antigravity, VS Code and CLI agents; keeps project memory provider-agnostic
-  and diff-able in git; zero cloud calls required (subscription-friendly).
+  AI IDEs and CLI agents (VS Code, Cline, Cursor, Claude Code, Antigravity, etc.);
+  keeps project memory provider-agnostic and diff-able in git; zero cloud calls required.
 - Consequences: all agents must read `HANDOFF.md` before acting and must not
   edit auto-generated sections by hand.

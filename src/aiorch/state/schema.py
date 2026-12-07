@@ -25,6 +25,7 @@ class Stack(StrEnum):
     TS_NEXT = "ts-next"
     PYTHON = "python"
     MIXED = "mixed"
+    GENERIC = "generic"
 
 
 class ProjectIdentity(BaseModel):

@@ -44,35 +44,39 @@ Immediate Next Action.
 
 ### D2 — Storage & secrets (locked)
 
-SQLite is telemetry/quota only, never project truth. Phase 2 table:
+SQLite is telemetry/quota only, never project truth. Phase 2 repo table:
 `compression_runs(id, ts, kind, model, prompt_tokens, completion_tokens, duration_ms, status)`.
-Phase 3 adds `request_log`, `provider_windows`, `cooldowns`, `savings_daily`.
+Phase 3+ adds per-repo `request_log` and `runtime_state` (`active_provider`), plus
+machine-global `~/.ai-wrap/telemetry.db` (`quota_events`, `cooldowns`) so rolling
+rate-limit windows and cooldowns apply across repositories. `savings_daily` rollup
+is deferred to Post-MVP.
 Secrets live only in `~/.ai-wrap/credentials.env` (Phase 3), never in repos.
 Machine-global config: `~/.ai-wrap/config.toml` (override dir via `AI_WRAP_HOME`).
 
 ### D3 — Tech stack (locked)
 
-Python (`requires-python = ">=3.12"`) + uv + Typer + httpx + pydantic + rich;
-Phase 3 adds FastAPI/uvicorn; stdlib `sqlite3`; pytest + ruff. Rationale:
-Ollama's OpenAI-compatible endpoint makes local models just another backend;
-Python's `litellm` library de-risks the Claude↔OpenAI SSE translation (Gemini
-has a native OpenAI-compatible endpoint, Anthropic does not); FastAPI
-StreamingResponse + httpx streaming is the proven LiteLLM-proxy pattern; one
-language for CLI, proxy, tests and telemetry.
+Python (`requires-python = ">=3.12"`) + uv + Typer + httpx + pydantic + rich
+for core; FastAPI + uvicorn live in optional extra `ai-wrap[proxy]`; stdlib `sqlite3`;
+pytest + ruff. Rationale: Ollama's OpenAI-compatible endpoint makes local models just
+another backend; direct `httpx` adapters (open-source pass-through for Gemini/Ollama and
+a focused Messages↔OpenAI translator for Anthropic) avoid third-party gateway dependency
+churn on Python 3.14; FastAPI StreamingResponse + httpx streaming provides pre-first-byte
+failover in one language for CLI, proxy, tests, and telemetry.
 
 ### D4 — Local model assignment (locked: dual-hardware, no hardcoded GPU)
 
-| Role | 6 GB profile (GTX 1060 laptop) | 12 GB profile (RTX 5070 desktop) |
+| Role | `6gb` profile (6 GB VRAM) | `12gb` profile (12 GB+ VRAM) |
 |---|---|---|
 | Router / compression / handoff drafting | `llama3.2:latest` (3B) | `llama3.2:latest` |
 | Tier 1 codegen | `qwen2.5-coder:1.5b` | `qwen2.5-coder:latest` (7.6B Q4_K_M) |
 | Heavy codegen (opt-in `@local`) | `qwen2.5-coder:latest` (CPU-offloaded) | `qwen2.5-coder:latest` |
 | Embeddings (post-MVP) | `nomic-embed-text` | `nomic-embed-text` |
 
-`ollama.base_url` is configurable (`http://localhost:11434` default; Tailscale
-IP for the desktop). Profile resolution: CLI flag > repo config > global
-default (`6gb` on the laptop). Tier 0 is deterministic tooling only (ruff /
-pytest / eslint / tsc / vitest / playwright), never an LLM.
+`ollama.base_url` is configurable (`http://localhost:11434` default; LAN/VPN/Tailscale
+IP for remote hosts). Profile resolution: `--profile` CLI flag > repo config > global
+default (`6gb`). When `max_loaded_models <= 1`, `triage` probes Ollama `/api/ps` so it
+never triggers a cold VRAM swap just to classify. Tier 0 is deterministic tooling only
+(ruff / pytest / eslint / tsc / vitest / playwright), never an LLM.
 
 ### D5 — Subscription boundary (locked)
 
@@ -84,21 +88,26 @@ Anthropic API adapters). Hard boundary: no Phase 1/2 module may import from
 
 ### D6 — Failover semantics (Phase 3 contract, locked)
 
-On HTTP 429/529: mark provider cooldown (honor `retry-after`, else 5-minute
-default) and replay against the next provider in chain
-`claude → gemini → local-degraded`. Proactive: when rolling 60-minute usage
-≥ 0.85 × cap, pre-route subsequent Tier 2 requests to the secondary. Failover
-replays attach the latest compressed handoff pack. Proxy binds 127.0.0.1 only.
+On HTTP 429/529/5xx/transport errors: mark global provider cooldown (honor
+`retry-after` seconds or HTTP-date, else 5-minute default; 30s on transport error) and
+replay against the priority-ordered provider chain (optionally falling back to `local`).
+Proactive: when rolling 60-minute usage (`quota_events`, HTTP 200 only) >= 0.85 * cap,
+pre-route subsequent Tier 2 requests to the next candidate. Failover replays attach the
+latest compressed handoff pack (`runtime_state.active_provider` tracks switches without
+dirtying repo-tracked `SESSION_STATE.json`). Proxy enforces loopback `Host` and
+same-origin `/api/*` checks, and binds `127.0.0.1`/`localhost`/`::1` only.
 
 ### D7 — Roadmap (locked)
 
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Scaffold (uv, Typer, pydantic, pytest, ruff) | Done |
-| 1 | State & handoff protocol: `init`, `status`, `handoff update`, `validate` | Done (this commit) |
+| 1 | State & handoff protocol: `init`, `status`, `handoff update`, `validate` | Done |
 | 2 | Ollama compressor CLI: `compress diff`, `compress log`, `handoff generate`; `compression_runs` telemetry | Done |
 | 3 | OpenAI-compatible proxy, Tier 0/1/2 router, `@tag` overrides, 429/85% failover (API keys) | Done |
-| 4 | MCP server + minimal status dashboard | Done (MVP complete) |
+| 4 | MCP server + minimal status dashboard | Done |
+| 5A | Storage/SQLite/proxy security, Windows stdio/hooks, 6 GB VRAM `/api/ps` triage, MCP pull-forward | Done |
+| 5B | OSS packaging (`ai-wrap[proxy]` split, `LICENSE`, CI/CD, config/README docs, dogfooded `.ai-context`) | Done |
 
 ### D8 — Dual-stack presets (locked)
 

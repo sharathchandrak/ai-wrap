@@ -41,10 +41,11 @@ def run_log_compression(
     *,
     client: OllamaClient | None = None,
     model_override: str | None = None,
+    profile_override: str | None = None,
 ) -> CompressionOutcome:
     if not log_text.strip():
         raise CompressorInputError("Empty log input. Provide a file path or pipe a log via stdin.")
-    profile, repo_cfg = active_profile(root)
+    profile, repo_cfg = active_profile(root, profile_override=profile_override)
     model = model_override or profile.router
     cfg = repo_cfg.compression
     text, notes = truncate_log(log_text, cfg.input_budget_tokens)

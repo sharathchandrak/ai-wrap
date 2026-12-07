@@ -29,4 +29,4 @@ def test_project_is_required() -> None:
 
 
 def test_stack_values() -> None:
-    assert {s.value for s in Stack} == {"ts-next", "python", "mixed"}
+    assert {s.value for s in Stack} == {"ts-next", "python", "mixed", "generic"}

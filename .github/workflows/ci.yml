@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  verify:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: uv sync --group dev
+
+      - name: Lint with Ruff
+        run: uv run ruff check .
+
+      - name: Enforce D5 subscription import boundary
+        run: |
+          uv run python -c "import pathlib, re, sys; bad=[str(p) for sub in ('state','compress','mcp','telemetry') for p in pathlib.Path('src/aiorch', sub).glob('*.py') if re.search(r'(?:from|import)\s+aiorch\.(?:proxy|router)', p.read_text('utf-8'))]; print('D5 violations:', bad) if bad else None; sys.exit(1 if bad else 0)"
+
+      - name: Run offline test suite
+        run: uv run pytest

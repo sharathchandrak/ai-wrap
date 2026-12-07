@@ -1,14 +1,33 @@
 [project]
 name = "ai-wrap"
-version = "0.1.0"
-description = "Local-first AI development workflow orchestration: repo-level state & handoff protocol, Ollama-powered compression CLI, and (Phase 3) an OpenAI-compatible failover proxy."
+version = "0.2.0"
+description = "Local-first AI development workflow orchestration: git-tracked .ai-context/ handoffs, Ollama compression CLI, MCP stdio server, and optional localhost failover proxy."
 readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.12"
+keywords = ["ai", "mcp", "ollama", "llm", "workflow", "handoff", "cli", "proxy"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Build Tools",
+    "Typing :: Typed",
+]
 dependencies = [
     "typer>=0.12",
     "httpx>=0.27",
     "pydantic>=2.7",
     "rich>=13.7",
+]
+
+[project.optional-dependencies]
+proxy = [
     "fastapi>=0.115",
     "uvicorn>=0.30",
 ]
@@ -25,6 +44,8 @@ packages = ["src/aiorch"]
 
 [dependency-groups]
 dev = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
     "pytest>=8.0",
     "ruff>=0.6",
 ]
@@ -38,7 +59,7 @@ line-length = 120
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+select = ["E", "F", "I", "UP", "B", "C90"]
 
 [tool.ruff.lint.per-file-ignores]
 # typer.Option(...) in argument defaults is the Typer idiom.

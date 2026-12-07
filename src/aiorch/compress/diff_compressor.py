@@ -48,8 +48,9 @@ def run_diff_compression(
     ref: str | None = None,
     client: OllamaClient | None = None,
     model_override: str | None = None,
+    profile_override: str | None = None,
 ) -> CompressionOutcome:
-    profile, repo_cfg = active_profile(root)
+    profile, repo_cfg = active_profile(root, profile_override=profile_override)
     model = model_override or profile.router
     cfg = repo_cfg.compression
 

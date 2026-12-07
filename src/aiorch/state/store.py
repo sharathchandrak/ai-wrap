@@ -14,7 +14,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from aiorch.config import CONTEXT_DIR, atomic_write_text, repo_config_path
+from aiorch.config import CONTEXT_DIR, ConfigError, atomic_write_text, load_repo_config, repo_config_path
 from aiorch.state import gitinfo
 from aiorch.state.schema import (
     CompletedStep,
@@ -51,6 +51,10 @@ TIER0_PRESETS: dict[Stack, list[tuple[str, str]]] = {
         ("Unit tests", "npx vitest run"),
         ("E2E tests", "npx playwright test"),
     ],
+    Stack.GENERIC: [
+        ("Lint / Typecheck", "<add your project lint or typecheck command>"),
+        ("Tests", "<add your project test command>"),
+    ],
 }
 
 
@@ -79,7 +83,7 @@ def detect_stack(root: Path) -> Stack:
         return Stack.PYTHON
     if has_ts:
         return Stack.TS_NEXT
-    return Stack.MIXED
+    return Stack.GENERIC
 
 
 def _template(name: str) -> str:
@@ -152,8 +156,12 @@ def init_context(root: Path, name: str | None = None, stack: Stack | None = None
     else:
         body = (
             f'stack = "{stack.value}"\n'
-            '# profile = "12gb"  # optional per-repo override\n'
-            "\n[compression]\nbudget_tokens = 1200\nnum_ctx = 8192\ninput_budget_tokens = 6000\nmax_files = 40\n"
+            '# profile = "12gb"  # optional per-repo override of global default_profile\n\n'
+            "[compression]\n"
+            "budget_tokens = 1200        # max generated brief size\n"
+            "num_ctx = 8192              # Ollama context window\n"
+            "input_budget_tokens = 6000  # max filtered diff/log input tokens\n"
+            "max_files = 40              # max changed files kept before truncation\n"
         )
         _atomic_write(cfg, body)
         created.append("config.toml")
@@ -221,7 +229,12 @@ def render_handoff(state: SessionState) -> str:
         "## Architectural Guardrails",
     ]
     lines += [f"- {g}" for g in state.guardrails] or ["_None recorded._"]
-    lines += ["", "Full records: `ARCHITECTURE.md`, `DECISIONS.md`.", "", "## Current Objective"]
+    lines += [
+        "",
+        f"Full records: `{CONTEXT_DIR}/{ARCH_FILE}`, `{CONTEXT_DIR}/{DECISIONS_FILE}`.",
+        "",
+        "## Current Objective",
+    ]
     lines += [
         block(state.current_objective, "_Not set — run `ai-wrap handoff update`._"),
         "",
@@ -263,6 +276,10 @@ def validate_context(root: Path) -> list[str]:
     try:
         load_state(root)
     except StateError as exc:
+        issues.append(str(exc))
+    try:
+        load_repo_config(root)
+    except ConfigError as exc:
         issues.append(str(exc))
     hand = handoff_path(root)
     if hand.exists():

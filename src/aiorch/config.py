@@ -138,16 +138,17 @@ class RepoConfig(BaseModel):
 
 DEFAULT_GLOBAL_TOML = """\
 # ai-wrap machine-global configuration. No secrets belong here;
-# Phase 3 API keys live in credentials.env next to this file.
+# optional proxy API keys live in credentials.env next to this file.
 default_profile = "6gb"
 
 [ollama]
-# Laptop-local Ollama. For the RTX 5070 desktop, use its Tailscale IP, e.g.:
+# Local Ollama by default. For a remote LAN/VPN host (e.g. Tailscale/WireGuard), set:
 # base_url = "http://100.x.y.z:11434"
 base_url = "http://localhost:11434"
 connect_timeout_s = 3
 read_timeout_s = 60  # inter-chunk silence cap (streaming), NOT total wall time
 
+# Profile for ~6 GB VRAM GPUs (keeps one resident model at a time)
 [profiles.6gb]
 router = "llama3.2:latest"
 coder = "qwen2.5-coder:1.5b"
@@ -155,12 +156,53 @@ heavy = "qwen2.5-coder:latest"
 max_loaded_models = 1
 keep_alive = "30m"
 
+# Profile for 12 GB+ VRAM GPUs (can hold router + coder concurrently)
 [profiles.12gb]
 router = "llama3.2:latest"
 coder = "qwen2.5-coder:latest"
 heavy = "qwen2.5-coder:latest"
 max_loaded_models = 2
 keep_alive = "30m"
+
+# --- Optional proxy / routing / dashboard settings (requires `ai-wrap[proxy]`) ---
+
+# [proxy]
+# host = "127.0.0.1"  # loopback-only (127.0.0.1 | localhost | ::1)
+# port = 8787
+
+# [routing]
+# preset = "balanced"         # max_quality | balanced | quota_saver
+# failover_threshold = 0.85   # proactive reroute at 85% of a rolling 60-min cap
+# inject_handoff = true
+# local_fallback = true
+# triage = true               # resident-aware local triage when heuristics are ambiguous
+
+# [dashboard]
+# cost_per_mtok = 3.0         # heuristic USD per million tokens for ROI display
+
+# --- Optional cloud / remote providers (keys go in credentials.env, never here) ---
+
+# [providers.claude]
+# adapter = "anthropic"
+# model = "claude-sonnet-4-5"
+# api_key_env = "ANTHROPIC_API_KEY"
+# priority = 10
+# hourly_request_cap = 50
+# hourly_token_cap = 200000
+
+# [providers.gemini]
+# adapter = "gemini"
+# model = "gemini-2.5-pro"
+# api_key_env = "GEMINI_API_KEY"
+# priority = 20
+# hourly_request_cap = 60
+# hourly_token_cap = 250000
+
+# [providers.remote_ollama]
+# adapter = "ollama"
+# base_url = "http://100.x.y.z:11434/v1"
+# model = "qwen2.5-coder:latest"
+# priority = 30
 """
 
 
