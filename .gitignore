@@ -12,3 +12,7 @@ build/
 
 # ai-wrap runtime state (never tracked; see ADR-001 D1/D2)
 .ai-context/local/
+
+# Node / UI & VS Code extension build outputs
+node_modules/
+extensions/vscode/out/

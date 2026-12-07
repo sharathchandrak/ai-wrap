@@ -1,6 +1,6 @@
 # Architecture — ai-wrap
 
-> Stack preset: `python` · Updated for v0.2.0.
+> Stack preset: `python` · Updated for v0.4.0.
 > Human-owned: ai-wrap never overwrites this file after init. Keep it current —
 > every AI agent (any IDE, any provider) reads this first.
 
@@ -27,9 +27,12 @@ ai-wrap/
 │   ├── compress/                  # Diff/log filtering, Ollama streaming/embed client, JSON-schema compressors
 │   ├── cache/                     # Zero-dep SQLite cosine Q&A cache (nomic-embed-text, HEAD-scoped)
 │   ├── telemetry/                 # SQLite WAL: repo request_log/compression_runs/savings_daily + global quotas
-│   ├── mcp/                       # Zero-dep JSON-RPC 2.0 stdio server (11 tools, 4 resources, 1 prompt)
+│   ├── mcp/                       # Zero-dep JSON-RPC 2.0 stdio server (15 tools, 5 resources, 1 prompt) + assets/status_app.html
 │   ├── router/                    # Heuristic + @tag + resident-aware 6 GB VRAM triage (for [proxy])
 │   └── proxy/                     # Optional FastAPI localhost proxy, adapters (Anthropic/OpenAI), dashboard
+├── ui/mcp-app/                    # TypeScript/esbuild source for pre-bundled ui://ai-wrap/status.html
+├── extensions/vscode/             # VS Code status-bar extension (proxy + CLI fallback)
+├── plugins/antigravity/           # Antigravity plugin bundle (MCP, rules, workflow skill)
 └── tests/                         # 100% offline pytest suite (httpx.MockTransport + TestClient)
 ```
 

@@ -1,0 +1,451 @@
+import {
+  App,
+  applyDocumentTheme,
+  applyHostStyleVariables,
+  type McpUiHostContext,
+} from "@modelcontextprotocol/ext-apps";
+
+interface ProviderStatus {
+  model: string;
+  cooldown_until: string | null;
+  usage_ratio: number;
+  caps: { hourly_requests: number; hourly_tokens: number };
+  window?: { requests: number; tokens: number };
+}
+
+interface DailyRow {
+  day: string;
+  local_tokens: number;
+  cloud_tokens: number;
+  compression_tokens: number;
+  cache_hits: number;
+  cache_tokens_saved: number;
+  tier0_runs: number;
+}
+
+interface RecentRequest {
+  ts: string;
+  provider: string;
+  model: string;
+  tier: string;
+  route_reason: string;
+  status: number;
+  failover_from: string | null;
+  prompt_tokens: number;
+  completion_tokens: number;
+  latency_ms: number;
+}
+
+interface RecentCompression {
+  ts: string;
+  kind: string;
+  model: string;
+  status: string;
+  prompt_tokens: number;
+  eval_tokens: number;
+  total_ms: number;
+}
+
+interface HandoffInfo {
+  objective: string;
+  next_action: string;
+  active_provider: string;
+  stale_commits: number;
+}
+
+interface RoiInfo {
+  local_tokens: number;
+  cloud_tokens: number;
+  offload_ratio: number;
+  compression_tokens: number;
+  cache_hits: number;
+  cache_tokens_saved: number;
+  est_cost_saved_usd: number;
+}
+
+interface StatusReport {
+  version: string;
+  preset: string;
+  failover_threshold: number;
+  providers: Record<string, ProviderStatus>;
+  roi: RoiInfo;
+  daily_savings: DailyRow[];
+  recent: { requests: RecentRequest[]; compressions: RecentCompression[] };
+  handoff: HandoffInfo | null;
+}
+
+const PRESETS = ["max_quality", "balanced", "quota_saver"] as const;
+
+const app = new App({ name: "ai-wrap-status", version: "0.4.0" });
+
+let currentReport: StatusReport | null = null;
+let busy = false;
+let receivedInitialResult = false;
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  opts?: { className?: string; text?: string },
+  children?: (HTMLElement | Text)[],
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (opts?.className) node.className = opts.className;
+  if (opts?.text !== undefined) node.textContent = opts.text;
+  if (children) {
+    for (const child of children) node.appendChild(child);
+  }
+  return node;
+}
+
+function setBanner(message: string, isError = false): void {
+  const banner = document.getElementById("banner");
+  if (!banner) return;
+  if (!message) {
+    banner.textContent = "";
+    banner.className = "banner";
+    return;
+  }
+  banner.textContent = message;
+  banner.className = isError ? "banner visible error" : "banner visible";
+}
+
+function setBusy(nextBusy: boolean): void {
+  busy = nextBusy;
+  for (const button of document.querySelectorAll("button")) {
+    button.disabled = nextBusy;
+  }
+}
+
+function extractReport(result: { structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }): StatusReport | null {
+  if (result.structuredContent && typeof result.structuredContent === "object") {
+    return result.structuredContent as StatusReport;
+  }
+  const textBlock = result.content?.find((c) => c.type === "text" && typeof c.text === "string");
+  if (!textBlock?.text) return null;
+  try {
+    const parsed = JSON.parse(textBlock.text) as Partial<StatusReport>;
+    if (parsed && typeof parsed.preset === "string" && parsed.roi) {
+      return parsed as StatusReport;
+    }
+  } catch {
+    // Non-JSON text summary is expected when structuredContent is missing
+  }
+  return null;
+}
+
+function renderPresets(activePreset: string): void {
+  const container = document.getElementById("preset-buttons");
+  if (!container) return;
+  container.replaceChildren();
+  for (const preset of PRESETS) {
+    const btn = el("button", {
+      className: preset === activePreset ? "active" : "",
+      text: preset,
+    });
+    btn.type = "button";
+    btn.disabled = busy;
+    btn.addEventListener("click", () => {
+      void runMutation("app_set_preset", { preset }, `Switched routing preset to ${preset}.`);
+    });
+    container.appendChild(btn);
+  }
+}
+
+function renderHandoff(handoff: HandoffInfo | null): void {
+  const container = document.getElementById("handoff-panel");
+  if (!container) return;
+  container.replaceChildren();
+  if (!handoff) {
+    container.className = "muted";
+    container.textContent = "No .ai-context/ initialized in this workspace.";
+    return;
+  }
+  container.className = "";
+  const badgeClass = handoff.stale_commits > 0 ? "badge warn" : "badge ok";
+  const badgeText = handoff.stale_commits > 0 ? `stale (${handoff.stale_commits} commits)` : "fresh";
+  container.appendChild(
+    el("div", { className: "kv" }, [
+      el("span", { className: badgeClass, text: badgeText }),
+      document.createTextNode("  active: "),
+      el("span", { className: "mono", text: handoff.active_provider || "none" }),
+    ]),
+  );
+  container.appendChild(
+    el("div", { className: "kv" }, [
+      el("strong", { text: "Objective: " }),
+      document.createTextNode(handoff.objective || "(not set)"),
+    ]),
+  );
+  container.appendChild(
+    el("div", { className: "kv" }, [
+      el("strong", { text: "Next: " }),
+      document.createTextNode(handoff.next_action || "(not set)"),
+    ]),
+  );
+}
+
+function renderRoi(roi: RoiInfo): void {
+  const container = document.getElementById("roi-panel");
+  if (!container) return;
+  container.replaceChildren();
+  const items: Array<[string, string]> = [
+    ["Offload", `${Math.round((roi.offload_ratio || 0) * 100)}%`],
+    ["Local tok", (roi.local_tokens || 0).toLocaleString()],
+    ["Compress tok", (roi.compression_tokens || 0).toLocaleString()],
+    ["Cache hits", `${roi.cache_hits || 0} (${(roi.cache_tokens_saved || 0).toLocaleString()}t)`],
+    ["Est. saved", `$${(roi.est_cost_saved_usd || 0).toFixed(4)}`],
+  ];
+  for (const [label, value] of items) {
+    container.appendChild(
+      el("div", { className: "kpi" }, [
+        el("div", { className: "kpi-label", text: label }),
+        el("div", { className: "kpi-value", text: value }),
+      ]),
+    );
+  }
+}
+
+function cooldownRemainingText(untilIso: string | null): string | null {
+  if (!untilIso) return null;
+  const ms = Date.parse(untilIso) - Date.now();
+  if (Number.isNaN(ms) || ms <= 0) return null;
+  const secs = Math.ceil(ms / 1000);
+  if (secs < 60) return `${secs}s cooldown`;
+  return `${Math.ceil(secs / 60)}m cooldown`;
+}
+
+function renderProviders(providers: Record<string, ProviderStatus>, threshold: number): void {
+  const container = document.getElementById("providers-panel");
+  if (!container) return;
+  container.replaceChildren();
+  const entries = Object.entries(providers);
+  if (entries.length === 0) {
+    container.className = "muted";
+    container.textContent = "No providers configured.";
+    return;
+  }
+  container.className = "";
+  for (const [name, info] of entries) {
+    const pct = Math.min(100, Math.max(0, Math.round((info.usage_ratio || 0) * 100)));
+    const fillClass =
+      info.usage_ratio >= 1 ? "bar-fill full" : info.usage_ratio >= threshold ? "bar-fill high" : "bar-fill";
+    const bar = el("div", { className: "bar-wrap" }, [el("div", { className: fillClass })]);
+    (bar.firstElementChild as HTMLElement).style.width = `${pct}%`;
+
+    const rightItems: (HTMLElement | Text)[] = [
+      bar,
+      el("span", { className: "mono", text: `${pct}%` }),
+    ];
+    const cd = cooldownRemainingText(info.cooldown_until);
+    if (cd) {
+      rightItems.push(el("span", { className: "badge err", text: cd }));
+      const clearBtn = el("button", { text: "Clear" });
+      clearBtn.type = "button";
+      clearBtn.disabled = busy;
+      clearBtn.addEventListener("click", () => {
+        void runMutation("app_clear_cooldown", { provider: name }, `Cleared cooldown for ${name}.`);
+      });
+      rightItems.push(clearBtn);
+    }
+
+    const row = el("div", { className: "provider-row" }, [
+      el("div", {}, [
+        el("strong", { text: name }),
+        document.createTextNode(" "),
+        el("span", { className: "mono muted", text: info.model || "(unpinned)" }),
+      ]),
+      el("div", { className: "actions" }, rightItems),
+    ]);
+    container.appendChild(row);
+  }
+}
+
+function renderDaily(rows: DailyRow[]): void {
+  const container = document.getElementById("daily-panel");
+  if (!container) return;
+  container.replaceChildren();
+  if (!rows || rows.length === 0) {
+    container.className = "muted";
+    container.textContent = "No daily savings recorded yet.";
+    return;
+  }
+  container.className = "";
+  const table = el("table");
+  const thead = el("thead", {}, [
+    el("tr", {}, [
+      el("th", { text: "Day" }),
+      el("th", { className: "right", text: "Local" }),
+      el("th", { className: "right", text: "Cloud" }),
+      el("th", { className: "right", text: "Compress" }),
+      el("th", { className: "right", text: "Cache" }),
+      el("th", { className: "right", text: "Tier0" }),
+    ]),
+  ]);
+  const tbody = el("tbody");
+  for (const r of rows.slice(0, 7)) {
+    tbody.appendChild(
+      el("tr", {}, [
+        el("td", { className: "mono", text: r.day }),
+        el("td", { className: "right mono", text: r.local_tokens.toLocaleString() }),
+        el("td", { className: "right mono", text: r.cloud_tokens.toLocaleString() }),
+        el("td", { className: "right mono", text: r.compression_tokens.toLocaleString() }),
+        el("td", { className: "right mono", text: `${r.cache_hits} (${r.cache_tokens_saved.toLocaleString()})` }),
+        el("td", { className: "right mono", text: String(r.tier0_runs) }),
+      ]),
+    );
+  }
+  table.append(thead, tbody);
+  container.appendChild(table);
+}
+
+function renderRecent(recent: StatusReport["recent"]): void {
+  const reqEl = document.getElementById("requests-panel");
+  if (reqEl) {
+    reqEl.replaceChildren();
+    if (!recent.requests.length) {
+      reqEl.className = "muted";
+      reqEl.textContent = "No proxied requests yet.";
+    } else {
+      reqEl.className = "";
+      const table = el("table");
+      const tbody = el("tbody");
+      for (const r of recent.requests.slice(0, 5)) {
+        tbody.appendChild(
+          el("tr", {}, [
+            el("td", { className: "mono", text: r.provider }),
+            el("td", { className: "mono", text: String(r.status) }),
+            el("td", { className: "right mono", text: `${r.prompt_tokens + r.completion_tokens}t` }),
+            el("td", { className: "right mono", text: `${r.latency_ms}ms` }),
+          ]),
+        );
+      }
+      table.appendChild(tbody);
+      reqEl.appendChild(table);
+    }
+  }
+
+  const cmpEl = document.getElementById("compressions-panel");
+  if (cmpEl) {
+    cmpEl.replaceChildren();
+    if (!recent.compressions.length) {
+      cmpEl.className = "muted";
+      cmpEl.textContent = "No compression runs yet.";
+    } else {
+      cmpEl.className = "";
+      const table = el("table");
+      const tbody = el("tbody");
+      for (const c of recent.compressions.slice(0, 5)) {
+        tbody.appendChild(
+          el("tr", {}, [
+            el("td", { className: "mono", text: c.kind }),
+            el("td", { className: "mono", text: c.status }),
+            el("td", { className: "right mono", text: `${c.prompt_tokens + c.eval_tokens}t` }),
+            el("td", { className: "right mono", text: `${c.total_ms}ms` }),
+          ]),
+        );
+      }
+      table.appendChild(tbody);
+      cmpEl.appendChild(table);
+    }
+  }
+}
+
+function renderReport(report: StatusReport): void {
+  currentReport = report;
+  const ver = document.getElementById("version-label");
+  if (ver) ver.textContent = `v${report.version}`;
+  renderPresets(report.preset);
+  renderHandoff(report.handoff);
+  renderRoi(report.roi);
+  renderProviders(report.providers, report.failover_threshold);
+  renderDaily(report.daily_savings);
+  renderRecent(report.recent);
+}
+
+function handleToolResult(
+  result: { isError?: boolean; structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> },
+  successMessage?: string,
+): void {
+  if (result.isError) {
+    const errText = result.content?.find((c) => c.type === "text")?.text ?? "Tool call failed.";
+    setBanner(errText, true);
+    return;
+  }
+  const report = extractReport(result);
+  if (report) {
+    receivedInitialResult = true;
+    renderReport(report);
+    setBanner(successMessage ?? "");
+  } else {
+    setBanner("Status payload did not include structured data.", true);
+  }
+}
+
+async function runMutation(name: string, args: Record<string, unknown>, successMessage?: string): Promise<void> {
+  if (busy) return;
+  setBusy(true);
+  setBanner(`Running ${name}…`);
+  try {
+    const result = await app.callServerTool({ name, arguments: args });
+    handleToolResult(result, successMessage);
+  } catch (err) {
+    setBanner(err instanceof Error ? err.message : String(err), true);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function sendHandoffToChat(): Promise<void> {
+  if (!currentReport?.handoff) return;
+  const h = currentReport.handoff;
+  const summary = [
+    `ai-wrap status (${currentReport.preset}, ${h.stale_commits} stale commits):`,
+    `- Objective: ${h.objective || "(not set)"}`,
+    `- Next action: ${h.next_action || "(not set)"}`,
+  ].join("\n");
+  try {
+    await app.sendMessage({ role: "user", content: [{ type: "text", text: summary }] });
+    setBanner("Sent handoff summary to chat.");
+  } catch (err) {
+    setBanner(err instanceof Error ? err.message : String(err), true);
+  }
+}
+
+function applyContext(ctx?: McpUiHostContext): void {
+  if (!ctx) return;
+  if (ctx.theme) applyDocumentTheme(ctx.theme);
+  if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+}
+
+async function main(): Promise<void> {
+  const refreshBtn = document.getElementById("refresh-btn");
+  refreshBtn?.addEventListener("click", () => {
+    void runMutation("app_refresh_status", {}, "Refreshed.");
+  });
+
+  const sendBtn = document.getElementById("send-handoff-btn");
+  sendBtn?.addEventListener("click", () => {
+    void sendHandoffToChat();
+  });
+
+  app.onhostcontextchanged = (ctx) => applyContext(ctx);
+  app.ontoolinput = () => setBanner("Loading ai-wrap status…");
+  app.ontoolresult = (result) => handleToolResult(result);
+
+  await app.connect();
+  applyContext(app.getHostContext());
+
+  const caps = app.getHostCapabilities();
+  if (caps?.message && sendBtn) {
+    sendBtn.classList.remove("hidden");
+  }
+
+  window.setTimeout(() => {
+    if (!receivedInitialResult) {
+      void runMutation("app_refresh_status", {});
+    }
+  }, 250);
+}
+
+void main().catch((err) => {
+  setBanner(err instanceof Error ? err.message : String(err), true);
+});

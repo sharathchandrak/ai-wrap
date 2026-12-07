@@ -13,6 +13,7 @@ Use this workflow in repositories managed by `.ai-context/` to preserve context 
 3. If the repo does not yet have `.ai-context/`, run `ai-wrap init` in the repo root.
 
 ## 2. During Work (Local Offload)
+- **Interactive status & controls:** Call `open_dashboard` to view handoff freshness, ROI/daily savings, routing preset switcher, and provider cooldown controls via the interactive MCP App UI (`ui://ai-wrap/status.html`).
 - **Recurring repo Q&A:** Call `cache_lookup(question=...)` before re-scanning files; after answering a stable architectural question, call `cache_store(question=..., answer=...)`.
 - **Deterministic checks:** Call `run_tier0(check="list")` to see allowlisted checks, then `run_tier0(check="lint")` / `run_tier0(check="tests", compress_on_fail=True)`.
 - **Large diffs or logs:** Call `compress_diff` or `compress_log` to distill changes and stack traces locally via Ollama.

@@ -1,0 +1,77 @@
+{
+  "name": "ai-wrap-vscode",
+  "displayName": "ai-wrap",
+  "description": "Status-bar indicator, preset switcher, cooldown control, and handoff helper for ai-wrap.",
+  "version": "0.4.0",
+  "publisher": "ai-wrap",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "aiWrap.showMenu",
+        "title": "ai-wrap: Show Status Menu"
+      },
+      {
+        "command": "aiWrap.refresh",
+        "title": "ai-wrap: Refresh Status"
+      },
+      {
+        "command": "aiWrap.switchPreset",
+        "title": "ai-wrap: Switch Routing Preset"
+      },
+      {
+        "command": "aiWrap.handoffUpdate",
+        "title": "ai-wrap: Update Handoff"
+      },
+      {
+        "command": "aiWrap.clearCooldown",
+        "title": "ai-wrap: Clear Provider Cooldown"
+      },
+      {
+        "command": "aiWrap.openDashboard",
+        "title": "ai-wrap: Open Local Dashboard"
+      }
+    ],
+    "configuration": {
+      "title": "ai-wrap",
+      "properties": {
+        "aiWrap.cliPath": {
+          "type": "string",
+          "default": "ai-wrap",
+          "description": "Executable name or path to the ai-wrap CLI."
+        },
+        "aiWrap.proxyUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8787",
+          "description": "Localhost URL where ai-wrap serve is listening."
+        },
+        "aiWrap.pollIntervalSeconds": {
+          "type": "number",
+          "default": 15,
+          "minimum": 5,
+          "description": "Status polling interval in seconds."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p ./",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.90.0",
+    "typescript": "^5.7.0"
+  }
+}

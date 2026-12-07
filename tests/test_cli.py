@@ -173,3 +173,15 @@ def test_status_json_rich_escape_check_and_cache_cli(git_repo: Path) -> None:
 
     cs = runner.invoke(app, ["cache", "stats", "--path", str(git_repo)])
     assert cs.exit_code == 0 and "Entries: 0" in cs.output
+
+    p_cur = runner.invoke(app, ["preset"])
+    assert p_cur.exit_code == 0 and p_cur.output.strip() == "balanced"
+
+    p_set = runner.invoke(app, ["preset", "quota_saver"])
+    assert p_set.exit_code == 0 and "quota_saver" in p_set.output
+
+    p_after = runner.invoke(app, ["preset"])
+    assert p_after.exit_code == 0 and p_after.output.strip() == "quota_saver"
+
+    p_bad = runner.invoke(app, ["preset", "invalid_preset"])
+    assert p_bad.exit_code == 1 and "Unknown preset" in p_bad.output

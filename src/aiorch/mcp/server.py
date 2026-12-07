@@ -29,17 +29,26 @@ _PARAM_OBJECT_METHODS = {"initialize", "tools/call", "resources/read", "prompts/
 
 
 @dataclass
+class ToolResult:
+    text: str
+    structured_content: dict | None = None
+
+
+@dataclass
 class ToolDef:
     name: str
     description: str
     input_schema: dict
-    handler: Callable[[dict], str]
+    handler: Callable[[dict], str | ToolResult]
     annotations: dict | None = None
+    meta: dict | None = None
 
     def spec(self) -> dict:
         out: dict = {"name": self.name, "description": self.description, "inputSchema": self.input_schema}
         if self.annotations is not None:
             out["annotations"] = self.annotations
+        if self.meta is not None:
+            out["_meta"] = self.meta
         return out
 
 
@@ -49,9 +58,13 @@ class ResourceDef:
     name: str
     mime_type: str
     handler: Callable[[], str]
+    meta: dict | None = None
 
     def spec(self) -> dict:
-        return {"uri": self.uri, "name": self.name, "mimeType": self.mime_type}
+        out: dict = {"uri": self.uri, "name": self.name, "mimeType": self.mime_type}
+        if self.meta is not None:
+            out["_meta"] = self.meta
+        return out
 
 
 @dataclass
@@ -138,12 +151,17 @@ class McpServer:
         elif not isinstance(arguments, dict):
             return self._error(msg_id, INVALID_PARAMS, "tools/call arguments must be an object")
         try:
-            text = tool.handler(arguments)
+            raw = tool.handler(arguments)
         except Exception as exc:  # tool failures are protocol-level results, not crashes
             return self._result(
                 msg_id, {"content": [{"type": "text", "text": f"Error: {exc}"}], "isError": True}
             )
-        return self._result(msg_id, {"content": [{"type": "text", "text": text}], "isError": False})
+        if isinstance(raw, ToolResult):
+            payload: dict = {"content": [{"type": "text", "text": raw.text}], "isError": False}
+            if raw.structured_content is not None:
+                payload["structuredContent"] = raw.structured_content
+            return self._result(msg_id, payload)
+        return self._result(msg_id, {"content": [{"type": "text", "text": raw}], "isError": False})
 
     def _resources_read(self, msg_id: object, params: dict) -> dict:
         uri = str(params.get("uri", ""))
@@ -154,7 +172,10 @@ class McpServer:
             text = resource.handler()
         except Exception as exc:
             return self._error(msg_id, INTERNAL_ERROR, f"Cannot read {uri}: {exc}")
-        return self._result(msg_id, {"contents": [{"uri": uri, "mimeType": resource.mime_type, "text": text}]})
+        content: dict = {"uri": uri, "mimeType": resource.mime_type, "text": text}
+        if resource.meta is not None:
+            content["_meta"] = resource.meta
+        return self._result(msg_id, {"contents": [content]})
 
     def _prompts_get(self, msg_id: object, params: dict) -> dict:
         name = str(params.get("name", ""))

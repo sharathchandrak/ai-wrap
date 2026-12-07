@@ -63,3 +63,21 @@ Format:
   and lets subscription IDEs offload deterministic checks and recurring repo Q&A via MCP.
 - Consequences: `run_tier0` only executes stack defaults or explicit `.ai-context/config.toml`
   `[checks]` argv lists; semantic cache entries miss automatically after new commits.
+
+## D-0004 — Pre-bundled single-file MCP App (ui://) and dual-mode VS Code extension
+
+- Date: 2026-12-07
+- Status: accepted
+- Decision: Keep `aiorch.mcp.server` zero-dependency (extending `ToolDef`/`ResourceDef` with
+  `_meta` and `ToolResult.structuredContent`), compile the `@modelcontextprotocol/ext-apps` UI
+  in `ui/mcp-app/` with `esbuild` into a committed single-file HTML asset
+  (`src/aiorch/mcp/assets/status_app.html`, overridable via `AI_WRAP_APP_HTML`), and ship a
+  TypeScript VS Code status-bar extension (`extensions/vscode/`) that reads `/api/status` when
+  `ai-wrap serve` is up and falls back to `ai-wrap status --json` / `ai-wrap preset` via `execFile`.
+- Rationale: Python users running `uvx ai-wrap mcp` get an interactive SEP-1865 MCP App
+  (with Antigravity `aux_pane` + `global` entrypoints and app-only mutation tools) with zero
+  Node.js runtime or network dependency, strict iframe CSP compliance, and no D5 proxy import;
+  VS Code users get live status/preset/handoff controls even without running `ai-wrap serve`.
+- Consequences: Edits to `ui/mcp-app/src/` must run `npm run build` to refresh `status_app.html`;
+  `app_set_preset` and `app_clear_cooldown` execute mutations directly via `config` and
+  `telemetry.db` while keeping `mcp/` isolated from `proxy/` and `router/`.

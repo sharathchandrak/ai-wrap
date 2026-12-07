@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>ai-wrap Status</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: var(--color-background-primary, #0f1115);
+      --bg-card: var(--color-background-secondary, #171b22);
+      --fg: var(--color-text-primary, #e6edf3);
+      --fg-muted: var(--color-text-secondary, #8b949e);
+      --border: var(--color-border-primary, #2b323d);
+      --accent: var(--color-accent-primary, #58a6ff);
+      --ok: #3fb950;
+      --warn: #d29922;
+      --err: #f85149;
+      --radius: var(--border-radius-md, 8px);
+      --font-ui: var(--font-sans, system-ui, -apple-system, Segoe UI, Roboto, sans-serif);
+      --font-code: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    }
+
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: var(--color-background-primary, #ffffff);
+        --bg-card: var(--color-background-secondary, #f6f8fa);
+        --fg: var(--color-text-primary, #1f2328);
+        --fg-muted: var(--color-text-secondary, #656d76);
+        --border: var(--color-border-primary, #d0d7de);
+        --accent: var(--color-accent-primary, #0969da);
+        --ok: #1a7f37;
+        --warn: #9a6700;
+        --err: #cf222e;
+      }
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--font-ui);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .title-wrap {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .muted { color: var(--fg-muted); font-size: 12px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    button {
+      font: inherit;
+      font-size: 12px;
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--fg);
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button:disabled { opacity: 0.55; cursor: default; }
+    button.active {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+    .banner {
+      display: none;
+      margin-bottom: 10px;
+      padding: 8px 10px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      font-size: 12px;
+    }
+    .banner.visible { display: block; }
+    .banner.error { border-color: var(--err); color: var(--err); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+    .card h2 {
+      margin: 0 0 8px;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--fg-muted);
+    }
+    .segmented {
+      display: inline-flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+    }
+    .badge.ok { color: var(--ok); border-color: var(--ok); }
+    .badge.warn { color: var(--warn); border-color: var(--warn); }
+    .badge.err { color: var(--err); border-color: var(--err); }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+      gap: 8px;
+    }
+    .kpi {
+      padding: 7px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+    }
+    .kpi-label { font-size: 11px; color: var(--fg-muted); }
+    .kpi-value { font-size: 15px; font-weight: 600; font-family: var(--font-code); }
+    .kv { margin: 4px 0; }
+    .kv strong { font-weight: 600; }
+    .mono { font-family: var(--font-code); font-size: 12px; }
+    .provider-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 0;
+      border-top: 1px solid var(--border);
+    }
+    .provider-row:first-of-type { border-top: 0; padding-top: 2px; }
+    .bar-wrap {
+      width: 110px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      background: var(--accent);
+    }
+    .bar-fill.high { background: var(--warn); }
+    .bar-fill.full { background: var(--err); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    th, td {
+      text-align: left;
+      padding: 4px 6px;
+      border-top: 1px solid var(--border);
+    }
+    th {
+      border-top: 0;
+      color: var(--fg-muted);
+      font-weight: 600;
+    }
+    .right { text-align: right; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title-wrap">
+      <h1>ai-wrap</h1>
+      <span id="version-label" class="muted">connecting…</span>
+    </div>
+    <div class="actions">
+      <button id="send-handoff-btn" class="hidden" type="button">Send handoff to chat</button>
+      <button id="refresh-btn" type="button">Refresh</button>
+    </div>
+  </div>
+
+  <div id="banner" class="banner" role="status"></div>
+
+  <div class="card">
+    <h2>Routing Preset</h2>
+    <div class="segmented" id="preset-buttons"></div>
+  </div>
+
+  <div class="grid">
+    <div class="card" style="margin-bottom:0">
+      <h2>Handoff</h2>
+      <div id="handoff-panel" class="muted">No data loaded yet.</div>
+    </div>
+    <div class="card" style="margin-bottom:0">
+      <h2>ROI &amp; Local Savings</h2>
+      <div id="roi-panel" class="kpis"></div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:10px">
+    <h2>Providers &amp; Cooldowns</h2>
+    <div id="providers-panel" class="muted">Loading providers…</div>
+  </div>
+
+  <div class="card">
+    <h2>Daily Savings (Last 7 Days)</h2>
+    <div id="daily-panel" class="muted">No daily savings recorded yet.</div>
+  </div>
+
+  <div class="grid">
+    <div class="card" style="margin-bottom:0">
+      <h2>Recent Requests</h2>
+      <div id="requests-panel" class="muted">None recorded.</div>
+    </div>
+    <div class="card" style="margin-bottom:0">
+      <h2>Recent Compressions</h2>
+      <div id="compressions-panel" class="muted">None recorded.</div>
+    </div>
+  </div>
+
+  <script>/*__APP_JS__*/</script>
+</body>
+</html>

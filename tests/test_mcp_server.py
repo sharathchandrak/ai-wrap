@@ -41,6 +41,10 @@ def test_initialize_tools_list_and_notifications(tmp_path: Path) -> None:
         "run_tier0",
         "cache_lookup",
         "cache_store",
+        "open_dashboard",
+        "app_refresh_status",
+        "app_set_preset",
+        "app_clear_cooldown",
     }
     assert all("annotations" in t for t in tools)
     assert "prompts" in resp["result"]["capabilities"]
@@ -59,6 +63,7 @@ def test_initialize_tools_list_and_notifications(tmp_path: Path) -> None:
         "ai-context://architecture",
         "ai-context://decisions",
         "ai-context://session-state",
+        "ui://ai-wrap/status.html",
     }
 
 
@@ -208,3 +213,58 @@ def test_mcp_hardening_compress_log_decisions_and_errors(git_repo: Path, monkeyp
     assert stored["result"]["isError"] is False
     hit = _call(server, "cache_lookup", {"question": "Where is auth?"})
     assert json.loads(hit["result"]["content"][0]["text"])["hit"] is True
+
+
+def test_mcp_app_dashboard_and_app_only_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from aiorch.config import load_global_config
+    from aiorch.telemetry.db import set_cooldown
+
+    server = build_server(tmp_path)
+    tools = {t["name"]: t for t in server.handle_message(_rpc("tools/list"))["result"]["tools"]}
+
+    dash_meta = tools["open_dashboard"]["_meta"]
+    assert dash_meta["ui"]["resourceUri"] == "ui://ai-wrap/status.html"
+    entrypoints = {e["type"]: e["title"] for e in dash_meta["com.google.antigravity/ui"]["entrypoints"]}
+    assert entrypoints == {"aux_pane": "ai-wrap Status", "global": "ai-wrap"}
+
+    for app_tool in ("app_refresh_status", "app_set_preset", "app_clear_cooldown"):
+        assert tools[app_tool]["_meta"]["ui"]["visibility"] == ["app"]
+
+    res = server.handle_message(_rpc("resources/read", params={"uri": "ui://ai-wrap/status.html"}))
+    content = res["result"]["contents"][0]
+    assert content["mimeType"] == "text/html;profile=mcp-app"
+    assert content["_meta"] == {"ui": {"prefersBorder": False}}
+    html = content["text"]
+    assert html.startswith("<!doctype html>")
+    assert 1000 < len(html.encode("utf-8")) < 10 * 1024 * 1024
+    assert "app_set_preset" in html
+    assert '<script src="http' not in html and '<link rel="stylesheet" href="http' not in html
+
+    custom_html = tmp_path / "custom.html"
+    custom_html.write_text("<html><body>dev-override</body></html>", encoding="utf-8")
+    monkeypatch.setenv("AI_WRAP_APP_HTML", str(custom_html))
+    overridden = server.handle_message(_rpc("resources/read", params={"uri": "ui://ai-wrap/status.html"}))
+    assert "dev-override" in overridden["result"]["contents"][0]["text"]
+    monkeypatch.delenv("AI_WRAP_APP_HTML", raising=False)
+
+    dash = _call(server, "open_dashboard", {})
+    assert dash["result"]["isError"] is False
+    assert dash["result"]["structuredContent"]["preset"] == "balanced"
+    assert "preset=balanced" in dash["result"]["content"][0]["text"]
+
+    refreshed = _call(server, "app_refresh_status", {})
+    assert refreshed["result"]["structuredContent"]["preset"] == "balanced"
+
+    preset_res = _call(server, "app_set_preset", {"preset": "quota_saver"})
+    assert preset_res["result"]["isError"] is False
+    assert preset_res["result"]["structuredContent"]["preset"] == "quota_saver"
+    assert load_global_config().routing.preset == "quota_saver"
+
+    bad_preset = _call(server, "app_set_preset", {"preset": "nope"})
+    assert bad_preset["result"]["isError"] is True
+
+    set_cooldown(tmp_path, "claude", 120.0, "429")
+    cleared = _call(server, "app_clear_cooldown", {"provider": "claude"})
+    assert cleared["result"]["isError"] is False
+    assert "Cleared cooldown for claude" in cleared["result"]["content"][0]["text"]
+    assert cleared["result"]["structuredContent"]["providers"].get("claude") is None

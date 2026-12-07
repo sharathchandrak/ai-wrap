@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import importlib.resources
 import json
+import os
 import re
 import threading
 from datetime import UTC, datetime
@@ -12,8 +14,8 @@ from aiorch.cache.semantic import lookup_qa, store_qa
 from aiorch.compress.diff_compressor import run_diff_compression
 from aiorch.compress.log_compressor import run_log_compression
 from aiorch.compress.schemas import LogSummary, render_diff_brief, render_log_brief
-from aiorch.config import atomic_write_text
-from aiorch.mcp.server import McpServer, PromptDef, ResourceDef, ToolDef
+from aiorch.config import VALID_PRESETS, atomic_write_text, set_global_preset
+from aiorch.mcp.server import McpServer, PromptDef, ResourceDef, ToolDef, ToolResult
 from aiorch.state import gitinfo
 from aiorch.state.brief import build_handoff_prompt
 from aiorch.state.schema import WorkingSetEntry
@@ -29,10 +31,24 @@ from aiorch.state.store import (
 )
 from aiorch.state.tier0 import available_checks, run_check
 from aiorch.status import status_report
+from aiorch.telemetry.db import clear_cooldown
 
 _DECISION_LOCK = threading.Lock()
 _READONLY_ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 _WRITE_ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False}
+
+APP_RESOURCE_URI = "ui://ai-wrap/status.html"
+APP_MIME_TYPE = "text/html;profile=mcp-app"
+_APP_ONLY_META = {"ui": {"visibility": ["app"]}}
+_DASHBOARD_TOOL_META = {
+    "ui": {"resourceUri": APP_RESOURCE_URI},
+    "com.google.antigravity/ui": {
+        "entrypoints": [
+            {"type": "aux_pane", "title": "ai-wrap Status"},
+            {"type": "global", "title": "ai-wrap"},
+        ]
+    },
+}
 
 
 def _text_file(root: Path, filename: str) -> str:
@@ -229,6 +245,54 @@ def _cache_store(root: Path, args: dict) -> str:
     return json.dumps({"stored_id": row_id, "namespace": namespace})
 
 
+def _read_app_html() -> str:
+    override = os.environ.get("AI_WRAP_APP_HTML", "").strip()
+    if override:
+        return Path(override).read_text(encoding="utf-8")
+    return (importlib.resources.files("aiorch.mcp") / "assets" / "status_app.html").read_text(encoding="utf-8")
+
+
+def _status_tool_result(root: Path, note: str = "") -> ToolResult:
+    report = status_report(root)
+    handoff = report.get("handoff") or {}
+    roi = report.get("roi") or {}
+    offload_pct = round(float(roi.get("offload_ratio", 0.0)) * 100, 1)
+    saved = float(roi.get("est_cost_saved_usd", 0.0))
+    parts = [
+        f"ai-wrap v{report.get('version', '?')}",
+        f"preset={report.get('preset', '?')}",
+        f"offload={offload_pct}%",
+        f"saved=${saved:.4f}",
+    ]
+    if handoff:
+        parts.append(f"stale_commits={handoff.get('stale_commits', 0)}")
+        if handoff.get("objective"):
+            parts.append(f"objective={handoff['objective']}")
+    summary = " | ".join(parts)
+    if note:
+        summary = f"{note}\n{summary}"
+    return ToolResult(text=summary, structured_content=report)
+
+
+def _open_dashboard(root: Path) -> ToolResult:
+    return _status_tool_result(root)
+
+
+def _app_set_preset(root: Path, args: dict) -> ToolResult:
+    preset = str(args.get("preset", "")).strip()
+    set_global_preset(preset)
+    return _status_tool_result(root, note=f"Preset set to {preset}.")
+
+
+def _app_clear_cooldown(root: Path, args: dict) -> ToolResult:
+    provider = str(args.get("provider", "")).strip()
+    if not provider:
+        raise ValueError("'provider' is required")
+    cleared = clear_cooldown(root, provider)
+    note = f"Cleared cooldown for {provider}." if cleared else f"No active cooldown for {provider}."
+    return _status_tool_result(root, note=note)
+
+
 _EMPTY_SCHEMA: dict = {"type": "object", "properties": {}}
 
 
@@ -382,6 +446,46 @@ def build_server(root: Path) -> McpServer:
             lambda args: _cache_store(root, args),
             annotations=_WRITE_ANNOTATIONS,
         ),
+        "open_dashboard": ToolDef(
+            "open_dashboard",
+            "Open the interactive ai-wrap status, preset, quota, and ROI dashboard.",
+            _EMPTY_SCHEMA,
+            lambda args: _open_dashboard(root),
+            annotations=_READONLY_ANNOTATIONS,
+            meta=_DASHBOARD_TOOL_META,
+        ),
+        "app_refresh_status": ToolDef(
+            "app_refresh_status",
+            "App-only: refresh ai-wrap status JSON for the interactive MCP App view.",
+            _EMPTY_SCHEMA,
+            lambda args: _open_dashboard(root),
+            annotations=_READONLY_ANNOTATIONS,
+            meta=_APP_ONLY_META,
+        ),
+        "app_set_preset": ToolDef(
+            "app_set_preset",
+            "App-only: persist routing preset in ~/.ai-wrap/config.toml and return updated status.",
+            {
+                "type": "object",
+                "properties": {"preset": {"type": "string", "enum": list(VALID_PRESETS)}},
+                "required": ["preset"],
+            },
+            lambda args: _app_set_preset(root, args),
+            annotations=_WRITE_ANNOTATIONS,
+            meta=_APP_ONLY_META,
+        ),
+        "app_clear_cooldown": ToolDef(
+            "app_clear_cooldown",
+            "App-only: clear an active provider cooldown and return updated status.",
+            {
+                "type": "object",
+                "properties": {"provider": {"type": "string"}},
+                "required": ["provider"],
+            },
+            lambda args: _app_clear_cooldown(root, args),
+            annotations=_WRITE_ANNOTATIONS,
+            meta=_APP_ONLY_META,
+        ),
     }
     resources = {
         "ai-context://handoff": ResourceDef(
@@ -398,6 +502,13 @@ def build_server(root: Path) -> McpServer:
             "SESSION_STATE.json",
             "application/json",
             lambda: json.dumps(load_state(root).model_dump(mode="json"), indent=2, default=str),
+        ),
+        APP_RESOURCE_URI: ResourceDef(
+            APP_RESOURCE_URI,
+            "ai-wrap Status App",
+            APP_MIME_TYPE,
+            _read_app_html,
+            meta={"ui": {"prefersBorder": False}},
         ),
     }
     prompts = {

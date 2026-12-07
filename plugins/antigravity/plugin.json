@@ -1,7 +1,7 @@
 {
   "name": "ai-wrap",
   "displayName": "ai-wrap",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Local-first AI workflow orchestration: git-tracked .ai-context/ handoffs, Ollama diff/log compression, allowlisted Tier 0 checks, and local semantic caching.",
   "suggestedPrompts": [
     "Load this repository's ai-wrap handoff, architecture, and decisions, then summarize what to do next",

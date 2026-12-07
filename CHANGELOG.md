@@ -2,6 +2,13 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [0.4.0] — 2026-12-07
+
+### Added
+- **Interactive MCP App (`ui://ai-wrap/status.html`):** Extended `aiorch.mcp.server` with `_meta` and `structuredContent` support (`ToolResult`), pre-bundled `@modelcontextprotocol/ext-apps` UI from `ui/mcp-app/` into `src/aiorch/mcp/assets/status_app.html` (zero Node.js required at runtime, `AI_WRAP_APP_HTML` dev override), and exposed `open_dashboard` (with Antigravity `aux_pane` + `global` entrypoints) plus app-only tools `app_refresh_status`, `app_set_preset`, and `app_clear_cooldown`.
+- **CLI `ai-wrap preset` command:** View or persist the active routing preset (`max_quality`, `balanced`, `quota_saver`) directly from the CLI.
+- **VS Code status-bar extension (`extensions/vscode/`):** Displays live preset, handoff staleness, local offload %, and cooldown count; polls `/api/status` when `ai-wrap serve` is running and falls back seamlessly to `ai-wrap status --json` via CLI, with quick actions to switch presets, update handoffs, clear cooldowns, and open the local dashboard.
+
 ## [0.3.0] — 2026-12-07
 
 ### Added

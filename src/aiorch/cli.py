@@ -17,7 +17,7 @@ from aiorch.compress.log_compressor import run_log_compression
 from aiorch.compress.ollama_client import OllamaError
 from aiorch.compress.schemas import DiffSummary, render_diff_brief, render_log_brief
 from aiorch.compress.service import CompressionOutcome, CompressorInputError
-from aiorch.config import ConfigError, load_global_config, write_global_config
+from aiorch.config import ConfigError, load_global_config, set_global_preset, write_global_config
 from aiorch.state import gitinfo
 from aiorch.state.gitinfo import GitError
 from aiorch.state.schema import SessionState, Stack
@@ -161,6 +161,28 @@ def handoff_update(
         f"  {appended} commit(s) appended to completed steps | "
         f"{len(state.working_tree_changes)} working tree change(s) captured."
     )
+
+
+@app.command()
+def preset(
+    name: str | None = typer.Argument(
+        None, help="Routing preset: max_quality | balanced | quota_saver (omit to print current)."
+    ),
+) -> None:
+    """View or persist the active routing preset in ~/.ai-wrap/config.toml."""
+    if name is None:
+        try:
+            console.print(load_global_config().routing.preset)
+        except ConfigError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(1) from None
+        return
+    try:
+        path = set_global_preset(name.strip())
+    except ConfigError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    console.print(f"[green]Preset set[/green] to {name.strip()} ({path})")
 
 
 @app.command()
@@ -513,7 +535,8 @@ def mcp_config(
     console.print("\n[bold]Antigravity (mcp_config.json):[/bold]")
     console.print_json(json.dumps({"mcpServers": {"ai-wrap": {**base, "type": "stdio"}}}))
     console.print(
-        "\nRestart the IDE after editing. Tools: get_handoff, get_status, update_handoff,"
-        " record_decision, compress_diff, compress_log, get_architecture, get_decisions."
+        "\nRestart the IDE after editing. Tools: get_handoff, get_status, open_dashboard, update_handoff,"
+        " record_decision, compress_diff, compress_log, run_tier0, cache_lookup, cache_store,"
+        " get_architecture, get_decisions."
     )
 
