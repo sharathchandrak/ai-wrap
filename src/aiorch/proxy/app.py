@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import functools
+from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlparse
 
+import anyio
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
@@ -17,18 +21,60 @@ from aiorch.router.rules import RoutingError
 from aiorch.status import status_report
 from aiorch.telemetry.db import clear_cooldown, get_cooldown
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
-def create_app(
-    root: Path | None = None, *, adapters: dict | None = None, global_cfg: GlobalConfig | None = None
-) -> FastAPI:
-    root = (root or Path.cwd()).resolve()
-    cfg = global_cfg or load_global_config()
-    adapter_map = adapters if adapters is not None else build_adapters(cfg)
-    app = FastAPI(title="ai-wrap", version=__version__)
-    app.state.root = root
-    app.state.adapters = adapter_map
-    app.state.cfg = cfg
 
+def _is_loopback_host(host_header: str) -> bool:
+    raw = host_header.strip().lower()
+    if not raw:
+        return False
+    if raw.startswith("["):
+        end = raw.find("]")
+        if end == -1:
+            return False
+        host = raw[1:end]
+        rest = raw[end + 1 :]
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return False
+        return host == "::1"
+    if ":" in raw:
+        host, _, port = raw.partition(":")
+        if not port.isdigit():
+            return False
+        return host in _LOOPBACK_HOSTS
+    return raw in _LOOPBACK_HOSTS
+
+
+def _check_same_origin(request: Request) -> JSONResponse | None:
+    sec_fetch = request.headers.get("sec-fetch-site")
+    if sec_fetch is not None and sec_fetch.strip().lower() not in ("same-origin", "none"):
+        return JSONResponse(status_code=403, content={"error": {"message": "Forbidden cross-site request"}})
+    origin = request.headers.get("origin")
+    if origin is not None:
+        hostname = (urlparse(origin).hostname or "").lower()
+        if hostname not in _LOOPBACK_HOSTS:
+            return JSONResponse(status_code=403, content={"error": {"message": "Forbidden origin"}})
+    return None
+
+
+def _chat_response(result) -> JSONResponse | StreamingResponse:
+    headers = {"x-ai-wrap-provider": result.provider, "x-ai-wrap-route": result.route_reason}
+    if result.byte_stream is not None:
+        return StreamingResponse(
+            result.byte_stream,
+            media_type="text/event-stream",
+            headers=headers,
+            background=BackgroundTask(result.close),
+        )
+    return JSONResponse(
+        content=result.json_body,
+        status_code=result.status,
+        headers=headers,
+        background=BackgroundTask(result.close),
+    )
+
+
+def _register_proxy_routes(app: FastAPI, root: Path, adapter_map: dict, cfg: GlobalConfig) -> None:
     @app.get("/health")
     def health() -> dict:
         return {
@@ -59,47 +105,93 @@ def create_app(
                 status_code=400,
                 content={"error": {"message": "Request body must be valid JSON.", "type": "invalid_json"}},
             )
+        if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": "Request body must be a JSON object with a 'messages' list.",
+                        "type": "invalid_request_error",
+                    }
+                },
+            )
         try:
-            result = handle_chat(root, payload, adapters=adapter_map, global_cfg=cfg)
+            fn = functools.partial(handle_chat, root, payload, adapters=adapter_map, global_cfg=cfg)
+            result = await anyio.to_thread.run_sync(fn)
         except RoutingError as exc:
             return JSONResponse(status_code=400, content={"error": {"message": str(exc), "type": "routing_error"}})
         except AllProvidersFailed as exc:
             return JSONResponse(
                 status_code=503, content={"error": {"message": str(exc), "type": "providers_exhausted"}}
             )
-        headers = {"x-ai-wrap-provider": result.provider, "x-ai-wrap-route": result.route_reason}
-        if result.byte_stream is not None:
-            # Status is already 200 here: failover finished pre-first-byte.
-            return StreamingResponse(
-                result.byte_stream,
-                media_type="text/event-stream",
-                headers=headers,
-                background=BackgroundTask(result.close),
-            )
-        return JSONResponse(content=result.json_body, status_code=result.status, headers=headers)
+        return _chat_response(result)
 
-    # --- Phase 4: local status dashboard + reusable JSON API -----------------
 
+def _register_dashboard_routes(app: FastAPI, root: Path, cfg: GlobalConfig) -> None:
     @app.get("/api/status")
     def api_status() -> dict:
-        return status_report(root, cfg)  # effective runtime config (kept in sync by /api/preset)
+        return status_report(root, cfg)
 
     @app.post("/api/preset")
     async def api_preset(request: Request):
-        body = await request.json()
+        if denied := _check_same_origin(request):
+            return denied
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse(status_code=400, content={"error": {"message": "Request body must be valid JSON."}})
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"error": {"message": "Request body must be a JSON object."}})
         try:
             set_global_preset(str(body.get("preset", "")))
         except ValueError as exc:
             return JSONResponse(status_code=400, content={"error": {"message": str(exc)}})
-        cfg.routing.preset = str(body["preset"])  # apply immediately, not just on restart
+        cfg.routing.preset = str(body["preset"])
         return {"ok": True, "preset": cfg.routing.preset}
 
     @app.post("/api/cooldowns/{provider}/clear")
-    def api_clear_cooldown(provider: str) -> dict:
+    def api_clear_cooldown(provider: str, request: Request):
+        if denied := _check_same_origin(request):
+            return denied
         return {"ok": True, "provider": provider, "cleared": clear_cooldown(root, provider)}
 
     @app.get("/dashboard", response_class=HTMLResponse)
     def dashboard() -> HTMLResponse:
         return HTMLResponse(DASHBOARD_HTML)
 
+
+def create_app(
+    root: Path | None = None, *, adapters: dict | None = None, global_cfg: GlobalConfig | None = None
+) -> FastAPI:
+    root = (root or Path.cwd()).resolve()
+    cfg = global_cfg or load_global_config()
+    adapter_map = adapters if adapters is not None else build_adapters(cfg)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            for adapter in adapter_map.values():
+                if hasattr(adapter, "close"):
+                    adapter.close()
+
+    app = FastAPI(title="ai-wrap", version=__version__, lifespan=lifespan)
+    app.state.root = root
+    app.state.adapters = adapter_map
+    app.state.cfg = cfg
+
+    @app.middleware("http")
+    async def enforce_loopback_host(request: Request, call_next):
+        if not _is_loopback_host(request.headers.get("host", "")):
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "error": {"message": "Forbidden Host header: proxy is loopback-only", "type": "forbidden_host"}
+                },
+            )
+        return await call_next(request)
+
+    _register_proxy_routes(app, root, adapter_map, cfg)
+    _register_dashboard_routes(app, root, cfg)
     return app

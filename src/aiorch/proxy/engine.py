@@ -1,22 +1,24 @@
 """Pre-first-byte routing and failover engine (guardrail 2).
 
 Every upstream attempt resolves its HTTP status BEFORE the response is handed
-to FastAPI. 429/529/5xx and network errors trigger cooldown + replay against
+to FastAPI. 429/529/5xx and transport errors trigger cooldown + replay against
 the next candidate; other 4xx pass through to the client unchanged. Streaming
-responses are metered by a tee that records usage after the stream finishes.
+responses are metered incrementally and record accurate completion/error status.
 """
 
 from __future__ import annotations
 
+import email.utils
 import json
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
 
-from aiorch.config import GlobalConfig
+from aiorch.config import GlobalConfig, ProviderConfig
 from aiorch.proxy.injection import maybe_inject, note_provider
 from aiorch.router.rules import RoutingError, build_chain, classify, resolve_forced, strip_tags
 from aiorch.router.triage import triage
@@ -47,7 +49,48 @@ def parse_retry_after(value: str | None, default: float = 300.0) -> float:
     try:
         return max(1.0, float(value))
     except ValueError:
+        pass
+    try:
+        dt = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError):
         return default
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return max(1.0, (dt - datetime.now(UTC)).total_seconds())
+
+
+def _parse_sse_line(
+    line: str,
+    prompt: int,
+    completion: int,
+    effective_model: str,
+    stream_status: int,
+    stream_error: str,
+) -> tuple[int, int, str, int, str]:
+    if not line.startswith("data:"):
+        return prompt, completion, effective_model, stream_status, stream_error
+    raw = line[5:].strip()
+    if not raw or raw == "[DONE]":
+        return prompt, completion, effective_model, stream_status, stream_error
+    try:
+        obj = json.loads(raw)
+    except ValueError:
+        return prompt, completion, effective_model, stream_status, stream_error
+    if not isinstance(obj, dict):
+        return prompt, completion, effective_model, stream_status, stream_error
+    if obj.get("model"):
+        effective_model = str(obj["model"])
+    if obj.get("error"):
+        stream_status = 502
+        stream_error = str(obj["error"])[:200]
+    usage = obj.get("usage")
+    if isinstance(usage, dict):
+        try:
+            prompt = int(usage.get("prompt_tokens") or prompt)
+            completion = int(usage.get("completion_tokens") or completion)
+        except (ValueError, TypeError):
+            pass
+    return prompt, completion, effective_model, stream_status, stream_error
 
 
 def _metered_stream(
@@ -60,86 +103,161 @@ def _metered_stream(
     failover_from: str | None,
     stream: Iterator[bytes],
 ) -> Iterator[bytes]:
-    """Pass SSE bytes through unchanged; record usage after the stream ends."""
-    tail = b""
+    """Pass SSE bytes through unchanged; parse lines incrementally and log true status."""
+    buf = b""
+    prompt = completion = 0
+    effective_model = model
+    stream_status = 200
+    stream_error = ""
     try:
         for chunk in stream:
-            tail = (tail + chunk)[-8192:]
+            buf += chunk
+            while b"\n" in buf:
+                raw_line, buf = buf.split(b"\n", 1)
+                line = raw_line.decode("utf-8", errors="replace").rstrip("\r")
+                prompt, completion, effective_model, stream_status, stream_error = _parse_sse_line(
+                    line, prompt, completion, effective_model, stream_status, stream_error
+                )
             yield chunk
+        if buf.strip():
+            line = buf.decode("utf-8", errors="replace").rstrip("\r")
+            prompt, completion, effective_model, stream_status, stream_error = _parse_sse_line(
+                line, prompt, completion, effective_model, stream_status, stream_error
+            )
+    except Exception as exc:
+        stream_status = 502
+        stream_error = str(exc)[:200]
+        raise
     finally:
-        prompt = completion = 0
-        for line in tail.decode("utf-8", errors="replace").splitlines():
-            if line.startswith("data:") and '"usage"' in line:
-                try:
-                    usage = json.loads(line[5:].strip()).get("usage") or {}
-                    prompt = int(usage.get("prompt_tokens") or prompt)
-                    completion = int(usage.get("completion_tokens") or completion)
-                except ValueError:
-                    pass
         record_request(
             root,
             provider=provider,
-            model=model,
+            model=effective_model,
             tier=tier,
             route_reason=reason,
-            status=200,
+            status=stream_status,
             failover_from=failover_from,
             prompt_tokens=prompt,
             completion_tokens=completion,
             latency_ms=int((time.perf_counter() - started) * 1000),
+            error=stream_error,
         )
+
+
+def _resolve_model_pin(
+    requested_model: str, adapters: dict, providers: dict[str, ProviderConfig]
+) -> str | None:
+    if not requested_model:
+        return None
+    if requested_model in adapters:
+        return requested_model
+    for name, _ in sorted(providers.items(), key=lambda kv: kv[1].priority):
+        adapter = adapters.get(name)
+        if adapter is not None and getattr(adapter, "model", "") == requested_model:
+            return name
+    local_adapter = adapters.get("local")
+    if local_adapter is not None and getattr(local_adapter, "model", "") == requested_model:
+        return "local"
+    return None
+
+
+def _select_chain(
+    root: Path, cleaned: dict, forced: str | None, adapters: dict, global_cfg: GlobalConfig
+) -> tuple[list[str], str, str]:
+    routing = global_cfg.routing
+    requested_model = str(cleaned.get("model", ""))
+    if forced:
+        return [resolve_forced(forced, global_cfg.providers, adapters)], "forced", f"override:@{forced}"
+    if pinned_provider := _resolve_model_pin(requested_model, adapters, global_cfg.providers):
+        return [pinned_provider], "forced", "model-alias"
+    tier, reason = classify(cleaned, routing)
+    if tier == "triage":
+        tier, triage_reason = triage(cleaned, root, global_cfg=global_cfg)
+        reason = f"{reason};{triage_reason}"
+    return build_chain(tier, global_cfg.providers, routing), tier, reason
+
+
+def _skip_reason(
+    root: Path, candidate: str, adapters: dict, global_cfg: GlobalConfig, *, pinned: bool
+) -> tuple[object | None, str | None]:
+    adapter = adapters.get(candidate)
+    if adapter is None:
+        return None, f"{candidate}:not-configured"
+    if not pinned:
+        if get_cooldown(root, candidate):
+            return None, f"{candidate}:cooldown"
+        provider_cfg = global_cfg.providers.get(candidate)
+        if provider_cfg and usage_ratio(root, candidate, provider_cfg) >= global_cfg.routing.failover_threshold:
+            return None, f"{candidate}:over-{global_cfg.routing.failover_threshold:.0%}-cap"
+    return adapter, None
+
+
+def _finalize_success(
+    root: Path,
+    candidate: str,
+    adapter: object,
+    result: object,
+    tier: str,
+    reason: str,
+    started: float,
+    previous_failure: str | None,
+) -> EngineResult:
+    note_provider(root, candidate)
+    model_name = getattr(adapter, "model", "")
+    if result.byte_stream is not None:  # type: ignore[attr-defined]
+        metered = _metered_stream(
+            root, candidate, model_name, tier, reason, started, previous_failure, result.byte_stream  # type: ignore[attr-defined]
+        )
+        return EngineResult(
+            status=200, provider=candidate, route_reason=reason, byte_stream=metered, closer=result.closer  # type: ignore[attr-defined]
+        )
+    json_body = result.json_body or {}  # type: ignore[attr-defined]
+    effective_model = str(json_body.get("model") or model_name)
+    usage = json_body.get("usage") or {}
+    record_request(
+        root,
+        provider=candidate,
+        model=effective_model,
+        tier=tier,
+        route_reason=reason,
+        status=200,
+        failover_from=previous_failure,
+        prompt_tokens=int(usage.get("prompt_tokens") or 0),
+        completion_tokens=int(usage.get("completion_tokens") or 0),
+        latency_ms=int((time.perf_counter() - started) * 1000),
+    )
+    return EngineResult(
+        status=200, provider=candidate, route_reason=reason, json_body=result.json_body, closer=result.closer  # type: ignore[attr-defined]
+    )
 
 
 def handle_chat(root: Path, payload: dict, *, adapters: dict, global_cfg: GlobalConfig) -> EngineResult:
     started = time.perf_counter()
     cleaned, forced = strip_tags(payload)
     stream = bool(cleaned.get("stream"))
-    routing = global_cfg.routing
-    requested_model = str(cleaned.get("model", ""))
-
-    if forced:
-        chain = [resolve_forced(forced, global_cfg.providers, adapters)]
-        tier, reason = "forced", f"override:@{forced}"
-    elif requested_model in adapters:
-        chain = [requested_model]  # model-name alias pins the provider
-        tier, reason = "forced", "model-alias"
-    else:
-        tier, reason = classify(cleaned, routing)
-        if tier == "triage":
-            tier, triage_reason = triage(cleaned, root)
-            reason = f"{reason};{triage_reason}"
-        chain = build_chain(tier, global_cfg.providers, routing)
+    chain, tier, reason = _select_chain(root, cleaned, forced, adapters, global_cfg)
     if not chain:
         raise RoutingError("No provider chain available (configure cloud providers or start Ollama).")
 
-    pinned = len(chain) == 1  # explicit user override: no quota filtering, no failover
+    pinned = len(chain) == 1
     last_error = ""
     previous_failure: str | None = None
     skipped: list[str] = []
 
     for candidate in chain:
-        adapter = adapters.get(candidate)
-        if adapter is None:
-            skipped.append(f"{candidate}:not-configured")
+        adapter, skip = _skip_reason(root, candidate, adapters, global_cfg, pinned=pinned)
+        if skip or adapter is None:
+            skipped.append(skip or f"{candidate}:skipped")
             continue
-        if not pinned:
-            if get_cooldown(root, candidate):
-                skipped.append(f"{candidate}:cooldown")
-                continue
-            provider_cfg = global_cfg.providers.get(candidate)
-            if provider_cfg and usage_ratio(root, candidate, provider_cfg) >= routing.failover_threshold:
-                skipped.append(f"{candidate}:over-{routing.failover_threshold:.0%}-cap")
-                continue
-
-        attempt_payload = maybe_inject(root, cleaned, candidate, enabled=routing.inject_handoff)
+        attempt_payload = maybe_inject(root, cleaned, candidate, enabled=global_cfg.routing.inject_handoff)
         try:
-            result = adapter.stream(attempt_payload) if stream else adapter.complete(attempt_payload)
-        except (httpx.ConnectError, httpx.TimeoutException) as exc:
+            result = adapter.stream(attempt_payload) if stream else adapter.complete(attempt_payload)  # type: ignore[attr-defined]
+        except httpx.TransportError as exc:
             set_cooldown(root, candidate, 30, "network-error")
             record_request(
                 root,
                 provider=candidate,
-                model=adapter.model,
+                model=adapter.model,  # type: ignore[attr-defined]
                 tier=tier,
                 route_reason=reason,
                 status=0,
@@ -151,35 +269,12 @@ def handle_chat(root: Path, payload: dict, *, adapters: dict, global_cfg: Global
             continue
 
         if result.status == 200:
-            note_provider(root, candidate)
-            if result.byte_stream is not None:
-                metered = _metered_stream(
-                    root, candidate, adapter.model, tier, reason, started, previous_failure, result.byte_stream
-                )
-                return EngineResult(
-                    status=200, provider=candidate, route_reason=reason, byte_stream=metered, closer=result.closer
-                )
-            usage = (result.json_body or {}).get("usage") or {}
-            record_request(
-                root,
-                provider=candidate,
-                model=adapter.model,
-                tier=tier,
-                route_reason=reason,
-                status=200,
-                failover_from=previous_failure,
-                prompt_tokens=int(usage.get("prompt_tokens") or 0),
-                completion_tokens=int(usage.get("completion_tokens") or 0),
-                latency_ms=int((time.perf_counter() - started) * 1000),
-            )
-            return EngineResult(
-                status=200, provider=candidate, route_reason=reason, json_body=result.json_body, closer=result.closer
-            )
+            return _finalize_success(root, candidate, adapter, result, tier, reason, started, previous_failure)
 
         record_request(
             root,
             provider=candidate,
-            model=adapter.model,
+            model=adapter.model,  # type: ignore[attr-defined]
             tier=tier,
             route_reason=reason,
             status=result.status,
@@ -193,7 +288,6 @@ def handle_chat(root: Path, payload: dict, *, adapters: dict, global_cfg: Global
             previous_failure = candidate
             last_error = f"{candidate}: HTTP {result.status}"
             continue
-        # Non-retryable client error: surface upstream's response unchanged.
         return EngineResult(
             status=result.status,
             provider=candidate,

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
+
+import httpx
 import pytest
 
-from aiorch.config import ProviderConfig, RoutingConfig
+from aiorch.config import GlobalConfig, ModelProfile, ProviderConfig, RoutingConfig
 from aiorch.router.rules import (
     RoutingError,
     build_chain,
@@ -69,3 +72,65 @@ def test_triage_falls_back_to_cloud_when_ollama_down(monkeypatch: pytest.MonkeyP
     tier, reason = triage(_payload("ambiguous task"), tmp_path)
     assert tier == "cloud"
     assert reason == "triage-unavailable-default-cloud"
+
+
+def test_latest_tag_wins_and_quota_saver_beats_complex_keywords() -> None:
+    payload = {
+        "messages": [
+            {"role": "user", "content": "@local turn 1"},
+            {"role": "assistant", "content": "ok"},
+            {"role": "user", "content": "@gemini now refactor"},
+        ]
+    }
+    clean, forced = strip_tags(payload)
+    assert forced == "gemini"
+    assert clean["messages"][0]["content"] == "turn 1"
+    assert clean["messages"][2]["content"] == "now refactor"
+    assert classify(_payload("architect and refactor everything"), RoutingConfig(preset="quota_saver"))[0] == "local"
+
+    providers = {
+        "claude_low": ProviderConfig(adapter="anthropic", priority=30),
+        "claude_high": ProviderConfig(adapter="anthropic", priority=5),
+    }
+    assert resolve_forced("claude", providers, {"claude_low": object(), "claude_high": object()}) == "claude_high"
+    assert resolve_forced("claude", providers, {"claude_low": object()}) == "claude_low"
+
+
+def test_resident_aware_triage_6gb_avoids_vram_swap(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from aiorch.compress.ollama_client import OllamaClient
+
+    seen_models: list[str] = []
+
+    def make_transport(loaded_names: list[str]):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": [{"name": n} for n in loaded_names]})
+            body = json.loads(request.content)
+            seen_models.append(body["model"])
+            verdict = json.dumps({"tier": "local", "reason": "simple"})
+            line = json.dumps({"message": {"role": "assistant", "content": verdict}, "done": True}) + "\n"
+            return httpx.Response(200, content=line.encode())
+
+        return httpx.MockTransport(handler)
+
+    cfg = GlobalConfig(
+        default_profile="6gb",
+        profiles={"6gb": ModelProfile(router="llama3.2:latest", coder="qwen2.5-coder:1.5b", max_loaded_models=1)},
+    )
+    # 1. Cold VRAM -> skip triage rather than paying 40s load
+    monkeypatch.setattr(
+        "aiorch.router.triage.OllamaClient",
+        lambda *a, **kw: OllamaClient(*a, transport=make_transport([]), **kw),
+    )
+    tier, reason = triage(_payload("ambiguous"), tmp_path, global_cfg=cfg)
+    assert (tier, reason) == ("cloud", "triage-skipped-cold-vram")
+    assert seen_models == []
+
+    # 2. Coder resident -> reuse coder without swapping to llama3.2
+    monkeypatch.setattr(
+        "aiorch.router.triage.OllamaClient",
+        lambda *a, **kw: OllamaClient(*a, transport=make_transport(["qwen2.5-coder:1.5b"]), **kw),
+    )
+    tier, reason = triage(_payload("ambiguous"), tmp_path, global_cfg=cfg)
+    assert tier == "local"
+    assert seen_models == ["qwen2.5-coder:1.5b"]

@@ -6,17 +6,25 @@ and (later) a status-bar extension. Local data only; no cloud calls.
 
 from __future__ import annotations
 
-import sqlite3
 from pathlib import Path
 
 from aiorch import __version__
 from aiorch.config import GlobalConfig, load_global_config
 from aiorch.state import gitinfo
 from aiorch.state.store import StateError, load_state
-from aiorch.telemetry.db import db_path, get_cooldown, usage_ratio, window_usage
+from aiorch.telemetry.db import (
+    connect,
+    db_path,
+    get_cooldown,
+    get_runtime_state,
+    usage_ratio,
+    window_usage,
+)
 
 
-def roi_metrics(root: Path, cost_per_mtok: float = 3.0) -> dict:
+def roi_metrics(
+    root: Path, cost_per_mtok: float = 3.0, *, local_providers: set[str] | None = None
+) -> dict:
     """Offload ratio + token/cost savings.
 
     ``est_cost_saved_usd`` treats locally-handled tokens as cloud tokens not
@@ -31,12 +39,15 @@ def roi_metrics(root: Path, cost_per_mtok: float = 3.0) -> dict:
     }
     if not db_path(root).exists():
         return empty
-    with sqlite3.connect(db_path(root)) as conn:
-        conn.row_factory = sqlite3.Row
+    providers = sorted({"local"} | (local_providers or set()))
+    placeholders = ",".join("?" for _ in providers)
+    with connect(root) as conn:
         row = conn.execute(
-            "SELECT COALESCE(SUM(CASE WHEN provider = 'local' THEN prompt_tokens + completion_tokens"
-            " ELSE 0 END), 0) AS local, COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total"
-            " FROM request_log WHERE status = 200"
+            f"SELECT COALESCE(SUM(CASE WHEN provider IN ({placeholders})"
+            " THEN prompt_tokens + completion_tokens ELSE 0 END), 0) AS local,"
+            " COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total"
+            " FROM request_log WHERE status = 200",
+            providers,
         ).fetchone()
         crow = conn.execute(
             "SELECT COALESCE(SUM(prompt_tokens + eval_tokens), 0) AS t FROM compression_runs WHERE status = 'ok'"
@@ -56,8 +67,7 @@ def roi_metrics(root: Path, cost_per_mtok: float = 3.0) -> dict:
 def recent_activity(root: Path, limit: int = 10) -> dict:
     if not db_path(root).exists():
         return {"requests": [], "compressions": []}
-    with sqlite3.connect(db_path(root)) as conn:
-        conn.row_factory = sqlite3.Row
+    with connect(root) as conn:
         requests = [
             dict(r)
             for r in conn.execute(
@@ -79,7 +89,10 @@ def recent_activity(root: Path, limit: int = 10) -> dict:
 def status_report(root: Path, cfg: GlobalConfig | None = None) -> dict:
     cfg = cfg or load_global_config()
     providers: dict[str, dict] = {}
+    local_providers: set[str] = {"local"}
     for name, p in cfg.providers.items():
+        if p.adapter == "ollama":
+            local_providers.add(name)
         requests, tokens = window_usage(root, name)
         providers[name] = {
             "model": p.model,
@@ -97,10 +110,11 @@ def status_report(root: Path, cfg: GlobalConfig | None = None) -> dict:
     try:
         state = load_state(root)
         commits = gitinfo.commits_since(root, state.head_sha) if gitinfo.is_git_repo(root) else []
+        active_provider = get_runtime_state(root, "active_provider") or state.active_provider
         handoff = {
             "objective": state.current_objective,
             "next_action": state.next_action,
-            "active_provider": state.active_provider,
+            "active_provider": active_provider,
             "stale_commits": len(commits),
         }
     except StateError:
@@ -110,7 +124,7 @@ def status_report(root: Path, cfg: GlobalConfig | None = None) -> dict:
         "preset": cfg.routing.preset,
         "failover_threshold": cfg.routing.failover_threshold,
         "providers": providers,
-        "roi": roi_metrics(root, cfg.dashboard.cost_per_mtok),
+        "roi": roi_metrics(root, cfg.dashboard.cost_per_mtok, local_providers=local_providers),
         "recent": recent_activity(root),
         "handoff": handoff,
     }

@@ -16,13 +16,44 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 import tomllib
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 CONTEXT_DIR = ".ai-context"
 GLOBAL_ENV_VAR = "AI_WRAP_HOME"
+
+
+class ConfigError(ValueError):
+    """Raised when configuration loading, validation, or patching fails."""
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Write UTF-8 LF text atomically, closing the temp file before os.replace (Windows-safe)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_name: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            fh.write(text)
+            tmp_name = fh.name
+        os.replace(tmp_name, path)
+    except BaseException:
+        if tmp_name is not None:
+            try:
+                Path(tmp_name).unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
 
 class OllamaConfig(BaseModel):
@@ -88,7 +119,7 @@ class GlobalConfig(BaseModel):
         key = name or self.default_profile
         if key not in self.profiles:
             known = ", ".join(sorted(self.profiles))
-            raise ValueError(f"Unknown model profile '{key}'. Available: {known}")
+            raise ConfigError(f"Unknown model profile '{key}'. Available: {known}")
         return self.profiles[key]
 
 
@@ -146,8 +177,11 @@ def load_global_config() -> GlobalConfig:
     path = global_config_path()
     if not path.exists():
         return GlobalConfig()
-    with path.open("rb") as fh:
-        return GlobalConfig.model_validate(tomllib.load(fh))
+    try:
+        with path.open("rb") as fh:
+            return GlobalConfig.model_validate(tomllib.load(fh))
+    except (tomllib.TOMLDecodeError, ValidationError) as exc:
+        raise ConfigError(f"Invalid global config in {path}: {exc}") from exc
 
 
 def write_global_config(*, overwrite: bool = False) -> tuple[Path, bool]:
@@ -155,32 +189,51 @@ def write_global_config(*, overwrite: bool = False) -> tuple[Path, bool]:
     path = global_config_path()
     if path.exists() and not overwrite:
         return path, False
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(DEFAULT_GLOBAL_TOML, encoding="utf-8")
+    atomic_write_text(path, DEFAULT_GLOBAL_TOML)
     return path, True
 
 
 VALID_PRESETS = ("max_quality", "balanced", "quota_saver")
+_ROUTING_HDR_RE = re.compile(r"^\s*\[routing\]\s*(?:#.*)?$")
+_ANY_HDR_RE = re.compile(r"^\s*\[[^\]]+\]")
+_PRESET_LINE_RE = re.compile(r"^\s*preset\s*=")
+
+
+def _patch_routing_section(text: str, preset: str) -> str:
+    lines = text.splitlines(keepends=True)
+    header_idx = next((i for i, ln in enumerate(lines) if _ROUTING_HDR_RE.match(ln.rstrip("\r\n"))), None)
+    if header_idx is None:
+        return text.rstrip() + f'\n\n[routing]\npreset = "{preset}"\n'
+    end_idx = next(
+        (i for i in range(header_idx + 1, len(lines)) if _ANY_HDR_RE.match(lines[i].rstrip("\r\n"))),
+        len(lines),
+    )
+    for i in range(header_idx + 1, end_idx):
+        if _PRESET_LINE_RE.match(lines[i]):
+            lines[i] = f'preset = "{preset}"\n'
+            return "".join(lines)
+    if not lines[header_idx].endswith("\n"):
+        lines[header_idx] += "\n"
+    lines.insert(header_idx + 1, f'preset = "{preset}"\n')
+    return "".join(lines)
 
 
 def set_global_preset(preset: str) -> Path:
-    """Persist the routing preset in ~/.ai-wrap/config.toml via a text patch.
+    """Persist the routing preset in ~/.ai-wrap/config.toml via section-scoped patching.
 
-    Preserves comments and all other settings (no full-file rewrite).
+    Preserves comments and all other settings, and validates TOML before writing.
     """
     if preset not in VALID_PRESETS:
-        raise ValueError(f"Unknown preset '{preset}'. Choose from {', '.join(VALID_PRESETS)}")
+        raise ConfigError(f"Unknown preset '{preset}'. Choose from {', '.join(VALID_PRESETS)}")
     path = global_config_path()
     if not path.exists():
         write_global_config()
-    text = path.read_text(encoding="utf-8")
-    if re.search(r"^preset\s*=", text, flags=re.MULTILINE):
-        text = re.sub(r"^preset\s*=.*$", f'preset = "{preset}"', text, count=1, flags=re.MULTILINE)
-    elif re.search(r"^\[routing\]\s*$", text, flags=re.MULTILINE):
-        text = re.sub(r"^\[routing\]\s*$", f'[routing]\npreset = "{preset}"', text, count=1, flags=re.MULTILINE)
-    else:
-        text = text.rstrip() + f'\n\n[routing]\npreset = "{preset}"\n'
-    path.write_text(text, encoding="utf-8")
+    new_text = _patch_routing_section(path.read_text(encoding="utf-8"), preset)
+    try:
+        tomllib.loads(new_text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"Refusing to write invalid TOML to {path}: {exc}") from exc
+    atomic_write_text(path, new_text)
     return path
 
 
@@ -192,5 +245,8 @@ def load_repo_config(repo_root: Path) -> RepoConfig:
     path = repo_config_path(repo_root)
     if not path.exists():
         return RepoConfig()
-    with path.open("rb") as fh:
-        return RepoConfig.model_validate(tomllib.load(fh))
+    try:
+        with path.open("rb") as fh:
+            return RepoConfig.model_validate(tomllib.load(fh))
+    except (tomllib.TOMLDecodeError, ValidationError) as exc:
+        raise ConfigError(f"Invalid repo config in {path}: {exc}") from exc

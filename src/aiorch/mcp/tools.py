@@ -1,19 +1,25 @@
-"""MCP tools and resources over .ai-context/ and telemetry (local-only, no cloud)."""
+"""MCP tools, resources, and prompts over .ai-context/ and telemetry (local-only, no cloud)."""
 
 from __future__ import annotations
 
 import json
 import re
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
 from aiorch.compress.diff_compressor import run_diff_compression
-from aiorch.compress.schemas import render_diff_brief
-from aiorch.mcp.server import McpServer, ResourceDef, ToolDef
+from aiorch.compress.log_compressor import run_log_compression
+from aiorch.compress.schemas import LogSummary, render_diff_brief, render_log_brief
+from aiorch.config import atomic_write_text
+from aiorch.mcp.server import McpServer, PromptDef, ResourceDef, ToolDef
 from aiorch.state import gitinfo
+from aiorch.state.brief import build_handoff_prompt
+from aiorch.state.schema import WorkingSetEntry
 from aiorch.state.store import (
     ARCH_FILE,
     DECISIONS_FILE,
+    StateError,
     context_dir,
     handoff_path,
     load_state,
@@ -21,6 +27,10 @@ from aiorch.state.store import (
     save_state,
 )
 from aiorch.status import status_report
+
+_DECISION_LOCK = threading.Lock()
+_READONLY_ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+_WRITE_ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False}
 
 
 def _text_file(root: Path, filename: str) -> str:
@@ -46,6 +56,47 @@ def _handoff_report(root: Path) -> str:
     return json.dumps(report, indent=2, default=str)
 
 
+def _apply_list_fields(state, args: dict, changed: list[str]) -> None:
+    if "known_issues" in args:
+        issues = args["known_issues"]
+        if not isinstance(issues, list):
+            raise ValueError("known_issues must be a list of strings")
+        state.known_issues = [str(i) for i in issues]
+        changed.append("known_issues")
+    if "append_known_issues" in args:
+        add_issues = args["append_known_issues"]
+        if not isinstance(add_issues, list):
+            raise ValueError("append_known_issues must be a list of strings")
+        existing = set(state.known_issues)
+        for item in add_issues:
+            s = str(item).strip()
+            if s and s not in existing:
+                state.known_issues.append(s)
+                existing.add(s)
+        changed.append("known_issues")
+    if "guardrails" in args:
+        guardrails = args["guardrails"]
+        if not isinstance(guardrails, list):
+            raise ValueError("guardrails must be a list of strings")
+        state.guardrails = [str(g) for g in guardrails]
+        changed.append("guardrails")
+
+
+def _apply_working_set(state, args: dict, changed: list[str]) -> None:
+    if "active_working_set" not in args:
+        return
+    entries = args["active_working_set"]
+    if not isinstance(entries, list):
+        raise ValueError("active_working_set must be a list of objects")
+    parsed_ws: list[WorkingSetEntry] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not str(entry.get("path", "")).strip():
+            raise ValueError("Each active_working_set entry must be an object with non-empty 'path'")
+        parsed_ws.append(WorkingSetEntry(path=str(entry["path"]).strip(), purpose=str(entry.get("purpose", ""))))
+    state.active_working_set = parsed_ws
+    changed.append("active_working_set")
+
+
 def _update_handoff(root: Path, args: dict) -> str:
     """Agent-invoked update: only the provided fields change, then git facts refresh."""
     state = load_state(root)
@@ -56,84 +107,135 @@ def _update_handoff(root: Path, args: dict) -> str:
     if "next_action" in args:
         state.next_action = str(args["next_action"])
         changed.append("next_action")
-    if "known_issues" in args:
-        issues = args["known_issues"]
-        if not isinstance(issues, list):
-            raise ValueError("known_issues must be a list of strings")
-        state.known_issues = [str(i) for i in issues]
-        changed.append("known_issues")
+    _apply_list_fields(state, args, changed)
+    _apply_working_set(state, args, changed)
     if not changed:
-        raise ValueError("Provide at least one of: objective, next_action, known_issues")
-    state, appended = refresh_git_facts(state, root)
+        raise ValueError(
+            "Provide at least one of: objective, next_action, known_issues,"
+            " append_known_issues, guardrails, active_working_set"
+        )
+    append_commits = not bool(args.get("no_commits", False))
+    state, appended = refresh_git_facts(state, root, append_commits=append_commits)
     save_state(root, state)
     return json.dumps({"updated": changed, "commits_appended": appended, "handoff": str(handoff_path(root))})
 
 
+def _collapse_line(text: object) -> str:
+    return " ".join(str(text or "").splitlines()).strip()
+
+
+def _escape_headings(text: object) -> str:
+    lines = str(text or "").splitlines()
+    safe = [re.sub(r"^(#+)\s+(?=D-\d{4}\b)", r"\\\1 ", ln) for ln in lines]
+    return "\n".join(safe).strip()
+
+
 def _record_decision(root: Path, args: dict) -> str:
-    title = str(args.get("title", "")).strip()
-    decision = str(args.get("decision", "")).strip()
+    ctx = context_dir(root)
+    if not ctx.is_dir():
+        raise StateError(f"No .ai-context/ directory in {root}. Run `ai-wrap init` first.")
+    title = _collapse_line(args.get("title", ""))
+    decision = _escape_headings(args.get("decision", ""))
     if not title or not decision:
         raise ValueError("Both 'title' and 'decision' are required")
-    rationale = str(args.get("rationale", "")).strip() or "(not recorded)"
-    status = str(args.get("status", "accepted"))
-    path = context_dir(root) / DECISIONS_FILE
-    text = path.read_text(encoding="utf-8") if path.exists() else f"# Decisions — {root.name}\n"
-    existing = [int(m.group(1)) for m in re.finditer(r"## D-(\d{4})", text)]
-    next_id = max(existing, default=0) + 1
-    entry = (
-        f"\n\n## D-{next_id:04d} — {title}\n\n"
-        f"- Date: {datetime.now(UTC):%Y-%m-%d}\n"
-        f"- Status: {status}\n"
-        f"- Decision: {decision}\n"
-        f"- Rationale: {rationale}\n"
-    )
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(entry)
+    rationale = _escape_headings(args.get("rationale", "")) or "(not recorded)"
+    consequences = _escape_headings(args.get("consequences", ""))
+    status = _collapse_line(args.get("status", "accepted")) or "accepted"
+
+    path = ctx / DECISIONS_FILE
+    with _DECISION_LOCK:
+        text = path.read_text(encoding="utf-8") if path.exists() else f"# Decisions — {root.name}\n"
+        existing = [int(m.group(1)) for m in re.finditer(r"^## D-(\d{4})\b", text, flags=re.MULTILINE)]
+        next_id = max(existing, default=0) + 1
+        lines = [
+            f"## D-{next_id:04d} — {title}",
+            "",
+            f"- Date: {datetime.now(UTC):%Y-%m-%d}",
+            f"- Status: {status}",
+            f"- Decision: {decision}",
+            f"- Rationale: {rationale}",
+        ]
+        if consequences:
+            lines.append(f"- Consequences: {consequences}")
+        entry = "\n".join(lines) + "\n"
+        separator = "\n\n" if text.rstrip() else ""
+        atomic_write_text(path, text.rstrip() + separator + entry)
     return json.dumps({"recorded": f"D-{next_id:04d}", "file": str(path)})
 
+
 def _compress_diff(root: Path, args: dict) -> str:
-    outcome = run_diff_compression(
-        root, staged=bool(args.get("staged")), ref=args.get("ref") or None
-    )
+    outcome = run_diff_compression(root, staged=bool(args.get("staged")), ref=args.get("ref") or None)
     return render_diff_brief(outcome.summary, notes=outcome.notes)  # type: ignore[arg-type]
+
+
+def _compress_log(root: Path, args: dict) -> str:
+    log_text = str(args.get("log_text", ""))
+    outcome = run_log_compression(root, log_text)
+    rendered = render_log_brief(outcome.summary)  # type: ignore[arg-type]
+    if isinstance(outcome.summary, LogSummary) and outcome.notes:
+        rendered += "\n\n**Input truncation:** " + "; ".join(outcome.notes)
+    return rendered
 
 
 _EMPTY_SCHEMA: dict = {"type": "object", "properties": {}}
 
 
 def build_server(root: Path) -> McpServer:
-    """Assemble the ai-wrap MCP tool/resource registry for one repository."""
+    """Assemble the ai-wrap MCP tool, resource, and prompt registry for one repository."""
     tools = {
         "get_handoff": ToolDef(
             "get_handoff",
             "Read HANDOFF.md + SESSION_STATE.json with staleness status for this repo.",
             _EMPTY_SCHEMA,
             lambda args: _handoff_report(root),
+            annotations=_READONLY_ANNOTATIONS,
         ),
         "get_architecture": ToolDef(
             "get_architecture",
             "Read ARCHITECTURE.md (stack, conventions, non-negotiable constraints).",
             _EMPTY_SCHEMA,
             lambda args: _text_file(root, ARCH_FILE),
+            annotations=_READONLY_ANNOTATIONS,
         ),
         "get_decisions": ToolDef(
             "get_decisions",
             "Read DECISIONS.md (append-only architectural decision log).",
             _EMPTY_SCHEMA,
             lambda args: _text_file(root, DECISIONS_FILE),
+            annotations=_READONLY_ANNOTATIONS,
         ),
         "update_handoff": ToolDef(
             "update_handoff",
-            "Set current_objective / next_action / known_issues and refresh git metadata.",
+            "Update objective/next_action/issues/guardrails/working_set and refresh git metadata.",
             {
                 "type": "object",
                 "properties": {
                     "objective": {"type": "string"},
                     "next_action": {"type": "string"},
-                    "known_issues": {"type": "array", "items": {"type": "string"}},
+                    "known_issues": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Replaces the full known_issues list.",
+                    },
+                    "append_known_issues": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Appends deduplicated items to known_issues.",
+                    },
+                    "guardrails": {"type": "array", "items": {"type": "string"}},
+                    "active_working_set": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {"path": {"type": "string"}, "purpose": {"type": "string"}},
+                            "required": ["path"],
+                        },
+                    },
+                    "no_commits": {"type": "boolean", "default": False},
                 },
             },
             lambda args: _update_handoff(root, args),
+            annotations=_WRITE_ANNOTATIONS,
         ),
         "record_decision": ToolDef(
             "record_decision",
@@ -144,15 +246,17 @@ def build_server(root: Path) -> McpServer:
                     "title": {"type": "string"},
                     "decision": {"type": "string"},
                     "rationale": {"type": "string"},
+                    "consequences": {"type": "string"},
                     "status": {"type": "string", "default": "accepted"},
                 },
                 "required": ["title", "decision"],
             },
             lambda args: _record_decision(root, args),
+            annotations=_WRITE_ANNOTATIONS,
         ),
         "compress_diff": ToolDef(
             "compress_diff",
-            "Compress a git diff with the local Ollama model into a handoff digest.",
+            "Read-only: compress a git diff with local Ollama into a digest (does not modify HANDOFF.md).",
             {
                 "type": "object",
                 "properties": {
@@ -161,12 +265,27 @@ def build_server(root: Path) -> McpServer:
                 },
             },
             lambda args: _compress_diff(root, args),
+            annotations=_READONLY_ANNOTATIONS,
+        ),
+        "compress_log": ToolDef(
+            "compress_log",
+            "Read-only: compress a build/test log with local Ollama into root causes and fix options.",
+            {
+                "type": "object",
+                "properties": {
+                    "log_text": {"type": "string", "description": "Raw build or test log text to compress."}
+                },
+                "required": ["log_text"],
+            },
+            lambda args: _compress_log(root, args),
+            annotations=_READONLY_ANNOTATIONS,
         ),
         "get_status": ToolDef(
             "get_status",
             "Routing preset, provider cooldowns/quota, recent routes, and local token savings.",
             _EMPTY_SCHEMA,
             lambda args: json.dumps(status_report(root), indent=2, default=str),
+            annotations=_READONLY_ANNOTATIONS,
         ),
     }
     resources = {
@@ -186,5 +305,12 @@ def build_server(root: Path) -> McpServer:
             lambda: json.dumps(load_state(root).model_dump(mode="json"), indent=2, default=str),
         ),
     }
-    return McpServer(tools=tools, resources=resources)
-
+    prompts = {
+        "handoff_brief": PromptDef(
+            "handoff_brief",
+            "Current compact <ai-wrap-handoff> brief with live git delta for cross-IDE continuity.",
+            [],
+            lambda args: build_handoff_prompt(root),
+        )
+    }
+    return McpServer(tools=tools, resources=resources, prompts=prompts)

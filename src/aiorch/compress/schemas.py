@@ -39,20 +39,40 @@ class LogSummary(BaseModel):
     fix_options: list[Medium] = Field(default_factory=list, max_length=6)
 
 
+def _trim_field(obj: BaseModel, attr: str, budget_tokens: int, root_summary: BaseModel) -> None:
+    value = getattr(obj, attr, None)
+    if isinstance(value, str) and value:
+        over_chars = (estimate_tokens(root_summary.model_dump_json()) - budget_tokens) * 4
+        if over_chars > 0:
+            setattr(obj, attr, value[: max(0, len(value) - over_chars - 4)].rstrip() + " ...")
+
+
+def _enforce_log_budget(s: LogSummary, budget_tokens: int) -> LogSummary:
+    while s.fix_options and estimate_tokens(s.model_dump_json()) > budget_tokens:
+        s.fix_options.pop()
+    while len(s.root_causes) > 1 and estimate_tokens(s.model_dump_json()) > budget_tokens:
+        s.root_causes.pop()
+    if s.root_causes and estimate_tokens(s.model_dump_json()) > budget_tokens:
+        for attr in ("evidence", "cause"):
+            if estimate_tokens(s.model_dump_json()) > budget_tokens:
+                _trim_field(s.root_causes[0], attr, budget_tokens, s)
+    while s.root_causes and estimate_tokens(s.model_dump_json()) > budget_tokens:
+        s.root_causes.pop()
+    return s
+
+
 def enforce_budget(summary: DiffSummary | LogSummary, budget_tokens: int) -> DiffSummary | LogSummary:
     """Trim list items, then long text fields, until the JSON fits the budget."""
     s = summary.model_copy(deep=True)
-    for attr in ("files", "root_causes", "risks", "fix_options"):
+    if isinstance(s, LogSummary):
+        return _enforce_log_budget(s, budget_tokens)
+    for attr in ("files", "risks"):
         items = getattr(s, attr, None)
         while items and estimate_tokens(s.model_dump_json()) > budget_tokens:
             items.pop()
     if estimate_tokens(s.model_dump_json()) > budget_tokens:
-        for attr in ("test_notes", "intent", "evidence"):
-            value = getattr(s, attr, None)
-            if isinstance(value, str) and value:
-                over_chars = (estimate_tokens(s.model_dump_json()) - budget_tokens) * 4
-                if over_chars > 0:
-                    setattr(s, attr, value[: max(0, len(value) - over_chars - 4)].rstrip() + " ...")
+        for attr in ("test_notes", "intent"):
+            _trim_field(s, attr, budget_tokens, s)
     return s
 
 

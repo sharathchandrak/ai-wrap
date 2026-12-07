@@ -28,7 +28,7 @@ class RoutingError(RuntimeError):
 
 
 def strip_tags(payload: dict) -> tuple[dict, str | None]:
-    """Remove @local/@gemini/@claude/@cloud from user text. Returns (clean, alias)."""
+    """Remove @local/@gemini/@claude/@cloud from user text. Returns (clean, latest_alias)."""
     cleaned = copy.deepcopy(payload)
     forced: str | None = None
     for msg in cleaned.get("messages", []):
@@ -36,17 +36,17 @@ def strip_tags(payload: dict) -> tuple[dict, str | None]:
             continue
         content = msg.get("content")
         if isinstance(content, str):
-            found = TAG_RE.search(content)
-            if found and forced is None:
-                forced = found.group(1).lower()
+            found = TAG_RE.findall(content)
+            if found:
+                forced = found[-1].lower()
             msg["content"] = TAG_RE.sub("", content).strip()
         elif isinstance(content, list):
             for part in content:
                 if isinstance(part, dict) and part.get("type") == "text":
                     text = str(part.get("text", ""))
-                    found = TAG_RE.search(text)
-                    if found and forced is None:
-                        forced = found.group(1).lower()
+                    found = TAG_RE.findall(text)
+                    if found:
+                        forced = found[-1].lower()
                     part["text"] = TAG_RE.sub("", text).strip()
     return cleaned, forced
 
@@ -67,10 +67,10 @@ def classify(payload: dict, routing: RoutingConfig) -> tuple[str, str]:
     has_tools = bool(payload.get("tools"))
     if routing.preset == "max_quality":
         return "cloud", "preset:max_quality"
-    if COMPLEX_RE.search(text):
-        return "cloud", "heuristic:complex-task"
     if routing.preset == "quota_saver":
         return "local", "preset:quota_saver"
+    if COMPLEX_RE.search(text):
+        return "cloud", "heuristic:complex-task"
     if ROUTINE_RE.search(text) and not has_tools:
         return "local", "heuristic:routine-task"
     if not has_tools and len(payload.get("messages", [])) <= 2 and len(text) <= 400:
@@ -83,11 +83,14 @@ def classify(payload: dict, routing: RoutingConfig) -> tuple[str, str]:
 def resolve_forced(alias: str, providers: dict[str, ProviderConfig], adapters: dict) -> str:
     if alias == "local":
         return "local"
+    ordered = [
+        (name, cfg) for name, cfg in sorted(providers.items(), key=lambda kv: kv[1].priority) if name in adapters
+    ]
     if alias == "cloud":
-        if providers:
-            return sorted(providers.items(), key=lambda kv: kv[1].priority)[0][0]
+        if ordered:
+            return ordered[0][0]
         raise RoutingError("@cloud requested but no cloud providers are configured.")
-    for name, cfg in providers.items():
+    for name, cfg in ordered:
         if (
             name == alias
             or (alias == "claude" and cfg.adapter == "anthropic")

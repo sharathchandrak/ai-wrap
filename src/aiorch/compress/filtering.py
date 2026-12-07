@@ -1,8 +1,9 @@
-"""Deterministic diff noise filtering and per-file truncation (pure functions).
+"""Deterministic diff noise filtering and risk-ranked truncation (pure functions).
 
-Guardrail G1: excludes .ai-context/, lockfiles, binary files and .min.* assets,
-then enforces the input token budget by truncating per file (sorted by path)
-with explicit omission notes. Same input -> byte-identical output.
+Guardrail G1: excludes .ai-context/, lockfiles (including nested monorepo paths),
+binary files and .min.* assets, then enforces the input token budget by ranking
+files by risk tier (active_working_set -> source -> configs -> tests -> docs)
+and truncating per file with explicit omission notes.
 """
 
 from __future__ import annotations
@@ -10,12 +11,26 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 
-NOISE_EXACT = {"uv.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"}
+NOISE_EXACT = {
+    "uv.lock",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "Cargo.lock",
+    "poetry.lock",
+    "Pipfile.lock",
+    "composer.lock",
+    "Gemfile.lock",
+}
 NOISE_PATTERNS = [
     (re.compile(r"(^|/)\.ai-context(/|$)"), "ai-wrap state"),
     (re.compile(r"\.min\.(js|css)$"), "minified asset"),
 ]
+
+_CONFIG_SUFFIXES = {".toml", ".json", ".yaml", ".yml", ".ini", ".cfg", ".sql"}
+_DOC_SUFFIXES = {".md", ".txt", ".rst", ".snap"}
 
 
 def estimate_tokens(text: str) -> int:
@@ -36,6 +51,22 @@ class FilteredDiff:
     kept_paths: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     input_est_tokens: int = 0
+
+
+def _unquote_git_path(raw: str) -> str:
+    if len(raw) >= 2 and raw.startswith('"') and raw.endswith('"'):
+        inner = raw[1:-1]
+        return inner.replace('\\"', '"').replace("\\\\", "\\")
+    return raw
+
+
+def _parse_diff_header_path(line: str) -> str:
+    match = re.match(r'^diff --git (?:"a/.*?"|a/\S+) ("b/.*"|b/.*)$', line)
+    if match:
+        target = _unquote_git_path(match.group(1))
+        return target[2:] if target.startswith("b/") else target
+    fallback = re.match(r"diff --git a/(.*?) b/(.*)$", line)
+    return fallback.group(2) if fallback else line
 
 
 def split_diff(diff_text: str) -> list[DiffFile]:
@@ -60,20 +91,46 @@ def split_diff(diff_text: str) -> list[DiffFile]:
     for line in diff_text.splitlines():
         if line.startswith("diff --git "):
             flush()
-            match = re.match(r"diff --git a/(.*?) b/(.*)$", line)
-            path = match.group(2) if match else line
+            path = _parse_diff_header_path(line)
         current.append(line)
     flush()
     return files
 
 
 def noise_reason(path: str) -> str | None:
-    if path in NOISE_EXACT:
+    if PurePosixPath(path).name in NOISE_EXACT:
         return "lockfile"
     for pattern, reason in NOISE_PATTERNS:
         if pattern.search(path):
             return reason
     return None
+
+
+def _normalize_path(path: str) -> str:
+    norm = path.replace("\\", "/").lstrip("./")
+    return norm or path
+
+
+def _priority_tier(path: str, working_set: set[str]) -> int:
+    norm = _normalize_path(path)
+    if norm in working_set:
+        return 0
+    posix = PurePosixPath(norm)
+    name = posix.name
+    if norm.startswith("docs/") or posix.suffix.lower() in _DOC_SUFFIXES:
+        return 4
+    if (
+        norm.startswith(("tests/", "test/", "__tests__/"))
+        or "/tests/" in f"/{norm}"
+        or name.startswith("test_")
+        or name.endswith("_test.py")
+        or ".test." in name
+        or ".spec." in name
+    ):
+        return 3
+    if posix.suffix.lower() in _CONFIG_SUFFIXES or name.startswith(("Dockerfile", ".env")):
+        return 2
+    return 1
 
 
 def _truncate_patch(patch: str, token_share: int) -> tuple[str, int]:
@@ -93,7 +150,14 @@ def _truncate_patch(patch: str, token_share: int) -> tuple[str, int]:
     return patch, 0
 
 
-def filter_and_truncate(files: list[DiffFile], *, input_budget_tokens: int = 6000, max_files: int = 40) -> FilteredDiff:
+def filter_and_truncate(
+    files: list[DiffFile],
+    *,
+    input_budget_tokens: int = 6000,
+    max_files: int = 40,
+    working_set: set[str] | None = None,
+) -> FilteredDiff:
+    ws = {_normalize_path(p) for p in (working_set or set())}
     notes: list[str] = []
     kept: list[DiffFile] = []
     for f in sorted(files, key=lambda f: f.path):
@@ -102,9 +166,10 @@ def filter_and_truncate(files: list[DiffFile], *, input_budget_tokens: int = 600
             notes.append(f"excluded {f.path} ({reason})")
         else:
             kept.append(f)
+
+    kept.sort(key=lambda f: (_priority_tier(f.path, ws), f.path))
     if len(kept) > max_files:
-        for f in kept[max_files:]:
-            notes.append(f"omitted {f.path} (over max_files={max_files} cap)")
+        notes.extend(f"omitted {f.path} (over max_files={max_files} cap)" for f in kept[max_files:])
         kept = kept[:max_files]
 
     total = sum(estimate_tokens(f.patch) for f in kept)
@@ -122,7 +187,7 @@ def filter_and_truncate(files: list[DiffFile], *, input_budget_tokens: int = 600
     else:
         patches = [f.patch for f in kept]
 
-    # Hard guarantee: drop trailing files (deterministic order) until under budget.
+    # Hard guarantee: drop trailing (lowest-priority) files until under budget.
     while patches and estimate_tokens("\n".join(patches)) > input_budget_tokens:
         dropped = kept[len(patches) - 1]
         notes.append(f"omitted {dropped.path} (input budget exhausted)")

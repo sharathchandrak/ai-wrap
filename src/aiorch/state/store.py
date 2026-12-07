@@ -8,14 +8,13 @@ after init.
 
 from __future__ import annotations
 
-import os
 from datetime import UTC, datetime
 from importlib.resources import files
 from pathlib import Path
 
 from pydantic import ValidationError
 
-from aiorch.config import CONTEXT_DIR, repo_config_path
+from aiorch.config import CONTEXT_DIR, atomic_write_text, repo_config_path
 from aiorch.state import gitinfo
 from aiorch.state.schema import (
     CompletedStep,
@@ -88,9 +87,7 @@ def _template(name: str) -> str:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_text(path, text)
 
 
 def ensure_gitignore(root: Path) -> None:

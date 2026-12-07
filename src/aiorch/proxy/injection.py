@@ -1,53 +1,52 @@
 """Handoff injection on provider switch (guardrail 3).
 
 Trigger: the selected provider differs from the last provider recorded for this
-repo (``SESSION_STATE.json.active_provider``; in-memory fallback when no
-``.ai-context/`` exists). Injection is content-deduplicated: if any system
-message already carries the ``<ai-wrap-handoff`` marker, nothing is added —
-so consecutive turns through the same conversation never accumulate copies.
+repo (``telemetry.db`` runtime_state; in-memory fallback when no ``.ai-context/``
+exists). Never mutates git-tracked ``SESSION_STATE.json`` or ``HANDOFF.md``.
+Injection is content-deduplicated via ``<ai-wrap-handoff``.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from aiorch.state.store import StateError, handoff_path, load_state, save_state
+from aiorch.state.brief import MARKER, load_brief
+from aiorch.state.store import StateError, load_state
+from aiorch.telemetry.db import get_runtime_state, set_runtime_state
 
-MARKER = "<ai-wrap-handoff"
-_BRIEF_CHAR_CAP = 3200  # ~800 tokens
 _memory: dict[str, str] = {}  # repo -> last provider (no-.ai-context fallback)
 
 
 def current_provider(root: Path) -> str | None:
+    recorded = get_runtime_state(root, "active_provider")
+    if recorded:
+        return recorded
+    if str(root) in _memory:
+        return _memory[str(root)]
     try:
         return load_state(root).active_provider
     except StateError:
-        return _memory.get(str(root))
+        return None
 
 
 def note_provider(root: Path, provider: str) -> None:
     _memory[str(root)] = provider
-    try:
-        state = load_state(root)
-    except StateError:
-        return
-    if state.active_provider != provider:
-        state.active_provider = provider
-        save_state(root, state)
+    if (root / ".ai-context").is_dir():
+        set_runtime_state(root, "active_provider", provider)
 
 
-def load_brief(root: Path) -> str:
-    try:
-        state = load_state(root)
-        text = state.ai_brief.strip()
-        if not text:
-            hp = handoff_path(root)
-            text = hp.read_text(encoding="utf-8").strip() if hp.exists() else ""
-    except StateError:
-        return ""
-    if len(text) > _BRIEF_CHAR_CAP:
-        text = text[:_BRIEF_CHAR_CAP] + "\n... (handoff truncated by ai-wrap)"
-    return text
+def _has_marker(messages: list[dict]) -> bool:
+    for msg in messages:
+        if msg.get("role") not in ("system", "developer"):
+            continue
+        content = msg.get("content")
+        if isinstance(content, str) and MARKER in content:
+            return True
+        if isinstance(content, list) and any(
+            isinstance(part, dict) and MARKER in str(part.get("text", "")) for part in content
+        ):
+            return True
+    return False
 
 
 def maybe_inject(root: Path, payload: dict, provider: str, *, enabled: bool) -> dict:
@@ -55,17 +54,22 @@ def maybe_inject(root: Path, payload: dict, provider: str, *, enabled: bool) -> 
     if not enabled or current_provider(root) == provider:
         return payload
     messages = payload.get("messages", [])
-    for msg in messages:
-        if msg.get("role") == "system" and MARKER in str(msg.get("content")):
-            return payload  # already injected upstream in this conversation
+    if _has_marker(messages):
+        return payload  # already injected upstream in this conversation
     brief = load_brief(root)
     if not brief:
         return payload
-    block = f'{MARKER} source="HANDOFF.md">\n{brief}\n</ai-wrap-handoff>'
+    block = f'{MARKER} source="HANDOFF.md" trust="repo-context">\n{brief}\n</ai-wrap-handoff>'
     injected = dict(payload)
     msgs = list(messages)
-    if msgs and msgs[0].get("role") == "system" and isinstance(msgs[0].get("content"), str):
-        msgs[0] = {**msgs[0], "content": msgs[0]["content"] + "\n\n" + block}
+    if msgs and msgs[0].get("role") == "system":
+        first_content = msgs[0].get("content")
+        if isinstance(first_content, str):
+            msgs[0] = {**msgs[0], "content": first_content + "\n\n" + block}
+        elif isinstance(first_content, list):
+            msgs[0] = {**msgs[0], "content": [*first_content, {"type": "text", "text": "\n\n" + block}]}
+        else:
+            msgs.insert(0, {"role": "system", "content": block})
     else:
         msgs.insert(0, {"role": "system", "content": block})
     injected["messages"] = msgs

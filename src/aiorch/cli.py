@@ -15,7 +15,7 @@ from aiorch.compress.log_compressor import run_log_compression
 from aiorch.compress.ollama_client import OllamaError
 from aiorch.compress.schemas import DiffSummary, render_diff_brief, render_log_brief
 from aiorch.compress.service import CompressionOutcome, CompressorInputError
-from aiorch.config import load_global_config, write_global_config
+from aiorch.config import ConfigError, load_global_config, write_global_config
 from aiorch.state import gitinfo
 from aiorch.state.gitinfo import GitError
 from aiorch.state.schema import SessionState, Stack
@@ -178,11 +178,22 @@ def compress_diff_cmd(
     """Compress a git diff into a structured handoff digest using a local model."""
     try:
         outcome = run_diff_compression(path.resolve(), staged=staged, ref=ref, model_override=model)
-    except (OllamaError, CompressorInputError, GitError) as exc:
+    except (OllamaError, CompressorInputError, GitError, ConfigError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None
     console.print(render_diff_brief(cast(DiffSummary, outcome.summary), notes=outcome.notes))
     _print_metrics(outcome)
+
+
+def _read_stdin_utf8() -> str:
+    if sys.stdin.isatty():
+        print(
+            "Reading log from stdin (press Ctrl+Z then Enter on Windows, or Ctrl+D on Unix)...",
+            file=sys.stderr,
+        )
+    if hasattr(sys.stdin, "buffer"):
+        return sys.stdin.buffer.read().decode("utf-8", errors="replace")
+    return sys.stdin.read()
 
 
 @compress_app.command("log")
@@ -193,13 +204,13 @@ def compress_log_cmd(
 ) -> None:
     """Compress a build/test log into root-cause candidates and fix options."""
     try:
-        log_text = sys.stdin.read() if str(source) == "-" else source.read_text(encoding="utf-8", errors="replace")
+        log_text = _read_stdin_utf8() if str(source) == "-" else source.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         console.print(f"[red]Cannot read log file {source}: {exc}[/red]")
         raise typer.Exit(1) from None
     try:
         outcome = run_log_compression(path.resolve(), log_text, model_override=model)
-    except (OllamaError, CompressorInputError) as exc:
+    except (OllamaError, CompressorInputError, ConfigError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None
     console.print(render_log_brief(outcome.summary))  # type: ignore[arg-type]
@@ -224,7 +235,7 @@ def handoff_generate(
     state = _load_or_exit(root)
     try:
         outcome = run_diff_compression(root, ref=ref, model_override=model)
-    except (OllamaError, CompressorInputError, GitError) as exc:
+    except (OllamaError, CompressorInputError, GitError, ConfigError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None
     brief = render_diff_brief(cast(DiffSummary, outcome.summary), notes=outcome.notes)
@@ -244,7 +255,11 @@ HOOK_BODY = (
     "#!/bin/sh\n"
     + HOOK_MARKER
     + "\n# Non-blocking staleness reminder; installed by `ai-wrap hook install`.\n"
-    + "command -v ai-wrap >/dev/null 2>&1 && ai-wrap status 2>/dev/null | tail -n 3 || true\n"
+    + "if command -v ai-wrap >/dev/null 2>&1; then\n"
+    + '  ai-wrap status 2>/dev/null | grep -E "STALE:|Handoff is fresh" || true\n'
+    + "elif command -v uv >/dev/null 2>&1; then\n"
+    + '  uv run ai-wrap status 2>/dev/null | grep -E "STALE:|Handoff is fresh" || true\n'
+    + "fi\n"
     + "exit 0\n"
 )
 
@@ -252,14 +267,17 @@ HOOK_BODY = (
 @hook_app.command("install")
 def hook_install(path: Path = typer.Option(Path("."), help="Repository root.")) -> None:
     """Install a non-blocking post-commit staleness reminder (opt-in)."""
-    target = path.resolve() / ".git" / "hooks" / "post-commit"
-    if not target.parent.is_dir():
-        console.print("[red]Not a git repository (no .git/hooks directory).[/red]")
-        raise typer.Exit(1)
+    try:
+        target = gitinfo.git_path(path.resolve(), "hooks/post-commit")
+    except GitError:
+        console.print("[red]Not a git repository (cannot resolve hooks directory).[/red]")
+        raise typer.Exit(1) from None
+    target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists() and HOOK_MARKER not in target.read_text(encoding="utf-8", errors="replace"):
         console.print("[yellow]Existing post-commit hook left untouched.[/yellow]")
         return
-    target.write_text(HOOK_BODY, encoding="utf-8")
+    with target.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(HOOK_BODY)
     target.chmod(0o755)
     console.print(f"[green]Installed[/green] {target} (non-blocking; always exits 0).")
 
@@ -267,7 +285,11 @@ def hook_install(path: Path = typer.Option(Path("."), help="Repository root.")) 
 @hook_app.command("remove")
 def hook_remove(path: Path = typer.Option(Path("."), help="Repository root.")) -> None:
     """Remove the ai-wrap post-commit reminder (only if it carries our marker)."""
-    target = path.resolve() / ".git" / "hooks" / "post-commit"
+    try:
+        target = gitinfo.git_path(path.resolve(), "hooks/post-commit")
+    except GitError:
+        console.print("Nothing to remove (not a git repository).")
+        return
     if target.exists() and HOOK_MARKER in target.read_text(encoding="utf-8", errors="replace"):
         target.unlink()
         console.print(f"[green]Removed[/green] {target}")
@@ -286,13 +308,23 @@ def serve(
 
     from aiorch.proxy.app import create_app
 
-    cfg = load_global_config()
+    try:
+        cfg = load_global_config()
+    except ConfigError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
     bind_host = host or cfg.proxy.host
-    bind_port = port or cfg.proxy.port
+    bind_port = port if port is not None else cfg.proxy.port
     if bind_host not in ("127.0.0.1", "localhost", "::1"):
         console.print("[red]Refusing to bind a non-loopback host: the proxy is local-only by design.[/red]")
         raise typer.Exit(1)
-    application = create_app(path.resolve(), global_cfg=cfg)
+    repo_root = path.resolve()
+    if not (repo_root / ".ai-context").is_dir():
+        console.print(
+            f"[yellow]Warning:[/yellow] no .ai-context/ in {repo_root};"
+            " handoff injection inactive until `ai-wrap init`."
+        )
+    application = create_app(repo_root, global_cfg=cfg)
     console.print(f"[green]ai-wrap proxy[/green] listening on http://{bind_host}:{bind_port} (Ctrl+C to stop)")
     uvicorn.run(application, host=bind_host, port=bind_port, log_level="warning")
 
@@ -321,22 +353,33 @@ def mcp_main(
 def mcp_config(
     path: Path = typer.Option(Path("."), help="Repository root to expose via MCP."),
 ) -> None:
-    """Print ready-to-paste MCP client configuration for VS Code/Cline and Antigravity."""
+    """Print ready-to-paste MCP client configuration for VS Code, Cline, and Antigravity."""
     import json
     import shutil
 
     import aiorch
 
-    uv = shutil.which("uv") or "uv"
-    project_root = str(Path(aiorch.__file__).resolve().parents[2])
-    args = ["--project", project_root, "run", "ai-wrap", "mcp", "--path", str(path.resolve())]
-    base = {"command": uv, "args": args}
-    console.print("[bold]VS Code / Cline (mcp.json):[/bold]")
+    repo_arg = str(path.resolve())
+    candidate_root = Path(aiorch.__file__).resolve().parents[2]
+    if (candidate_root / "pyproject.toml").exists():
+        command = shutil.which("uv") or "uv"
+        args = ["--project", str(candidate_root), "run", "ai-wrap", "mcp", "--path", repo_arg]
+    elif installed_bin := shutil.which("ai-wrap"):
+        command = installed_bin
+        args = ["mcp", "--path", repo_arg]
+    else:
+        command = shutil.which("uvx") or "uvx"
+        args = ["ai-wrap", "mcp", "--path", repo_arg]
+
+    base = {"command": command, "args": args}
+    console.print("[bold]VS Code (.vscode/mcp.json):[/bold]")
+    console.print_json(json.dumps({"servers": {"ai-wrap": {**base, "type": "stdio"}}}))
+    console.print("\n[bold]Cline (cline_mcp_settings.json):[/bold]")
     console.print_json(json.dumps({"mcpServers": {"ai-wrap": base}}))
     console.print("\n[bold]Antigravity (mcp_config.json):[/bold]")
     console.print_json(json.dumps({"mcpServers": {"ai-wrap": {**base, "type": "stdio"}}}))
     console.print(
         "\nRestart the IDE after editing. Tools: get_handoff, get_status, update_handoff,"
-        " record_decision, compress_diff, get_architecture, get_decisions."
+        " record_decision, compress_diff, compress_log, get_architecture, get_decisions."
     )
 

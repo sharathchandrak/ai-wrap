@@ -143,3 +143,25 @@ def test_prompt_contains_complete_stat_file_list(git_repo: Path, monkeypatch: py
     assert "COMPLETE FILE LIST" in captured["user"]
     assert "app.py" in captured["user"]  # stat line present
     assert "1 file changed" in captured["user"]
+
+
+def test_ref_flag_injection_rejected_and_zero_commit_repo(tmp_path: Path, diff_client: OllamaClient) -> None:
+    from tests.conftest import run_git
+
+    # Reject --ref starting with '-'
+    empty_repo = tmp_path / "fresh"
+    empty_repo.mkdir()
+    run_git(empty_repo, "init", "-b", "main")
+    run_git(empty_repo, "config", "user.email", "test@example.com")
+    run_git(empty_repo, "config", "user.name", "Test User")
+    (empty_repo / "app.py").write_text("print('unborn head')\n", encoding="utf-8")
+    run_git(empty_repo, "add", "app.py")
+
+    bad = runner.invoke(app, ["compress", "diff", "--path", str(empty_repo), "--ref", "--output=evil"])
+    assert bad.exit_code == 1
+    assert "Invalid git ref" in bad.output
+
+    # Zero-commit repo with staged file compresses cleanly without failing on HEAD
+    ok = runner.invoke(app, ["compress", "diff", "--path", str(empty_repo)])
+    assert ok.exit_code == 0, ok.output
+    assert "Add Phase 2 compression" in ok.output

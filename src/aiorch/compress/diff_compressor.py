@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import cast
 
 from aiorch.compress.diffsource import collect_diff, collect_stat
-from aiorch.compress.filtering import FilteredDiff, filter_and_truncate, split_diff
+from aiorch.compress.filtering import FilteredDiff, estimate_tokens, filter_and_truncate, split_diff
 from aiorch.compress.ollama_client import OllamaClient, OllamaError
 from aiorch.compress.schemas import DiffSummary, enforce_budget
 from aiorch.compress.service import (
@@ -18,6 +18,7 @@ from aiorch.compress.service import (
     active_profile,
     make_client,
 )
+from aiorch.state.store import StateError, load_state
 from aiorch.telemetry.db import RunMetrics, record_run
 
 SYSTEM_PROMPT = """You are a senior engineer compressing a git diff into a handoff digest.
@@ -56,8 +57,15 @@ def run_diff_compression(
     if not raw.strip():
         raise CompressorInputError("No diff to compress (clean working tree?). Use --staged or --ref A..B.")
     stat = collect_stat(root, staged=staged, ref=ref)
+    try:
+        working_set = {w.path for w in load_state(root).active_working_set}
+    except StateError:
+        working_set = set()
+    budget = cfg.input_budget_tokens
+    if budget >= 500:
+        budget = min(budget, max(500, budget - estimate_tokens(stat)))
     filtered = filter_and_truncate(
-        split_diff(raw), input_budget_tokens=cfg.input_budget_tokens, max_files=cfg.max_files
+        split_diff(raw), input_budget_tokens=budget, max_files=cfg.max_files, working_set=working_set
     )
     if not filtered.text.strip():
         raise CompressorInputError("Diff contains only excluded files (lockfiles / .ai-context / minified / binary).")

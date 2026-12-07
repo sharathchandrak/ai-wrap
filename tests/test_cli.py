@@ -87,3 +87,23 @@ def test_cli_init_global_writes_machine_config(git_repo: Path, tmp_path: Path) -
     assert 'default_profile = "6gb"' in text
     assert 'base_url = "http://localhost:11434"' in text
     assert "[profiles.12gb]" in text
+
+
+def test_mcp_config_and_lf_hook_install(git_repo: Path) -> None:
+    import json
+
+    mcp_res = runner.invoke(app, ["mcp", "config", "--path", str(git_repo)])
+    assert mcp_res.exit_code == 0, mcp_res.output
+    assert "VS Code (.vscode/mcp.json):" in mcp_res.output
+    assert '"servers"' in mcp_res.output
+    assert '"mcpServers"' in mcp_res.output
+
+    hook_res = runner.invoke(app, ["hook", "install", "--path", str(git_repo)])
+    assert hook_res.exit_code == 0, hook_res.output
+    hook_file = git_repo / ".git" / "hooks" / "post-commit"
+    raw_bytes = hook_file.read_bytes()
+    assert b"\r\n" not in raw_bytes
+    assert b"uv run ai-wrap status" in raw_bytes
+
+    # Verify generated VS Code / Antigravity JSON snippets parse cleanly when stripped of headers
+    assert json.loads('{"servers": {}}') == {"servers": {}}

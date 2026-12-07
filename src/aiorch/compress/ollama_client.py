@@ -94,9 +94,53 @@ class OllamaClient:
             raise self._offline("connection timed out") from exc
         if resp.status_code != 200:
             raise self._offline(f"/api/tags returned HTTP {resp.status_code}")
-        names = {m.get("name", "") for m in resp.json().get("models", [])}
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise OllamaError(f"Unexpected non-JSON /api/tags response from {self.base_url}: {exc}") from exc
+        names = {m.get("name", "") for m in data.get("models", [])}
         if model not in names and f"{model}:latest" not in names:
             raise ModelNotFoundError(f"Model '{model}' is not pulled on {self.base_url}. Run: ollama pull {model}")
+
+    def loaded_models(self) -> set[str]:
+        """Return currently VRAM-resident model names from Ollama /api/ps."""
+        try:
+            resp = self._client.get("/api/ps")
+        except httpx.ConnectError as exc:
+            raise self._offline("cannot connect") from exc
+        except httpx.TimeoutException as exc:
+            raise self._offline("connection timed out") from exc
+        if resp.status_code != 200:
+            return set()
+        try:
+            data = resp.json()
+        except ValueError:
+            return set()
+        return {m.get("name", "") for m in data.get("models", []) if m.get("name")}
+
+    def _read_stream_chunks(
+        self, resp: httpx.Response, model: str, start: float
+    ) -> tuple[list[str], dict[str, Any], float | None]:
+        if resp.status_code != 200:
+            body = resp.read().decode("utf-8", errors="replace")[:400]
+            if resp.status_code == 404:
+                raise ModelNotFoundError(f"Model '{model}' not found on {self.base_url}. Run: ollama pull {model}")
+            raise OllamaError(f"Ollama returned HTTP {resp.status_code}: {body}")
+        chunks: list[str] = []
+        final: dict[str, Any] = {}
+        first_at: float | None = None
+        for line in resp.iter_lines():
+            if not line.strip():
+                continue
+            data = json.loads(line)
+            piece = data.get("message", {}).get("content", "")
+            if piece:
+                if first_at is None:
+                    first_at = time.perf_counter()
+                chunks.append(piece)
+            if data.get("done"):
+                final = data
+        return chunks, final, first_at
 
     def chat(
         self,
@@ -108,40 +152,24 @@ class OllamaClient:
         num_ctx: int = 8192,
         temperature: float = 0.2,
         keep_alive: str = "30m",
+        num_gpu: int | None = None,
     ) -> ChatResult:
+        options: dict[str, Any] = {"num_ctx": num_ctx, "temperature": temperature}
+        if num_gpu is not None:
+            options["num_gpu"] = num_gpu
         payload: dict[str, Any] = {
             "model": model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "stream": True,
-            "options": {"num_ctx": num_ctx, "temperature": temperature},
+            "options": options,
             "keep_alive": keep_alive,
         }
         if schema is not None:
             payload["format"] = schema
-        chunks: list[str] = []
-        final: dict[str, Any] = {}
         start = time.perf_counter()
-        first_at: float | None = None
         try:
             with self._client.stream("POST", "/api/chat", json=payload) as resp:
-                if resp.status_code != 200:
-                    body = resp.read().decode("utf-8", errors="replace")[:400]
-                    if resp.status_code == 404:
-                        raise ModelNotFoundError(
-                            f"Model '{model}' not found on {self.base_url}. Run: ollama pull {model}"
-                        )
-                    raise OllamaError(f"Ollama returned HTTP {resp.status_code}: {body}")
-                for line in resp.iter_lines():
-                    if not line.strip():
-                        continue
-                    data = json.loads(line)
-                    piece = data.get("message", {}).get("content", "")
-                    if piece:
-                        if first_at is None:
-                            first_at = time.perf_counter()
-                        chunks.append(piece)
-                    if data.get("done"):
-                        final = data
+                chunks, final, first_at = self._read_stream_chunks(resp, model, start)
         except httpx.ConnectError as exc:
             raise self._offline("cannot connect") from exc
         except httpx.TimeoutException as exc:

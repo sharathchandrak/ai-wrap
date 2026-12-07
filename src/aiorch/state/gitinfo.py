@@ -18,19 +18,30 @@ class GitError(RuntimeError):
     pass
 
 
-def _git(args: list[str], cwd: Path) -> str:
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+def _git(args: list[str], cwd: Path, *, timeout: float = 15.0) -> str:
+    try:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        raise GitError(f"git {' '.join(args)} failed: {exc}") from exc
     if proc.returncode != 0:
         raise GitError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
     return proc.stdout
+
+
+def git_path(cwd: Path, rel: str) -> Path:
+    """Resolve a git-internal path (works inside linked worktrees and submodules)."""
+    raw = _git(["rev-parse", "--git-path", rel], cwd).strip()
+    p = Path(raw)
+    return p if p.is_absolute() else (cwd / p).resolve()
 
 
 def git_text(args: list[str], cwd: Path) -> str:
@@ -72,11 +83,14 @@ def _parse_log(output: str) -> list[Commit]:
     return commits
 
 
-def recent_commits(cwd: Path, n: int = 5) -> list[Commit]:
+def recent_commits(cwd: Path, n: int = 5, *, exclude_context: bool = False) -> list[Commit]:
     if head_sha(cwd) is None:
         return []
     fmt = _FIELD_SEP.join(["%h", "%s", "%cs"])
-    return _parse_log(_git(["log", "-n", str(n), f"--pretty=format:{fmt}"], cwd))
+    args = ["log", "-n", str(n), f"--pretty=format:{fmt}"]
+    if exclude_context:
+        args += ["--", ".", f":(exclude){CONTEXT_DIR}/"]
+    return _parse_log(_git(args, cwd))
 
 
 def commits_since(cwd: Path, sha: str | None, fallback_n: int = 5) -> list[Commit]:
@@ -93,7 +107,7 @@ def commits_since(cwd: Path, sha: str | None, fallback_n: int = 5) -> list[Commi
         out = _git(["log", "--reverse", f"{sha}..HEAD", f"--pretty=format:{fmt}", "--", *pathspec], cwd)
     except GitError:
         # Recorded sha is unknown to this clone (rebase, filter, ...).
-        return recent_commits(cwd, fallback_n)
+        return recent_commits(cwd, fallback_n, exclude_context=True)
     return _parse_log(out)
 
 
@@ -110,7 +124,7 @@ def changed_files(cwd: Path) -> list[FileChange]:
             continue
         status, path = entry[:2], entry[3:]
         changes.append(FileChange(status=status, path=path))
-        if status.startswith(("R", "C")):
+        if "R" in status or "C" in status:
             i += 1  # skip the rename/copy source path entry
         i += 1
     return changes

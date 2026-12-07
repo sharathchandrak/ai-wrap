@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import httpx
 
 from aiorch.config import GlobalConfig
@@ -34,19 +36,29 @@ def build_adapters(
     for name, provider in sorted(cfg.providers.items(), key=lambda kv: kv[1].priority):
         transport = transports.get(name)
         if provider.adapter == "anthropic":
+            env_var = provider.api_key_env or "ANTHROPIC_API_KEY"
+            key = api_key_for(env_var)
+            if not key and transport is None and not provider.base_url:
+                print(f"ai-wrap: skipping provider '{name}' (missing API key {env_var})", file=sys.stderr)
+                continue
             adapters[name] = AnthropicAdapter(
                 name=name,
                 base_url=provider.base_url or ANTHROPIC_API_URL,
                 model=provider.model,
-                api_key=api_key_for(provider.api_key_env or "ANTHROPIC_API_KEY"),
+                api_key=key,
                 transport=transport,
             )
         elif provider.adapter == "gemini":
+            env_var = provider.api_key_env or "GEMINI_API_KEY"
+            key = api_key_for(env_var)
+            if not key and transport is None and not provider.base_url:
+                print(f"ai-wrap: skipping provider '{name}' (missing API key {env_var})", file=sys.stderr)
+                continue
             adapters[name] = OpenAICompatAdapter(
                 name=name,
                 base_url=provider.base_url or GEMINI_OPENAI_URL,
                 model=provider.model,
-                api_key=api_key_for(provider.api_key_env or "GEMINI_API_KEY"),
+                api_key=key,
                 transport=transport,
             )
         elif provider.adapter == "ollama":

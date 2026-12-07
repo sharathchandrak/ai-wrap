@@ -85,3 +85,41 @@ def test_log_truncation_keeps_head_and_tail() -> None:
 
 def test_short_log_untouched() -> None:
     assert truncate_log("tiny log", 100) == ("tiny log", [])
+
+
+def test_monorepo_lockfiles_quoted_paths_and_priority_tiers() -> None:
+    raw = (
+        patch_for("docs/guide.md", 80)
+        + patch_for("tests/test_app.py", 80)
+        + patch_for("src/core.py", 10)
+        + patch_for("frontend/package-lock.json", 10)
+        + patch_for("crates/Cargo.lock", 10)
+        + 'diff --git "a/dir with spaces/mod.py" "b/dir with spaces/mod.py"\n@@ -1 +1 @@\n+x = 1\n'
+    )
+    files = split_diff(raw)
+    assert "dir with spaces/mod.py" in [f.path for f in files]
+
+    result = filter_and_truncate(files, input_budget_tokens=320, working_set={"tests/test_app.py"})
+    assert "frontend/package-lock.json" not in result.kept_paths
+    assert "crates/Cargo.lock" not in result.kept_paths
+    # working_set (tests/test_app.py) and src/core.py outrank docs/guide.md when budget drops trailing files
+    assert "tests/test_app.py" in result.kept_paths
+    assert "src/core.py" in result.kept_paths
+    assert "docs/guide.md" not in result.kept_paths
+
+
+def test_log_summary_enforce_budget_trims_nested_evidence() -> None:
+    from aiorch.compress.schemas import Hypothesis, LogSummary, enforce_budget
+
+    summary = LogSummary(
+        severity="error",
+        root_causes=[
+            Hypothesis(cause="Import failed", evidence="E" * 500),
+            Hypothesis(cause="Secondary", evidence="S" * 200),
+        ],
+        fix_options=["Fix 1", "Fix 2"],
+    )
+    trimmed = enforce_budget(summary, budget_tokens=90)
+    assert isinstance(trimmed, LogSummary)
+    assert len(trimmed.root_causes) == 1
+    assert trimmed.root_causes[0].evidence.endswith("...")

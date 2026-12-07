@@ -5,6 +5,7 @@ import json
 import httpx
 
 from aiorch.proxy.adapters.anthropic import (
+    AnthropicAdapter,
     anthropic_sse_to_openai,
     to_anthropic_request,
     to_openai_response,
@@ -136,4 +137,68 @@ def test_openai_compat_complete_and_stream_status() -> None:
     assert streamed.status == 429
     assert streamed.byte_stream is None
     assert streamed.retry_after == "7"
+    assert seen["body"]["stream_options"] == {"include_usage": True}
+    adapter.close()
+
+
+def test_anthropic_coalesces_parallel_tool_results_and_extras() -> None:
+    payload = {
+        "model": "claude",
+        "stop": "DONE",
+        "messages": [
+            {"role": "developer", "content": "Dev instruction."},
+            {"role": "user", "content": [{"type": "text", "text": "Inspect"}]},
+            {"role": "assistant", "content": None},  # empty non-final assistant turn -> dropped
+            {"role": "user", "content": "Call tools"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "a", "arguments": '{"x": 1}'}},
+                    {"id": "c2", "type": "function", "function": {"name": "b", "arguments": "[1,2]"}},
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c1", "content": "res1"},
+            {"role": "tool", "tool_call_id": "c2", "content": "res2"},
+        ],
+    }
+    body = to_anthropic_request(payload, "claude-test", stream=False)
+    assert body["system"] == "Dev instruction."
+    assert body["stop_sequences"] == ["DONE"]
+    # Adjacent user messages before assistant and consecutive tool results must merge cleanly.
+    roles = [m["role"] for m in body["messages"]]
+    assert roles == ["user", "assistant", "user"]
+    assert [b["type"] for b in body["messages"][2]["content"]] == ["tool_result", "tool_result"]
+    assert body["messages"][1]["content"][1]["input"] == {"value": [1, 2]}
+
+
+def test_anthropic_cache_tokens_sse_error_and_invalid_json() -> None:
+    data = {
+        "id": "m2",
+        "content": [{"type": "text", "text": "ok"}],
+        "stop_reason": "end_turn",
+        "usage": {
+            "input_tokens": 10,
+            "cache_creation_input_tokens": 20,
+            "cache_read_input_tokens": 30,
+            "output_tokens": 5,
+        },
+    }
+    out = to_openai_response(data, "claude-test")
+    assert out["usage"] == {"prompt_tokens": 60, "completion_tokens": 5, "total_tokens": 65}
+
+    lines = [
+        'data: {"type":"message_start","message":{"id":"m3","usage":{"input_tokens":5,"cache_read_input_tokens":15}}}',
+        'data: {"type":"error","error":{"type":"overloaded_error","message":"busy"}}',
+    ]
+    raw = b"".join(anthropic_sse_to_openai(lines, "claude-test"))
+    assert b'"overloaded_error"' in raw and raw.endswith(b"data: [DONE]\n\n")
+
+    adapter = AnthropicAdapter(
+        model="claude-test",
+        api_key="k",
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, content=b"<html>bad gateway</html>")),
+    )
+    res = adapter.complete({"messages": [{"role": "user", "content": "hi"}]})
+    assert res.status == 502
     adapter.close()

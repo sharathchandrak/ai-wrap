@@ -11,7 +11,7 @@ from aiorch.config import GlobalConfig, ProviderConfig
 from aiorch.proxy.adapters.factory import build_adapters
 from aiorch.proxy.app import create_app
 from aiorch.state.store import init_context, load_state, save_state
-from aiorch.telemetry.db import db_path, get_cooldown, record_request
+from aiorch.telemetry.db import db_path, get_cooldown, get_runtime_state, global_db_path, record_request
 
 OPENAI_OK = {
     "id": "chat-1",
@@ -57,7 +57,7 @@ def _client(root: Path, handlers: dict, cfg: GlobalConfig) -> tuple[TestClient, 
 
     transports = {name: httpx.MockTransport(wrap(name, fn)) for name, fn in handlers.items()}
     adapters = build_adapters(cfg, transports=transports)
-    return TestClient(create_app(root, adapters=adapters, global_cfg=cfg)), calls
+    return TestClient(create_app(root, adapters=adapters, global_cfg=cfg), base_url="http://127.0.0.1:8787"), calls
 
 
 def _ok_json(request: httpx.Request) -> httpx.Response:
@@ -65,7 +65,7 @@ def _ok_json(request: httpx.Request) -> httpx.Response:
 
 
 def test_health_and_models(tmp_path: Path) -> None:
-    client, _ = _client(tmp_path, {"local": _ok_json}, _cfg())
+    client, _ = _client(tmp_path, {"local": _ok_json, "claude": _ok_json, "gemini": _ok_json}, _cfg())
     health = client.get("/health").json()
     assert health["status"] == "ok"
     assert set(health["providers"]) == {"local", "claude", "gemini"}
@@ -190,9 +190,78 @@ def test_handoff_injection_on_switch_and_no_duplicate(tmp_path: Path) -> None:
     body1 = json.loads(calls["claude"][0].content)
     assert "<ai-wrap-handoff" in body1.get("system", "")
     assert "BRIEF-CONTENT-123" in body1["system"]
-    assert load_state(tmp_path).active_provider == "claude"  # switch recorded
+    assert get_runtime_state(tmp_path, "active_provider") == "claude"
+    assert load_state(tmp_path).active_provider == "local"  # SESSION_STATE.json stays clean
 
     resp2 = client.post("/v1/chat/completions", json=payload)
     assert resp2.status_code == 200
     body2 = json.loads(calls["claude"][1].content)
     assert "system" not in body2  # same provider now: no duplicate injection
+
+
+def test_loopback_host_origin_and_bad_payload_guards(tmp_path: Path) -> None:
+    client, _ = _client(tmp_path, {"local": _ok_json}, _cfg())
+    assert client.get("/health", headers={"host": "evil.example"}).status_code == 403
+    assert client.get("/health", headers={"host": "testserver"}).status_code == 403
+    assert (
+        client.post("/api/preset", json={"preset": "balanced"}, headers={"origin": "https://evil.example"}).status_code
+        == 403
+    )
+    assert (
+        client.post("/api/preset", content="{bad", headers={"content-type": "application/json"}).status_code == 400
+    )
+    assert client.post("/v1/chat/completions", json=[1, 2]).status_code == 400
+
+
+def test_model_id_pinning_missing_key_skip_and_transport_failover(
+    tmp_path: Path, capsys
+) -> None:
+    # Missing API keys without mock transport/base_url skip cloud adapters cleanly.
+    adapters = build_adapters(_cfg())
+    assert set(adapters) == {"local"}
+    assert "skipping provider" in capsys.readouterr().err
+
+    def broken_claude(request: httpx.Request) -> httpx.Response:
+        raise httpx.RemoteProtocolError("connection reset", request=request)
+
+    client, calls = _client(tmp_path, {"claude": broken_claude, "gemini": _ok_json}, _cfg())
+    resp = client.post(
+        "/v1/chat/completions",
+        json={"model": "gemini-test", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert resp.status_code == 200
+    assert resp.headers["x-ai-wrap-provider"] == "gemini"
+    assert resp.headers["x-ai-wrap-route"] == "model-alias"
+    assert calls["claude"] == []
+
+    # Without model pin, broken_claude triggers RemoteProtocolError failover to gemini.
+    resp2 = client.post(
+        "/v1/chat/completions",
+        json={"model": "generic", "messages": [{"role": "user", "content": "design an API"}]},
+    )
+    assert resp2.status_code == 200
+    assert resp2.headers["x-ai-wrap-provider"] == "gemini"
+
+
+def test_aborted_stream_not_logged_200_and_http_date_retry_after(tmp_path: Path) -> None:
+    from aiorch.proxy.engine import parse_retry_after
+
+    assert parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT") == 1.0  # past HTTP-date clamps to >=1s
+
+    def err_sse(request: httpx.Request) -> httpx.Response:
+        content = b'data: {"error":{"message":"midstream fail"}}\n\ndata: [DONE]\n\n'
+        return httpx.Response(200, content=content, headers={"content-type": "text/event-stream"})
+
+    client, _ = _client(tmp_path, {"local": err_sse}, _cfg())
+    with client.stream(
+        "POST",
+        "/v1/chat/completions",
+        json={"model": "local", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+    ) as resp:
+        assert resp.status_code == 200
+        _ = "".join(resp.iter_text())
+
+    with sqlite3.connect(db_path(tmp_path)) as conn:
+        row = conn.execute("SELECT status, error FROM request_log ORDER BY id DESC LIMIT 1").fetchone()
+    assert row[0] == 502 and "midstream fail" in row[1]
+    assert not global_db_path().exists()

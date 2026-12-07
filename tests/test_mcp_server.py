@@ -35,10 +35,19 @@ def test_initialize_tools_list_and_notifications(tmp_path: Path) -> None:
         "update_handoff",
         "record_decision",
         "compress_diff",
+        "compress_log",
         "get_status",
     }
+    assert all("annotations" in t for t in tools)
+    assert "prompts" in resp["result"]["capabilities"]
     assert server.handle_message({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
+    assert server.handle_message({"jsonrpc": "2.0", "method": "custom/notify"}) is None  # no id -> notification
     assert server.handle_message(_rpc("ping"))["result"] == {}
+
+    prompts = server.handle_message(_rpc("prompts/list"))["result"]["prompts"]
+    assert [p["name"] for p in prompts] == ["handoff_brief"]
+    prompt_res = server.handle_message(_rpc("prompts/get", params={"name": "handoff_brief"}))
+    assert "ai-wrap init" in prompt_res["result"]["messages"][0]["content"]["text"]
 
     resources = server.handle_message(_rpc("resources/list"))["result"]["resources"]
     assert {r["uri"] for r in resources} == {
@@ -119,3 +128,58 @@ def test_stdout_carries_only_jsonrpc_frames(tmp_path: Path) -> None:
     codes = {msg["error"]["code"] for msg in parsed if "error" in msg}
     assert codes == {-32700, -32601}
     assert all(msg.get("id") is None for msg in parsed if "error" in msg and msg["error"]["code"] == -32700)
+
+
+def test_mcp_hardening_compress_log_decisions_and_errors(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from aiorch.state.store import init_context
+    from tests.conftest import VALID_LOG_JSON, mock_ollama_client
+
+    init_context(git_repo)
+    server = build_server(git_repo)
+
+    # Non-dict params -> -32602; unknown resource -> -32002
+    bad_params = {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": []}
+    assert server.handle_message(bad_params)["error"]["code"] == -32602
+    assert (
+        server.handle_message(_rpc("resources/read", params={"uri": "ai-context://missing"}))["error"]["code"] == -32002
+    )
+
+    # compress_log tool
+    monkeypatch.setattr("aiorch.compress.log_compressor.make_client", lambda: mock_ollama_client(VALID_LOG_JSON))
+    log_out = _call(server, "compress_log", {"log_text": "ModuleNotFoundError: left-pad"})
+    assert log_out["result"]["isError"] is False
+    assert "left-pad" in log_out["result"]["content"][0]["text"]
+
+    # update_handoff append_known_issues + active_working_set + guardrails
+    up = _call(
+        server,
+        "update_handoff",
+        {
+            "append_known_issues": ["Issue A", "Issue A"],
+            "guardrails": ["Stay local"],
+            "active_working_set": [{"path": "app.py", "purpose": "entry"}],
+        },
+    )
+    assert up["result"]["isError"] is False
+    st = load_state(git_repo)
+    assert st.known_issues == ["Issue A"]
+    assert st.guardrails == ["Stay local"]
+    assert st.active_working_set[0].path == "app.py"
+
+    # record_decision creates missing DECISIONS.md header, collapses title newlines, escapes ## D- headers
+    (git_repo / ".ai-context" / "DECISIONS.md").unlink()
+    rec = _call(
+        server,
+        "record_decision",
+        {
+            "title": "Line1\nLine2",
+            "decision": "Keep safe\n## D-9999 fake",
+            "consequences": "Cleaner log",
+        },
+    )
+    assert rec["result"]["isError"] is False
+    dec_text = (git_repo / ".ai-context" / "DECISIONS.md").read_text(encoding="utf-8")
+    assert dec_text.startswith("# Decisions —")
+    assert "## D-0001 — Line1 Line2" in dec_text
+    assert "\\## D-9999 fake" in dec_text
+    assert "- Consequences: Cleaner log" in dec_text

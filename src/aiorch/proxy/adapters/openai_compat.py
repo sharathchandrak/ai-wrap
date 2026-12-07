@@ -41,6 +41,8 @@ class OpenAICompatAdapter:
         if not (self.prefer_requested_model and body.get("model")):
             body["model"] = self.model or body.get("model", "")
         body["stream"] = stream
+        if stream and "stream_options" not in body:
+            body["stream_options"] = {"include_usage": True}
         return body
 
     def complete(self, payload: dict) -> AdapterResult:
