@@ -5,6 +5,11 @@
   "version": "0.5.0",
   "publisher": "ai-wrap",
   "license": "MIT",
+  "homepage": "https://github.com/sharathchandrak/ai-wrap#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sharathchandrak/ai-wrap.git"
+  },
   "engines": {
     "vscode": "^1.90.0"
   },

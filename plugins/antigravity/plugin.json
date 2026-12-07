@@ -3,6 +3,8 @@
   "displayName": "ai-wrap",
   "version": "0.5.0",
   "description": "Local-first AI workflow orchestration: git-tracked .ai-context/ handoffs, Ollama diff/log compression, allowlisted Tier 0 checks, and local semantic caching.",
+  "homepage": "https://github.com/sharathchandrak/ai-wrap",
+  "repository": "https://github.com/sharathchandrak/ai-wrap",
   "suggestedPrompts": [
     "Load this repository's ai-wrap handoff, architecture, and decisions, then summarize what to do next",
     "Run the Tier 0 checks with run_tier0 and summarize any failures locally via compress_log",

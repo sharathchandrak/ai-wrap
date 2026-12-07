@@ -35,6 +35,12 @@ proxy = [
 [project.scripts]
 ai-wrap = "aiorch.cli:app"
 
+[project.urls]
+Homepage = "https://github.com/sharathchandrak/ai-wrap"
+Repository = "https://github.com/sharathchandrak/ai-wrap"
+Issues = "https://github.com/sharathchandrak/ai-wrap/issues"
+Changelog = "https://github.com/sharathchandrak/ai-wrap/blob/main/CHANGELOG.md"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
