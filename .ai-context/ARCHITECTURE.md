@@ -1,6 +1,6 @@
 # Architecture — ai-wrap
 
-> Stack preset: `python` · Updated for v0.4.0.
+> Stack preset: `python` · Updated for v0.5.0.
 > Human-owned: ai-wrap never overwrites this file after init. Keep it current —
 > every AI agent (any IDE, any provider) reads this first.
 
@@ -23,13 +23,13 @@ ai-wrap/
 │   ├── cli.py                     # Typer CLI entrypoint (`ai-wrap`)
 │   ├── config.py                  # Global/repo TOML loading, validation, atomic writes, preset patching
 │   ├── status.py                  # Shared status/ROI aggregation for MCP get_status & /api/status
-│   ├── state/                     # .ai-context/ schema, gitinfo (D9), atomic store, brief builder, tier0 runner
+│   ├── state/                     # .ai-context/ schema, gitinfo (D9), store, brief, tier0, repomap, ide_sync
 │   ├── compress/                  # Diff/log filtering, Ollama streaming/embed client, JSON-schema compressors
 │   ├── cache/                     # Zero-dep SQLite cosine Q&A cache (nomic-embed-text, HEAD-scoped)
 │   ├── telemetry/                 # SQLite WAL: repo request_log/compression_runs/savings_daily + global quotas
-│   ├── mcp/                       # Zero-dep JSON-RPC 2.0 stdio server (15 tools, 5 resources, 1 prompt) + assets/status_app.html
+│   ├── mcp/                       # Zero-dep JSON-RPC 2.0 stdio server (17 tools, 5 resources, 1 prompt) + assets/status_app.html
 │   ├── router/                    # Heuristic + @tag + resident-aware 6 GB VRAM triage (for [proxy])
-│   └── proxy/                     # Optional FastAPI localhost proxy, adapters (Anthropic/OpenAI), dashboard
+│   └── proxy/                     # Optional FastAPI localhost proxy, OpenAI + Anthropic /v1/messages ingress, dashboard
 ├── ui/mcp-app/                    # TypeScript/esbuild source for pre-bundled ui://ai-wrap/status.html
 ├── extensions/vscode/             # VS Code status-bar extension (proxy + CLI fallback)
 ├── plugins/antigravity/           # Antigravity plugin bundle (MCP, rules, workflow skill)

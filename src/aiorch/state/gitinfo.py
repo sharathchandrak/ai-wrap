@@ -49,6 +49,15 @@ def git_text(args: list[str], cwd: Path) -> str:
     return _git(args, cwd)
 
 
+def tracked_files(cwd: Path) -> list[str]:
+    """Return NUL-delimited tracked file paths from git ls-files."""
+    try:
+        out = _git(["ls-files", "-z"], cwd)
+    except GitError:
+        return []
+    return [entry for entry in out.split("\0") if entry]
+
+
 def is_git_repo(path: Path) -> bool:
     try:
         return _git(["rev-parse", "--is-inside-work-tree"], path).strip() == "true"

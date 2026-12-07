@@ -2,6 +2,13 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [0.5.0] — 2026-12-07
+
+### Added
+- **Zero-dep structural repo map (`aiorch.state.repomap`):** Added Python AST + lightweight JS/TS/Go/Rust symbol/signature extractor prioritized by `active_working_set` and bounded by token budget, exposed via `ai-wrap map` CLI and `get_repo_map` MCP tool.
+- **Gitignored IDE rule shims (`aiorch.state.ide_sync`):** Added opt-in projection of `.ai-context/` handoffs into `.claude/CLAUDE.local.md`, `.cursor/rules/ai-wrap.mdc`, and optional `.github/copilot-instructions.md` (with `<!-- ai-wrap:managed -->` overwrite protection and automatic `.git/info/exclude` registration), exposed via `ai-wrap sync-ide [--clean]` CLI and `sync_ide` MCP tool.
+- **Anthropic `/v1/messages` proxy ingress (`aiorch.proxy.anthropic_ingress`):** Added `POST /v1/messages` (non-streaming, SSE streaming, `tool_use`/`tool_result`, `@tag` routing, failover, and handoff injection) and `POST /v1/messages/count_tokens` in `ai-wrap serve` so Claude Code CLI (`ANTHROPIC_BASE_URL=http://127.0.0.1:8787`) can route through `ai-wrap`.
+
 ## [0.4.0] — 2026-12-07
 
 ### Added

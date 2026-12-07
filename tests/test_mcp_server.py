@@ -45,6 +45,8 @@ def test_initialize_tools_list_and_notifications(tmp_path: Path) -> None:
         "app_refresh_status",
         "app_set_preset",
         "app_clear_cooldown",
+        "get_repo_map",
+        "sync_ide",
     }
     assert all("annotations" in t for t in tools)
     assert "prompts" in resp["result"]["capabilities"]
@@ -268,3 +270,24 @@ def test_mcp_app_dashboard_and_app_only_tools(tmp_path: Path, monkeypatch: pytes
     assert cleared["result"]["isError"] is False
     assert "Cleared cooldown for claude" in cleared["result"]["content"][0]["text"]
     assert cleared["result"]["structuredContent"]["providers"].get("claude") is None
+
+
+def test_mcp_repo_map_and_sync_ide_tools(git_repo: Path) -> None:
+    from aiorch.state.store import init_context
+
+    init_context(git_repo)
+    (git_repo / "app.py").write_text("def hello(name: str) -> str:\n    return name\n", encoding="utf-8")
+    run_git(git_repo, "add", "app.py")
+    server = build_server(git_repo)
+
+    mapped = _call(server, "get_repo_map", {"budget_tokens": 500})
+    assert mapped["result"]["isError"] is False
+    assert "def hello(name: str) -> str" in mapped["result"]["content"][0]["text"]
+
+    synced = _call(server, "sync_ide", {"targets": ["claude"], "git_exclude": True})
+    assert synced["result"]["isError"] is False
+    assert (git_repo / ".claude" / "CLAUDE.local.md").is_file()
+
+    cleaned = _call(server, "sync_ide", {"targets": ["claude"], "clean": True})
+    assert cleaned["result"]["isError"] is False
+    assert not (git_repo / ".claude" / "CLAUDE.local.md").exists()

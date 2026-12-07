@@ -1,0 +1,133 @@
+"""Opt-in gitignored IDE rule shims projecting .ai-context/ into Claude/Cursor/Copilot.
+
+D5-safe: zero proxy/router imports. Guards unmanaged files via <!-- ai-wrap:managed -->
+and excludes generated shims in .git/info/exclude rather than modifying tracked .gitignore.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from pathlib import Path
+
+from aiorch.config import atomic_write_text
+from aiorch.state import gitinfo
+from aiorch.state.brief import build_handoff_prompt
+
+MANAGED_MARKER = "<!-- ai-wrap:managed -->"
+
+SHIM_TARGETS: dict[str, str] = {
+    "claude": ".claude/CLAUDE.local.md",
+    "cursor": ".cursor/rules/ai-wrap.mdc",
+    "copilot": ".github/copilot-instructions.md",
+}
+DEFAULT_TARGETS = ("claude", "cursor")
+
+
+class IdeSyncError(RuntimeError):
+    """Raised when an IDE shim target is invalid or would clobber an unmanaged file."""
+
+
+def _validate_targets(targets: Sequence[str] | None, *, default_all: bool = False) -> list[str]:
+    selected = list(targets) if targets is not None else list(SHIM_TARGETS if default_all else DEFAULT_TARGETS)
+    normalized: list[str] = []
+    for raw in selected:
+        key = raw.strip().lower()
+        if key not in SHIM_TARGETS:
+            known = ", ".join(SHIM_TARGETS)
+            raise IdeSyncError(f"Unknown IDE shim target '{raw}'. Choose from: {known}")
+        if key not in normalized:
+            normalized.append(key)
+    return normalized
+
+
+def _render_shim(root: Path, target: str) -> str:
+    brief = build_handoff_prompt(root)
+    body = "\n".join(
+        [
+            MANAGED_MARKER,
+            "# ai-wrap Project Context (auto-generated shim — do not commit)",
+            "",
+            "- Read `.ai-context/ARCHITECTURE.md` and `.ai-context/DECISIONS.md` before changing contracts.",
+            "- Refresh state at checkpoints with `ai-wrap handoff update` (or MCP `update_handoff`).",
+            "",
+            brief,
+            "",
+        ]
+    )
+    if target == "cursor":
+        frontmatter = "\n".join(
+            [
+                "---",
+                "description: ai-wrap repository handoff and architecture rules",
+                "alwaysApply: true",
+                "---",
+                "",
+            ]
+        )
+        return frontmatter + body
+    return body
+
+
+def _ensure_git_excludes(root: Path, rel_paths: list[str]) -> bool:
+    if not rel_paths or not gitinfo.is_git_repo(root):
+        return False
+    exclude_path = gitinfo.git_path(root, "info/exclude")
+    existing = exclude_path.read_text(encoding="utf-8") if exclude_path.exists() else ""
+    existing_lines = {ln.strip() for ln in existing.splitlines() if ln.strip() and not ln.strip().startswith("#")}
+    missing = [p for p in rel_paths if p not in existing_lines]
+    if not missing:
+        return False
+    header = "# ai-wrap managed IDE shims"
+    block_lines = ([] if header in existing.splitlines() else [header]) + missing
+    sep = "\n" if existing and not existing.endswith("\n") else ""
+    new_text = existing + sep + "\n".join(block_lines) + "\n"
+    atomic_write_text(exclude_path, new_text)
+    return True
+
+
+def sync_ide_shims(
+    root: Path,
+    *,
+    targets: Sequence[str] | None = None,
+    git_exclude: bool = True,
+    force: bool = False,
+) -> dict:
+    """Write managed IDE rule shims and optionally register them in .git/info/exclude."""
+    resolved = root.resolve()
+    chosen = _validate_targets(targets, default_all=False)
+    for key in chosen:
+        rel = SHIM_TARGETS[key]
+        dest = resolved / rel
+        if dest.exists() and not force:
+            existing = dest.read_text(encoding="utf-8", errors="replace")
+            if MANAGED_MARKER not in existing:
+                raise IdeSyncError(f"Refusing to overwrite unmanaged file '{rel}'; pass --force to replace.")
+
+    written: list[str] = []
+    for key in chosen:
+        rel = SHIM_TARGETS[key]
+        atomic_write_text(resolved / rel, _render_shim(resolved, key))
+        written.append(rel)
+
+    excluded = _ensure_git_excludes(resolved, written) if git_exclude else False
+    return {"written": written, "excluded": excluded}
+
+
+def clean_ide_shims(root: Path, *, targets: Sequence[str] | None = None) -> dict:
+    """Delete ai-wrap-managed IDE shims while leaving any user-authored files intact."""
+    resolved = root.resolve()
+    chosen = _validate_targets(targets, default_all=True)
+    removed: list[str] = []
+    skipped: list[str] = []
+    for key in chosen:
+        rel = SHIM_TARGETS[key]
+        dest = resolved / rel
+        if not dest.exists():
+            continue
+        content = dest.read_text(encoding="utf-8", errors="replace")
+        if MANAGED_MARKER in content:
+            dest.unlink()
+            removed.append(rel)
+        else:
+            skipped.append(rel)
+    return {"removed": removed, "skipped": skipped}

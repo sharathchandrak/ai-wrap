@@ -53,6 +53,8 @@ ai-wrap handoff update       # refresh git facts; set current objective & next a
 ai-wrap status               # show objective, working set, staleness tripwire & local ROI
 ai-wrap status --json        # machine-readable JSON (incl. daily_savings & cache ROI)
 ai-wrap preset [NAME]        # view or persist routing preset (max_quality | balanced | quota_saver)
+ai-wrap map [--budget 1200]  # compact structural AST/signature repo map (working-set prioritized)
+ai-wrap sync-ide [--clean]   # write/clean gitignored Claude & Cursor rule shims (.git/info/exclude)
 ai-wrap check --list         # list allowlisted Tier 0 checks (lint, tests, [checks])
 ai-wrap check tests          # run a deterministic Tier 0 check (zero cloud tokens)
 ai-wrap validate             # CI/hook integrity check (exits 1 on missing/invalid files)
@@ -92,7 +94,7 @@ Run `ai-wrap mcp config` inside your repository to print ready-to-paste configur
 - **Antigravity (`mcp_config.json`)** — uses `"mcpServers"` with `"type": "stdio"`
 
 Restart your IDE after editing. Exposed MCP surface:
-- **Tools (15):** `get_handoff`, `get_architecture`, `get_decisions`, `update_handoff`, `record_decision`, `compress_diff`, `compress_log`, `get_status`, `run_tier0`, `cache_lookup`, `cache_store`, `open_dashboard` (interactive MCP App with Antigravity `aux_pane` + `global` entrypoints), plus app-only controls `app_refresh_status`, `app_set_preset`, `app_clear_cooldown`.
+- **Tools (17):** `get_handoff`, `get_architecture`, `get_decisions`, `update_handoff`, `record_decision`, `compress_diff`, `compress_log`, `get_status`, `run_tier0`, `cache_lookup`, `cache_store`, `get_repo_map`, `sync_ide`, `open_dashboard` (interactive MCP App with Antigravity `aux_pane` + `global` entrypoints), plus app-only controls `app_refresh_status`, `app_set_preset`, `app_clear_cooldown`.
 - **Resources (5):** `ai-context://handoff`, `ai-context://architecture`, `ai-context://decisions`, `ai-context://session-state`, `ui://ai-wrap/status.html` (pre-bundled self-contained SEP-1865 MCP App; zero Node.js required at runtime).
 - **Prompt (1):** `handoff_brief` (renders a compact `<ai-wrap-handoff>` block with live git delta).
 
@@ -108,7 +110,7 @@ Start the proxy scoped to a repository (binds `127.0.0.1:8787` only):
 ai-wrap serve --path /path/to/repo
 ```
 
-Point any OpenAI-compatible client (Cline, Continue, CLI agents) at `http://127.0.0.1:8787/v1`.
+Point any OpenAI-compatible client (Cline, Continue, CLI agents) at `http://127.0.0.1:8787/v1`, or point Anthropic-native clients such as Claude Code CLI at `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` (`/v1/messages` + `/v1/messages/count_tokens`).
 
 - **Single-repo scope:** `ai-wrap serve` loads `.ai-context/` and logs repo telemetry for the `--path` passed at startup; restart with a different `--path` when switching repositories.
 - **Verify health (PowerShell 5.1):** Use `Invoke-RestMethod http://127.0.0.1:8787/health` or `curl.exe http://127.0.0.1:8787/health` (`curl` in PowerShell 5.1 aliases `Invoke-WebRequest`).

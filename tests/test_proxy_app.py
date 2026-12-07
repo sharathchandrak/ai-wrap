@@ -265,3 +265,50 @@ def test_aborted_stream_not_logged_200_and_http_date_retry_after(tmp_path: Path)
         row = conn.execute("SELECT status, error FROM request_log ORDER BY id DESC LIMIT 1").fetchone()
     assert row[0] == 502 and "midstream fail" in row[1]
     assert not global_db_path().exists()
+
+
+def test_anthropic_messages_ingress_and_count_tokens(tmp_path: Path) -> None:
+    def claude_fail_429(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"retry-after": "60"}, text="rate limit")
+
+    client, calls = _client(tmp_path, {"claude": claude_fail_429, "gemini": _ok_json}, _cfg())
+
+    # count_tokens returns input_tokens estimate without calling upstream
+    cnt = client.post("/v1/messages/count_tokens", json={"messages": [{"role": "user", "content": "hello world"}]})
+    assert cnt.status_code == 200 and cnt.json()["input_tokens"] > 0
+    assert calls["claude"] == [] and calls["gemini"] == []
+
+    # Invalid payload -> Anthropic error shape
+    assert client.post("/v1/messages", json={"model": "x"}).status_code == 400
+
+    # Non-streaming /v1/messages fails over from 429 claude -> gemini and returns Anthropic Message shape
+    resp = client.post(
+        "/v1/messages",
+        json={
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 256,
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "design a cache"}]}],
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.headers["x-ai-wrap-provider"] == "gemini"
+    data = resp.json()
+    assert data["type"] == "message" and data["role"] == "assistant"
+    assert data["content"][0] == {"type": "text", "text": "gemini ok"}
+
+    # Streaming /v1/messages against @local emits valid Anthropic SSE events
+    def sse_local(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=SSE_OK.encode(), headers={"content-type": "text/event-stream"})
+
+    sclient, _ = _client(tmp_path, {"local": sse_local}, _cfg())
+    with sclient.stream(
+        "POST",
+        "/v1/messages",
+        json={"model": "local", "max_tokens": 128, "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+    ) as sresp:
+        assert sresp.status_code == 200
+        body = "".join(sresp.iter_text())
+    assert "event: message_start" in body
+    assert "event: content_block_delta" in body
+    assert "Hel" in body
+    assert "event: message_stop" in body

@@ -81,3 +81,19 @@ Format:
 - Consequences: Edits to `ui/mcp-app/src/` must run `npm run build` to refresh `status_app.html`;
   `app_set_preset` and `app_clear_cooldown` execute mutations directly via `config` and
   `telemetry.db` while keeping `mcp/` isolated from `proxy/` and `router/`.
+
+## D-0005 — Zero-dep AST/regex repo map, .git/info/exclude IDE shims, and Anthropic /v1/messages ingress
+
+- Date: 2026-12-07
+- Status: accepted
+- Decision: Implement structural repo mapping (`aiorch.state.repomap`) using Python stdlib
+  `ast` + regex signatures (no `tree-sitter` native wheels), write opt-in IDE rule shims
+  (`aiorch.state.ide_sync`) guarded by `<!-- ai-wrap:managed -->` and registered in
+  `.git/info/exclude`, and add `POST /v1/messages` + `POST /v1/messages/count_tokens`
+  ingress (`aiorch.proxy.anthropic_ingress`) delegating to `handle_chat`.
+- Rationale: Preserves the 4-dependency core install while cutting repo discovery tokens and
+  eliminating manual IDE rule duplication without dirtying `git status`; lets Claude Code
+  CLI (`ANTHROPIC_BASE_URL`) share `ai-wrap serve`'s routing, failover, and ROI metering.
+- Consequences: JS/TS/Go/Rust repo maps capture top-level declarations via regex rather than
+  full type resolution; existing unmanaged `.claude`/`.cursor`/`.github` rule files are never
+  overwritten unless `--force` is passed.

@@ -20,6 +20,8 @@ from aiorch.compress.service import CompressionOutcome, CompressorInputError
 from aiorch.config import ConfigError, load_global_config, set_global_preset, write_global_config
 from aiorch.state import gitinfo
 from aiorch.state.gitinfo import GitError
+from aiorch.state.ide_sync import SHIM_TARGETS, IdeSyncError, clean_ide_shims, sync_ide_shims
+from aiorch.state.repomap import DEFAULT_BUDGET_TOKENS, build_repo_map
 from aiorch.state.schema import SessionState, Stack
 from aiorch.state.store import (
     StateError,
@@ -183,6 +185,51 @@ def preset(
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None
     console.print(f"[green]Preset set[/green] to {name.strip()} ({path})")
+
+
+@app.command("map")
+def repo_map_cmd(
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    budget: int = typer.Option(DEFAULT_BUDGET_TOKENS, "--budget", "-b", help="Approximate output token budget."),
+    prefix: str | None = typer.Option(None, "--prefix", "-p", help="Filter to paths starting with this prefix."),
+) -> None:
+    """Print a compact structural symbol map of the repository (zero cloud calls)."""
+    result = build_repo_map(path.resolve(), budget_tokens=budget, prefix=prefix)
+    print(result.text)
+
+
+@app.command("sync-ide")
+def sync_ide_cmd(
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    target: list[str] | None = typer.Option(
+        None, "--target", "-t", help=f"IDE targets ({', '.join(SHIM_TARGETS)}). Repeatable."
+    ),
+    all_targets: bool = typer.Option(False, "--all", help="Sync all supported IDE shim targets."),
+    no_exclude: bool = typer.Option(False, "--no-exclude", help="Skip adding shims to .git/info/exclude."),
+    clean: bool = typer.Option(False, "--clean", help="Remove ai-wrap-managed IDE shims."),
+    force: bool = typer.Option(False, "--force", help="Overwrite existing unmanaged shim files."),
+) -> None:
+    """Write gitignored IDE rule shims projecting .ai-context/ into Claude, Cursor, or Copilot."""
+    resolved = path.resolve()
+    chosen = list(SHIM_TARGETS) if all_targets else target
+    try:
+        if clean:
+            res = clean_ide_shims(resolved, targets=chosen)
+            for item in res["removed"]:
+                console.print(f"  [yellow]removed[/yellow] {item}")
+            for item in res["skipped"]:
+                console.print(f"  [dim]kept unmanaged[/dim] {item}")
+            if not res["removed"] and not res["skipped"]:
+                console.print("[dim]No managed IDE shims found.[/dim]")
+            return
+        res = sync_ide_shims(resolved, targets=chosen, git_exclude=not no_exclude, force=force)
+    except IdeSyncError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    for item in res["written"]:
+        console.print(f"  [green]wrote[/green] {item}")
+    if res["excluded"]:
+        console.print("  [dim]registered shims in .git/info/exclude[/dim]")
 
 
 @app.command()
@@ -535,8 +582,8 @@ def mcp_config(
     console.print("\n[bold]Antigravity (mcp_config.json):[/bold]")
     console.print_json(json.dumps({"mcpServers": {"ai-wrap": {**base, "type": "stdio"}}}))
     console.print(
-        "\nRestart the IDE after editing. Tools: get_handoff, get_status, open_dashboard, update_handoff,"
-        " record_decision, compress_diff, compress_log, run_tier0, cache_lookup, cache_store,"
-        " get_architecture, get_decisions."
+        "\nRestart the IDE after editing. Tools: get_handoff, get_status, open_dashboard, get_repo_map,"
+        " sync_ide, update_handoff, record_decision, compress_diff, compress_log, run_tier0,"
+        " cache_lookup, cache_store, get_architecture, get_decisions."
     )
 

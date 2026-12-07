@@ -15,6 +15,12 @@ from starlette.background import BackgroundTask
 from aiorch import __version__
 from aiorch.config import GlobalConfig, load_global_config, set_global_preset
 from aiorch.proxy.adapters.factory import build_adapters
+from aiorch.proxy.anthropic_ingress import (
+    anthropic_to_openai_request,
+    estimate_messages_tokens,
+    openai_sse_to_anthropic,
+    openai_to_anthropic_response,
+)
 from aiorch.proxy.dashboard import DASHBOARD_HTML
 from aiorch.proxy.engine import AllProvidersFailed, handle_chat
 from aiorch.router.rules import RoutingError
@@ -74,6 +80,52 @@ def _chat_response(result) -> JSONResponse | StreamingResponse:
     )
 
 
+def _anthropic_error(status: int, err_type: str, message: str, *, headers: dict | None = None) -> JSONResponse:
+    return JSONResponse(
+        status_code=status,
+        content={"type": "error", "error": {"type": err_type, "message": message}},
+        headers=headers,
+    )
+
+
+def _anthropic_response(result, fallback_model: str) -> JSONResponse | StreamingResponse:
+    headers = {"x-ai-wrap-provider": result.provider, "x-ai-wrap-route": result.route_reason}
+    if result.byte_stream is not None:
+        return StreamingResponse(
+            openai_sse_to_anthropic(result.byte_stream, fallback_model),
+            media_type="text/event-stream",
+            headers=headers,
+            background=BackgroundTask(result.close),
+        )
+    if result.status != 200:
+        err = (result.json_body or {}).get("error") or {}
+        msg = str(err.get("message") if isinstance(err, dict) else err or "Upstream error")
+        return JSONResponse(
+            status_code=result.status,
+            content={"type": "error", "error": {"type": "api_error", "message": msg}},
+            headers=headers,
+            background=BackgroundTask(result.close),
+        )
+    return JSONResponse(
+        content=openai_to_anthropic_response(result.json_body or {}, fallback_model),
+        status_code=200,
+        headers=headers,
+        background=BackgroundTask(result.close),
+    )
+
+
+async def _parse_messages_payload(request: Request) -> tuple[dict | None, JSONResponse | None]:
+    try:
+        payload = await request.json()
+    except Exception:
+        return None, _anthropic_error(400, "invalid_request_error", "Request body must be valid JSON.")
+    if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list):
+        return None, _anthropic_error(
+            400, "invalid_request_error", "Request body must be a JSON object with a 'messages' list."
+        )
+    return payload, None
+
+
 def _register_proxy_routes(app: FastAPI, root: Path, adapter_map: dict, cfg: GlobalConfig) -> None:
     @app.get("/health")
     def health() -> dict:
@@ -125,6 +177,30 @@ def _register_proxy_routes(app: FastAPI, root: Path, adapter_map: dict, cfg: Glo
                 status_code=503, content={"error": {"message": str(exc), "type": "providers_exhausted"}}
             )
         return _chat_response(result)
+
+
+def _register_anthropic_routes(app: FastAPI, root: Path, adapter_map: dict, cfg: GlobalConfig) -> None:
+    @app.post("/v1/messages")
+    async def messages(request: Request):
+        payload, invalid = await _parse_messages_payload(request)
+        if invalid is not None or payload is None:
+            return invalid
+        openai_payload = anthropic_to_openai_request(payload)
+        try:
+            fn = functools.partial(handle_chat, root, openai_payload, adapters=adapter_map, global_cfg=cfg)
+            result = await anyio.to_thread.run_sync(fn)
+        except RoutingError as exc:
+            return _anthropic_error(400, "invalid_request_error", str(exc))
+        except AllProvidersFailed as exc:
+            return _anthropic_error(503, "overloaded_error", str(exc))
+        return _anthropic_response(result, str(payload.get("model", "")))
+
+    @app.post("/v1/messages/count_tokens")
+    async def count_tokens(request: Request):
+        payload, invalid = await _parse_messages_payload(request)
+        if invalid is not None or payload is None:
+            return invalid
+        return {"input_tokens": estimate_messages_tokens(payload)}
 
 
 def _register_dashboard_routes(app: FastAPI, root: Path, cfg: GlobalConfig) -> None:
@@ -193,5 +269,6 @@ def create_app(
         return await call_next(request)
 
     _register_proxy_routes(app, root, adapter_map, cfg)
+    _register_anthropic_routes(app, root, adapter_map, cfg)
     _register_dashboard_routes(app, root, cfg)
     return app

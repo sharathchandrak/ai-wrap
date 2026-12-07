@@ -18,6 +18,8 @@ from aiorch.config import VALID_PRESETS, atomic_write_text, set_global_preset
 from aiorch.mcp.server import McpServer, PromptDef, ResourceDef, ToolDef, ToolResult
 from aiorch.state import gitinfo
 from aiorch.state.brief import build_handoff_prompt
+from aiorch.state.ide_sync import SHIM_TARGETS, clean_ide_shims, sync_ide_shims
+from aiorch.state.repomap import DEFAULT_BUDGET_TOKENS, build_repo_map
 from aiorch.state.schema import WorkingSetEntry
 from aiorch.state.store import (
     ARCH_FILE,
@@ -293,6 +295,23 @@ def _app_clear_cooldown(root: Path, args: dict) -> ToolResult:
     return _status_tool_result(root, note=note)
 
 
+def _get_repo_map(root: Path, args: dict) -> str:
+    budget = int(args.get("budget_tokens", DEFAULT_BUDGET_TOKENS) or DEFAULT_BUDGET_TOKENS)
+    prefix = str(args.get("prefix", "")).strip() or None
+    return build_repo_map(root, budget_tokens=budget, prefix=prefix).text
+
+
+def _sync_ide(root: Path, args: dict) -> str:
+    targets = args.get("targets")
+    if targets is not None and not isinstance(targets, list):
+        raise ValueError("'targets' must be a list of strings")
+    target_list = [str(t) for t in targets] if targets is not None else None
+    if bool(args.get("clean", False)):
+        return json.dumps(clean_ide_shims(root, targets=target_list), indent=2)
+    git_exclude = bool(args.get("git_exclude", True))
+    return json.dumps(sync_ide_shims(root, targets=target_list, git_exclude=git_exclude), indent=2)
+
+
 _EMPTY_SCHEMA: dict = {"type": "object", "properties": {}}
 
 
@@ -485,6 +504,37 @@ def build_server(root: Path) -> McpServer:
             lambda args: _app_clear_cooldown(root, args),
             annotations=_WRITE_ANNOTATIONS,
             meta=_APP_ONLY_META,
+        ),
+        "get_repo_map": ToolDef(
+            "get_repo_map",
+            "Return a token-budgeted structural symbol map of supported source files (working-set prioritized).",
+            {
+                "type": "object",
+                "properties": {
+                    "budget_tokens": {"type": "integer", "default": DEFAULT_BUDGET_TOKENS},
+                    "prefix": {"type": "string", "description": "Optional path prefix filter (e.g. src/aiorch/mcp)."},
+                },
+            },
+            lambda args: _get_repo_map(root, args),
+            annotations=_READONLY_ANNOTATIONS,
+        ),
+        "sync_ide": ToolDef(
+            "sync_ide",
+            "Write or clean gitignored IDE rule shims (.claude/CLAUDE.local.md, .cursor/rules/ai-wrap.mdc).",
+            {
+                "type": "object",
+                "properties": {
+                    "targets": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": list(SHIM_TARGETS)},
+                        "description": "Defaults to ['claude', 'cursor'].",
+                    },
+                    "clean": {"type": "boolean", "default": False},
+                    "git_exclude": {"type": "boolean", "default": True},
+                },
+            },
+            lambda args: _sync_ide(root, args),
+            annotations=_WRITE_ANNOTATIONS,
         ),
     }
     resources = {
