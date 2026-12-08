@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "v0.7.0 complete: 8 live-tested bugs fixed, D-0007 viability guardrail, and usage/context/history monitors",
+  "current_objective": "Release ai-wrap v0.7.0 to PyPI",
   "guardrails": [],
   "completed_steps": [
     {
@@ -66,12 +66,17 @@
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Run manual live Antigravity MCP App + VS Code check when ready, then register PyPI Trusted Publishing and publish release",
+  "next_action": "Register PyPI Pending Publisher on pypi.org, delete stale v0.5.0 draft, and publish GitHub Release v0.7.0",
   "active_provider": "local",
   "ai_brief": "**Intent:** Add Phase 2 compression\n\n**Key changes:**\n- `src/aiorch/cli.py` - wire compress commands\n\n**Risks:**\n- _None reported._\n\n**Verify with:** uv run pytest\n\n**Input filtering:** truncated README.md (27 lines) to fit input budget; truncated docs/adr-001-unified-architecture.md (40 lines) to fit input budget; truncated src/aiorch/cli.py (161 lines) to fit input budget; truncated src/aiorch/compress/diff_compressor.py (89 lines) to fit input budget; truncated src/aiorch/compress/filtering.py (110 lines) to fit input budget; truncated src/aiorch/compress/log_compressor.py (67 lines) to fit input budget; truncated src/aiorch/compress/ollama_client.py (175 lines) to fit input budget; truncated src/aiorch/compress/schemas.py (44 lines) to fit input budget; truncated src/aiorch/compress/service.py (10 lines) to fit input budget; truncated src/aiorch/config.py (4 lines) to fit input budget; truncated src/aiorch/state/store.py (2 lines) to fit input budget; truncated src/aiorch/telemetry/db.py (74 lines) to fit input budget; truncated tests/conftest.py (34 lines) to fit input budget; truncated tests/test_compress_cli.py (86 lines) to fit input budget; truncated tests/test_filtering.py (60 lines) to fit input budget; truncated tests/test_ollama_client.py (85 lines) to fit input budget; truncated tests/test_telemetry.py (4 lines) to fit input budget",
   "branch": "main",
-  "head_sha": "74e563b065e70b7bf9536ed78d9bf6f7ec2cec9b",
+  "head_sha": "ee1964af40bfcf3430b5592a9bb60644f8822de0",
   "recent_commits": [
+    {
+      "sha": "ee1964a",
+      "subject": "chore: refresh handoff after Antigravity MCP scoping fix",
+      "date": "2026-12-08"
+    },
     {
       "sha": "74e563b",
       "subject": "fix: target ~/.gemini/config/mcp_config.json and scope global IDE MCP configs without hardcoded --path",
@@ -91,18 +96,17 @@
       "sha": "98508ac",
       "subject": "docs: refresh handoff after v0.6.0 universal setup",
       "date": "2026-12-08"
-    },
-    {
-      "sha": "bc87d14",
-      "subject": "feat: v0.6.0 — universal machine probe, llmfit model recommender, doctor/setup wizard, and 1-line installers",
-      "date": "2026-12-08"
     }
   ],
   "working_tree_changes": [
+    {
+      "status": " M",
+      "path": "CHANGELOG.md"
+    },
     {
       "status": "??",
       "path": ".vscode/"
     }
   ],
-  "updated_at": "2026-12-08T09:24:09.898333Z"
+  "updated_at": "2026-12-08T09:54:07.953111Z"
 }

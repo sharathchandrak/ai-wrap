@@ -2,6 +2,22 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [0.7.0] — 2026-12-08
+
+### Added
+- **Multi-window usage & quota monitor (`aiorch.telemetry.usage`, `ai-wrap usage`):** Tracks `1h`, `5h`, `24h`, `7d`, and `monthly` token and estimated-USD budgets per subscription (`[subscriptions.*]`), model, project, and client; includes built-in model pricing table, runaway-loop detector, passive upstream rate-limit header capture (`x-ratelimit-*`, `anthropic-ratelimit-*`, `retry-after`), `X-AI-Wrap-Agent`/`User-Agent` client tagging, deduplicated local-only Claude Code JSONL metadata sync (`ai-wrap usage sync`), and manual usage logging (`ai-wrap usage log`).
+- **Context budget monitor (`aiorch.state.context_budget`, `ai-wrap context`):** Estimates current repo-map, handoff, and session context footprint against configurable window limits with actionable trim suggestions.
+- **Lean history & handoff checkpoints (`aiorch.telemetry.history`, `ai-wrap history`):** Automatically saves capped `handoff_checkpoints` on state updates; supports `history`, `history show`, `history diff`, `history restore`, `history prune`, and `--csv` export while keeping SQLite strictly metadata-only.
+- **Expanded MCP server (`21` tools) & UI surfacing:** Added read-only `get_usage`, `get_context_budget`, and `get_history` MCP tools, optional per-call `path` overrides across all repo-scoped MCP tools for global multi-workspace use, and surfaced `usage_summary` and `context_budget` in `ai-wrap status`, `/dashboard`, and the interactive MCP App (`ui://ai-wrap/status.html`).
+- **Architecture guardrails (`D-0007`, `D-0008`):** Recorded the practical real-world viability / anti-over-engineering guardrail in `.ai-context/DECISIONS.md` and `.ai-context/ARCHITECTURE.md`.
+
+### Fixed
+- **Antigravity MCP config path & global multi-workspace `--path` scoping (`probe.py`, `ide_wire.py`, `cli.py`, `mcp/tools.py`):** Corrected Antigravity's global MCP path to `~/.gemini/config/mcp_config.json` (omitting redundant `"type": "stdio"`), omitted hardcoded `--path` from global IDE MCP configs (`antigravity`, `cursor`, `claude_code`, `cline`) while preserving workspace `.vscode/mcp.json` scoping, and enabled per-call `path` override in MCP tools.
+- **Proxy Ollama passthrough filtering (`proxy/adapters/openai_compat.py`):** Prevented 404s when clients pass cloud or placeholder model names (`auto`, `claude-*`, `gemini-*`, `gpt-*`) to local Ollama routes.
+- **`llmfit 0.4.8` schema & router filtering (`system/recommender.py`):** Adapted to `memory_required_gb`/`params_b` output, filtered unpullable non-Ollama tags and non-router models (`starcoder2`), added `--use-llmfit/--no-use-llmfit` CLI toggle, and surfaced live `%` pull progress during Ollama `/api/pull`.
+- **Semantic cache calibration & CLI markup (`cache/semantic.py`, `cli.py`, `mcp/tools.py`):** Added an exact-match fast path (`score=1.0`, zero embedding calls), calibrated `DEFAULT_CACHE_THRESHOLD` to `0.78` for `nomic-embed-text` asymmetric embeddings, and fixed literal `[green]HIT[/green]` markup in `ai-wrap cache lookup`.
+- **Windows & non-TTY hardening (`ide_wire.py`, `wizard.py`, `probe.py`):** Switched IDE JSON merges to `utf-8-sig` (handling Windows UTF-8 BOM files), guarded interactive prompts against non-TTY and `--dry-run` hangs, and fixed `_cline_settings_path` to respect `home_dir` when `%APPDATA%` is set.
+
 ## [0.6.0] — 2026-12-08
 
 ### Added
