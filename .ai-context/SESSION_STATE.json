@@ -58,6 +58,10 @@
     {
       "description": "feat: v0.7.0 — live bugfixes, D-0007 guardrail, and usage/context/history monitors",
       "commit": "6b40798"
+    },
+    {
+      "description": "fix: target ~/.gemini/config/mcp_config.json and scope global IDE MCP configs without hardcoded --path",
+      "commit": "74e563b"
     }
   ],
   "active_working_set": [],
@@ -66,8 +70,18 @@
   "active_provider": "local",
   "ai_brief": "**Intent:** Add Phase 2 compression\n\n**Key changes:**\n- `src/aiorch/cli.py` - wire compress commands\n\n**Risks:**\n- _None reported._\n\n**Verify with:** uv run pytest\n\n**Input filtering:** truncated README.md (27 lines) to fit input budget; truncated docs/adr-001-unified-architecture.md (40 lines) to fit input budget; truncated src/aiorch/cli.py (161 lines) to fit input budget; truncated src/aiorch/compress/diff_compressor.py (89 lines) to fit input budget; truncated src/aiorch/compress/filtering.py (110 lines) to fit input budget; truncated src/aiorch/compress/log_compressor.py (67 lines) to fit input budget; truncated src/aiorch/compress/ollama_client.py (175 lines) to fit input budget; truncated src/aiorch/compress/schemas.py (44 lines) to fit input budget; truncated src/aiorch/compress/service.py (10 lines) to fit input budget; truncated src/aiorch/config.py (4 lines) to fit input budget; truncated src/aiorch/state/store.py (2 lines) to fit input budget; truncated src/aiorch/telemetry/db.py (74 lines) to fit input budget; truncated tests/conftest.py (34 lines) to fit input budget; truncated tests/test_compress_cli.py (86 lines) to fit input budget; truncated tests/test_filtering.py (60 lines) to fit input budget; truncated tests/test_ollama_client.py (85 lines) to fit input budget; truncated tests/test_telemetry.py (4 lines) to fit input budget",
   "branch": "main",
-  "head_sha": "6b407985f7e562fcb8f95da0c7a77efbff04174d",
+  "head_sha": "74e563b065e70b7bf9536ed78d9bf6f7ec2cec9b",
   "recent_commits": [
+    {
+      "sha": "74e563b",
+      "subject": "fix: target ~/.gemini/config/mcp_config.json and scope global IDE MCP configs without hardcoded --path",
+      "date": "2026-12-08"
+    },
+    {
+      "sha": "c80a4bb",
+      "subject": "chore: refresh .ai-context handoff for v0.7.0",
+      "date": "2026-12-08"
+    },
     {
       "sha": "6b40798",
       "subject": "feat: v0.7.0 — live bugfixes, D-0007 guardrail, and usage/context/history monitors",
@@ -82,18 +96,13 @@
       "sha": "bc87d14",
       "subject": "feat: v0.6.0 — universal machine probe, llmfit model recommender, doctor/setup wizard, and 1-line installers",
       "date": "2026-12-08"
-    },
-    {
-      "sha": "eb88640",
-      "subject": "docs: refresh handoff for v0.5.0 public release",
-      "date": "2026-12-08"
-    },
-    {
-      "sha": "4c3b877",
-      "subject": "ci: exclude macos-latest Python 3.13 to avoid runner queue timeouts",
-      "date": "2026-12-08"
     }
   ],
-  "working_tree_changes": [],
-  "updated_at": "2026-12-08T08:16:00.549709Z"
+  "working_tree_changes": [
+    {
+      "status": "??",
+      "path": ".vscode/"
+    }
+  ],
+  "updated_at": "2026-12-08T09:24:09.898333Z"
 }
