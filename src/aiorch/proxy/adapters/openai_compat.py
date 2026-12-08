@@ -11,7 +11,10 @@ from collections.abc import Iterator
 
 import httpx
 
-from aiorch.proxy.adapters.base import DEFAULT_TIMEOUT, AdapterResult
+from aiorch.proxy.adapters.base import DEFAULT_TIMEOUT, AdapterResult, extract_rate_limit_headers
+
+_CLOUD_OR_SENTINEL_MODELS = {"auto", "local", "default", "ollama"}
+_CLOUD_MODEL_PREFIXES = ("claude-", "gemini-", "gpt-", "o1", "o3", "o4")
 
 
 class OpenAICompatAdapter:
@@ -36,9 +39,15 @@ class OpenAICompatAdapter:
             transport=transport,
         )
 
+    def _should_keep_requested_model(self, requested: str) -> bool:
+        low = requested.strip().lower()
+        if not low or low in _CLOUD_OR_SENTINEL_MODELS or low.startswith(_CLOUD_MODEL_PREFIXES):
+            return False
+        return (":" in low) or (not self.model)
+
     def _prepare(self, payload: dict, stream: bool) -> dict:
         body = dict(payload)
-        if not (self.prefer_requested_model and body.get("model")):
+        if not (self.prefer_requested_model and self._should_keep_requested_model(str(body.get("model") or ""))):
             body["model"] = self.model or body.get("model", "")
         body["stream"] = stream
         if stream and "stream_options" not in body:
@@ -57,17 +66,23 @@ class OpenAICompatAdapter:
             retry_after=resp.headers.get("retry-after"),
             error_excerpt=resp.text[:300],
             closer=resp.close,
+            rate_limits=extract_rate_limit_headers(resp.headers),
         )
 
     def stream(self, payload: dict) -> AdapterResult:
         request = self._client.build_request("POST", "/chat/completions", json=self._prepare(payload, True))
         resp = self._client.send(request, stream=True)
+        limits = extract_rate_limit_headers(resp.headers)
         if resp.status_code != 200:
             excerpt = resp.read().decode("utf-8", errors="replace")[:400]
             retry_after = resp.headers.get("retry-after")
             resp.close()
-            return AdapterResult(status=resp.status_code, retry_after=retry_after, error_excerpt=excerpt)
-        return AdapterResult(status=200, byte_stream=self._passthrough(resp), closer=resp.close)
+            return AdapterResult(
+                status=resp.status_code, retry_after=retry_after, error_excerpt=excerpt, rate_limits=limits
+            )
+        return AdapterResult(
+            status=200, byte_stream=self._passthrough(resp), closer=resp.close, rate_limits=limits
+        )
 
     @staticmethod
     def _passthrough(resp: httpx.Response) -> Iterator[bytes]:

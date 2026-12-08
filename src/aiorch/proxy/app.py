@@ -126,6 +126,16 @@ async def _parse_messages_payload(request: Request) -> tuple[dict | None, JSONRe
     return payload, None
 
 
+def _extract_client_tag(request: Request) -> str:
+    explicit = (request.headers.get("x-ai-wrap-agent") or "").strip()
+    if explicit:
+        return explicit[:40]
+    ua = (request.headers.get("user-agent") or "").strip()
+    if not ua:
+        return ""
+    return ua.split()[0].split("/", 1)[0][:40]
+
+
 def _register_proxy_routes(app: FastAPI, root: Path, adapter_map: dict, cfg: GlobalConfig) -> None:
     @app.get("/health")
     def health() -> dict:
@@ -168,7 +178,14 @@ def _register_proxy_routes(app: FastAPI, root: Path, adapter_map: dict, cfg: Glo
                 },
             )
         try:
-            fn = functools.partial(handle_chat, root, payload, adapters=adapter_map, global_cfg=cfg)
+            fn = functools.partial(
+                handle_chat,
+                root,
+                payload,
+                adapters=adapter_map,
+                global_cfg=cfg,
+                client_tag=_extract_client_tag(request),
+            )
             result = await anyio.to_thread.run_sync(fn)
         except RoutingError as exc:
             return JSONResponse(status_code=400, content={"error": {"message": str(exc), "type": "routing_error"}})
@@ -187,7 +204,14 @@ def _register_anthropic_routes(app: FastAPI, root: Path, adapter_map: dict, cfg:
             return invalid
         openai_payload = anthropic_to_openai_request(payload)
         try:
-            fn = functools.partial(handle_chat, root, openai_payload, adapters=adapter_map, global_cfg=cfg)
+            fn = functools.partial(
+                handle_chat,
+                root,
+                openai_payload,
+                adapters=adapter_map,
+                global_cfg=cfg,
+                client_tag=_extract_client_tag(request),
+            )
             result = await anyio.to_thread.run_sync(fn)
         except RoutingError as exc:
             return _anthropic_error(400, "invalid_request_error", str(exc))

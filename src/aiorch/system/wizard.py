@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import typer
 from rich.console import Console
@@ -186,7 +189,8 @@ def _pick_model(
     default_tag = choices[0].ollama_tag
     if not interactive:
         return default_tag
-    console.print(f"\n[bold]Select {role} model[/bold] (source: {choices[0].source}):")
+    sources = "/".join(dict.fromkeys(c.source for c in choices))
+    console.print(f"\n[bold]Select {role} model[/bold] (source: {sources}):")
     for idx, ch in enumerate(choices, start=1):
         star = " [green]* default[/green]" if ch.recommended else ""
         installed = " [cyan](installed)[/cyan]" if ch.installed else ""
@@ -218,6 +222,17 @@ def _maybe_install_ollama(console: Console, report: MachineReport, *, interactiv
     return proc.returncode == 0
 
 
+def _make_pull_callback(status: Any, tag: str) -> Callable[[str, int, int], None]:
+    def _cb(state_msg: str, completed: int, total: int) -> None:
+        if total > 0:
+            pct = min(100, int(completed * 100 / total))
+            status.update(f"Pulling {tag}: {state_msg} ({pct}%)")
+        elif state_msg:
+            status.update(f"Pulling {tag}: {state_msg}")
+
+    return _cb
+
+
 def _pull_missing_models(
     console: Console,
     report: MachineReport,
@@ -241,9 +256,9 @@ def _pull_missing_models(
     pulled: list[str] = []
     with OllamaClient(base_url=report.ollama.base_url) as client:
         for tag in missing:
-            with console.status(f"Pulling {tag} from Ollama..."):
+            with console.status(f"Pulling {tag} from Ollama...") as status:
                 try:
-                    client.pull_model(tag)
+                    client.pull_model(tag, on_progress=_make_pull_callback(status, tag))
                     pulled.append(tag)
                 except OllamaError as exc:
                     console.print(f"[red]Failed to pull {tag}:[/red] {rich_escape(str(exc))}")
@@ -353,7 +368,7 @@ def run_setup_wizard(
 ) -> dict:
     """Guided machine scan, model selection (llmfit/builtin), config write, and per-IDE wiring."""
     resolved = root.resolve()
-    interactive = not yes
+    interactive = sys.stdin.isatty() and not yes and not dry_run
     report = probe_machine(resolved, check_ollama=not no_ollama)
 
     gpus_text = ", ".join(f"{g.name} ({g.usable_vram_gb:.1f}GB)" for g in report.gpus) or "CPU-only"

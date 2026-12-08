@@ -321,10 +321,17 @@ def _cloud_keys_present(env: Mapping[str, str]) -> dict[str, bool]:
     }
 
 
-def _cline_settings_path(home: Path, sys_name: str) -> Path:
+def _cline_settings_path(home: Path, sys_name: str, *, explicit_home: bool = False) -> Path:
     tail = ("Code", "User", "globalStorage", "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json")
     if sys_name == "Windows":
-        base = Path(os.environ.get("APPDATA", home / "AppData" / "Roaming"))
+        fallback = home / "AppData" / "Roaming"
+        base = fallback
+        if not explicit_home:
+            raw_appdata = os.environ.get("APPDATA", "").strip()
+            if raw_appdata:
+                appdata = Path(raw_appdata)
+                if appdata.resolve().is_relative_to(home.resolve()):
+                    base = appdata
     elif sys_name == "Darwin":
         base = home / "Library" / "Application Support"
     else:
@@ -347,7 +354,7 @@ def detect_ides(
     vscode_hit = bool(find_bin("code")) or (root / ".vscode").is_dir()
     cursor_dir = home / ".cursor"
     claude_dir = home / ".claude"
-    cline_cfg = _cline_settings_path(home, sys_name)
+    cline_cfg = _cline_settings_path(home, sys_name, explicit_home=home_dir is not None)
 
     return [
         DetectedIde(

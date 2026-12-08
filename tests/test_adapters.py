@@ -202,3 +202,31 @@ def test_anthropic_cache_tokens_sse_error_and_invalid_json() -> None:
     res = adapter.complete({"messages": [{"role": "user", "content": "hi"}]})
     assert res.status == 502
     adapter.close()
+
+
+def test_openai_compat_prefer_requested_model_filters_sentinels_and_cloud() -> None:
+    seen_models: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_models.append(json.loads(request.content)["model"])
+        return httpx.Response(200, json={"id": "x", "choices": []})
+
+    adapter = OpenAICompatAdapter(
+        name="local",
+        base_url="http://127.0.0.1:11434/v1",
+        model="qwen2.5-coder:1.5b",
+        prefer_requested_model=True,
+        transport=httpx.MockTransport(handler),
+    )
+    for requested in ("llama3.2:latest", "auto", "local", "claude-sonnet-4-5", "gemini-2.5-pro", "gpt-4o"):
+        adapter.complete({"model": requested, "messages": []})
+    adapter.close()
+
+    assert seen_models == [
+        "llama3.2:latest",
+        "qwen2.5-coder:1.5b",
+        "qwen2.5-coder:1.5b",
+        "qwen2.5-coder:1.5b",
+        "qwen2.5-coder:1.5b",
+        "qwen2.5-coder:1.5b",
+    ]

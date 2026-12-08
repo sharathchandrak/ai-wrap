@@ -88,6 +88,17 @@ def test_probe_machine_ide_detection_and_cloud_key_boolean_safety(tmp_path: Path
     assert "sk-ant-super-secret" not in dumped
 
 
+def test_detect_ides_windows_respects_explicit_home_over_appdata(tmp_path: Path, monkeypatch) -> None:
+    custom_home = tmp_path / "custom_home"
+    (custom_home / "AppData" / "Roaming" / "Code" / "User" / "globalStorage" / "saoudrizwan.claude-dev").mkdir(
+        parents=True
+    )
+    monkeypatch.setenv("APPDATA", str(tmp_path / "other_appdata"))
+    ides = {i.id: i for i in detect_ides(tmp_path, home_dir=custom_home, system="Windows", which=lambda _: None)}
+    assert ides["cline"].detected is True
+    assert Path(ides["cline"].config_path).is_relative_to(custom_home)
+
+
 def test_ollama_client_version_list_and_pull_stream() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/version":

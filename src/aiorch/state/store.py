@@ -192,9 +192,31 @@ def load_state(root: Path) -> SessionState:
         raise StateError(f"{path} is not valid JSON: {exc}") from exc
 
 
-def save_state(root: Path, state: SessionState) -> None:
-    _atomic_write(state_path(root), state.model_dump_json(indent=2) + "\n")
-    _atomic_write(handoff_path(root), render_handoff(state))
+def save_state(
+    root: Path, state: SessionState, *, record_checkpoint: bool = True, trigger: str = "update"
+) -> Path:
+    state_json = state.model_dump_json(indent=2) + "\n"
+    handoff_md = render_handoff(state)
+    _atomic_write(state_path(root), state_json)
+    out_path = handoff_path(root)
+    _atomic_write(out_path, handoff_md)
+    if record_checkpoint:
+        try:
+            from aiorch.telemetry.db import record_handoff_checkpoint
+
+            record_handoff_checkpoint(
+                root,
+                head_sha=state.head_sha,
+                branch=state.branch,
+                objective=state.current_objective,
+                next_action=state.next_action,
+                state_json=state_json,
+                handoff_md=handoff_md,
+                trigger=trigger,
+            )
+        except Exception:
+            pass
+    return out_path
 
 
 def refresh_git_facts(state: SessionState, root: Path, *, append_commits: bool = True) -> tuple[SessionState, int]:

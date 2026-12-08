@@ -43,6 +43,7 @@ CREATE INDEX IF NOT EXISTS idx_qa_cache_ns_sha ON qa_cache (namespace, head_sha)
 
 _CACHE_INIT_LOCK = threading.Lock()
 _INITIALIZED_CACHE_DBS: set[Path] = set()
+DEFAULT_CACHE_THRESHOLD = 0.78
 
 
 @dataclass
@@ -171,11 +172,28 @@ def store_qa(
         return int(cur.lastrowid or 0)
 
 
+def _record_and_return_match(
+    root: Path, match_row: sqlite3.Row, score: float, sha: str
+) -> CacheMatch:
+    new_hits = int(match_row["hits"]) + 1
+    with _connect_cache(root) as conn:
+        conn.execute("UPDATE qa_cache SET hits = ? WHERE id = ?", (new_hits, int(match_row["id"])))
+    record_cache_hit(root, int(match_row["tokens_est"]))
+    return CacheMatch(
+        id=int(match_row["id"]),
+        question=str(match_row["question"]),
+        answer=str(match_row["answer"]),
+        score=round(score, 4),
+        head_sha=sha,
+        hits=new_hits,
+    )
+
+
 def lookup_qa(
     root: Path,
     question: str,
     *,
-    threshold: float = 0.88,
+    threshold: float = DEFAULT_CACHE_THRESHOLD,
     namespace: str = "repo-qa",
     head_sha: str | None = None,
     client: OllamaClient | None = None,
@@ -196,6 +214,11 @@ def lookup_qa(
     if not rows:
         return None
 
+    q_lower = q_clean.lower()
+    for row in rows:
+        if str(row["question"]).strip().lower() == q_lower:
+            return _record_and_return_match(root, row, 1.0, sha)
+
     q_vec, _ = _embed_text(root, q_clean, prefix="search_query: ", client=client)
     best: tuple[float, sqlite3.Row] | None = None
     for row in rows:
@@ -206,18 +229,7 @@ def lookup_qa(
         return None
 
     best_score, match_row = best
-    new_hits = int(match_row["hits"]) + 1
-    with _connect_cache(root) as conn:
-        conn.execute("UPDATE qa_cache SET hits = ? WHERE id = ?", (new_hits, int(match_row["id"])))
-    record_cache_hit(root, int(match_row["tokens_est"]))
-    return CacheMatch(
-        id=int(match_row["id"]),
-        question=str(match_row["question"]),
-        answer=str(match_row["answer"]),
-        score=round(best_score, 4),
-        head_sha=sha,
-        hits=new_hits,
-    )
+    return _record_and_return_match(root, match_row, best_score, sha)
 
 
 def cache_stats(root: Path) -> dict:

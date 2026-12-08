@@ -11,7 +11,8 @@ from rich.console import Console
 from rich.markup import escape as rich_escape
 from rich.panel import Panel
 
-from aiorch.cache.semantic import cache_stats, clear_cache, lookup_qa, store_qa
+from aiorch.cache.semantic import DEFAULT_CACHE_THRESHOLD, cache_stats, clear_cache, lookup_qa, store_qa
+from aiorch.cli_monitors import register_monitor_commands
 from aiorch.compress.diff_compressor import run_diff_compression
 from aiorch.compress.log_compressor import run_log_compression
 from aiorch.compress.ollama_client import OllamaError
@@ -50,6 +51,7 @@ app = typer.Typer(
 handoff_app = typer.Typer(help="Handoff protocol commands.", no_args_is_help=True)
 app.add_typer(handoff_app, name="handoff")
 console = Console()
+register_monitor_commands(app, console)
 
 
 def _load_or_exit(root: Path) -> SessionState:
@@ -274,7 +276,9 @@ def setup(
     yes: bool = typer.Option(False, "--yes", "-y", help="Non-interactive: accept default hardware profile & models."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview scan and choices without writing."),
     no_ollama: bool = typer.Option(False, "--no-ollama", help="Subscription/cloud-IDE setup without Ollama."),
-    use_llmfit: bool | None = typer.Option(None, "--use-llmfit", help="Prefer llmfit when available."),
+    use_llmfit: bool | None = typer.Option(
+        None, "--use-llmfit/--no-use-llmfit", help="Prefer or disable llmfit when available."
+    ),
     write_ide: bool = typer.Option(False, "--write-ide", help="With --yes, write detected IDE MCP configs."),
     skip_ide: bool = typer.Option(False, "--skip-ide", help="Skip IDE MCP configuration prompts."),
     pull_models: bool | None = typer.Option(
@@ -537,7 +541,7 @@ def cache_clear_cmd(
 def cache_lookup_cmd(
     question: str = typer.Argument(..., help="Question to look up in the semantic cache."),
     path: Path = typer.Option(Path("."), help="Repository root."),
-    threshold: float = typer.Option(0.88, help="Minimum cosine similarity threshold (0-1)."),
+    threshold: float = typer.Option(DEFAULT_CACHE_THRESHOLD, help="Minimum cosine similarity threshold (0-1)."),
     namespace: str = typer.Option("repo-qa", help="Cache namespace."),
 ) -> None:
     """Look up a semantically similar cached Q&A entry for the current HEAD."""
@@ -549,7 +553,8 @@ def cache_lookup_cmd(
     if match is None:
         console.print("[dim]Cache miss.[/dim]")
         raise typer.Exit(1)
-    console.print(f"[green]HIT[/green] (score={match.score:.4f}, hits={match.hits}):\n{match.answer}", markup=False)
+    console.print(f"[green]HIT[/green] (score={match.score:.4f}, hits={match.hits}):")
+    console.print(match.answer, markup=False)
 
 
 @cache_app.command("store")

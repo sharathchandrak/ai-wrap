@@ -34,7 +34,8 @@ DASHBOARD_HTML = """<!doctype html>
   <div class="card"><h2>Routing preset</h2><div id="presets"></div>
     <p class="muted" id="handoff"></p></div>
   <div class="card"><h2>Local offload</h2><div class="metric" id="offload">-</div>
-    <p class="muted" id="roi"></p></div>
+    <p class="muted" id="roi"></p>
+    <p class="muted" id="budget"></p></div>
 </div>
 <div class="card"><h2>Providers</h2><table id="providers"></table></div>
 <div class="row">
@@ -81,6 +82,11 @@ async function refresh() {
       : "no .ai-context/ in this repo";
     el("offload").textContent = Math.round(s.roi.offload_ratio * 100) + "%";
     el("roi").textContent = `${s.roi.local_tokens.toLocaleString()} local + ${s.roi.compression_tokens.toLocaleString()} compression tokens | est. $${s.roi.est_cost_saved_usd} saved`;
+    const u24 = s.usage_summary?.totals_24h;
+    const ctx = s.context_budget;
+    el("budget").textContent = (u24 ? `24h: ${u24.total_tokens.toLocaleString()} tok ($${u24.est_cost_usd.toFixed(4)})` : "") +
+      (ctx ? ` | ctx: ${ctx.total_tokens.toLocaleString()} tok (${ctx.utilization_pct}%)` : "") +
+      (s.usage_summary?.runaway_alerts ? ` | alerts: ${s.usage_summary.runaway_alerts}` : "");
     el("providers").innerHTML = "<thead><tr><th scope='col'>provider</th><th scope='col'>model</th><th scope='col'>quota (60 min)</th><th scope='col'>cooldown</th><th scope='col'></th></tr></thead><tbody>" +
       Object.entries(s.providers).map(([name, p]) => {
         const pct = Math.min(100, Math.max(0, Math.round(p.usage_ratio * 100)));

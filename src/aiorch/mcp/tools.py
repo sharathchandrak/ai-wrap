@@ -10,7 +10,7 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
-from aiorch.cache.semantic import lookup_qa, store_qa
+from aiorch.cache.semantic import DEFAULT_CACHE_THRESHOLD, lookup_qa, store_qa
 from aiorch.compress.diff_compressor import run_diff_compression
 from aiorch.compress.log_compressor import run_log_compression
 from aiorch.compress.schemas import LogSummary, render_diff_brief, render_log_brief
@@ -18,6 +18,7 @@ from aiorch.config import VALID_PRESETS, atomic_write_text, set_global_preset
 from aiorch.mcp.server import McpServer, PromptDef, ResourceDef, ToolDef, ToolResult
 from aiorch.state import gitinfo
 from aiorch.state.brief import build_handoff_prompt
+from aiorch.state.context_budget import DEFAULT_CONTEXT_WINDOW, analyze_context_budget
 from aiorch.state.ide_sync import SHIM_TARGETS, clean_ide_shims, sync_ide_shims
 from aiorch.state.repomap import DEFAULT_BUDGET_TOKENS, build_repo_map
 from aiorch.state.schema import WorkingSetEntry
@@ -36,6 +37,8 @@ from aiorch.status import status_report
 from aiorch.system.probe import probe_machine
 from aiorch.system.wizard import build_doctor_checks
 from aiorch.telemetry.db import clear_cooldown
+from aiorch.telemetry.history import query_history
+from aiorch.telemetry.usage import usage_report
 
 _DECISION_LOCK = threading.Lock()
 _READONLY_ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
@@ -222,7 +225,7 @@ def _cache_lookup(root: Path, args: dict) -> str:
     question = str(args.get("question", "")).strip()
     if not question:
         raise ValueError("'question' is required")
-    threshold = float(args.get("threshold", 0.88))
+    threshold = float(args.get("threshold", DEFAULT_CACHE_THRESHOLD))
     namespace = str(args.get("namespace", "repo-qa") or "repo-qa")
     match = lookup_qa(root, question, threshold=threshold, namespace=namespace)
     if match is None:
@@ -319,6 +322,26 @@ def _doctor_report(root: Path, args: dict) -> str:
     report = probe_machine(root, check_ollama=check_ollama)
     checks, healthy = build_doctor_checks(root, report)
     return json.dumps({"machine": report.to_dict(), "checks": checks, "healthy": healthy}, indent=2)
+
+
+def _get_usage(root: Path, args: dict) -> str:
+    group_by = str(args.get("group_by", "provider") or "provider")
+    since = str(args.get("since", "24h") or "24h")
+    return json.dumps(usage_report(root, group_by=group_by, since=since), indent=2, default=str)
+
+
+def _get_context_budget(root: Path, args: dict) -> str:
+    window = int(args.get("window_tokens", DEFAULT_CONTEXT_WINDOW) or DEFAULT_CONTEXT_WINDOW)
+    return json.dumps(analyze_context_budget(root, window_tokens=window), indent=2, default=str)
+
+
+def _get_history(root: Path, args: dict) -> str:
+    kind = str(args.get("kind", "all") or "all")
+    provider = str(args.get("provider", "") or "").strip() or None
+    since = str(args.get("since", "7d") or "7d")
+    limit = int(args.get("limit", 25) or 25)
+    rows = query_history(root, kind=kind, provider=provider, since=since, limit=limit)
+    return json.dumps(rows, indent=2, default=str)
 
 
 _EMPTY_SCHEMA: dict = {"type": "object", "properties": {}}
@@ -451,7 +474,7 @@ def build_server(root: Path) -> McpServer:
                 "type": "object",
                 "properties": {
                     "question": {"type": "string"},
-                    "threshold": {"type": "number", "default": 0.88},
+                    "threshold": {"type": "number", "default": DEFAULT_CACHE_THRESHOLD},
                     "namespace": {"type": "string", "default": "repo-qa"},
                 },
                 "required": ["question"],
@@ -555,6 +578,50 @@ def build_server(root: Path) -> McpServer:
                 },
             },
             lambda args: _doctor_report(root, args),
+            annotations=_READONLY_ANNOTATIONS,
+        ),
+        "get_usage": ToolDef(
+            "get_usage",
+            "Read-only: multi-window quota/spend usage grouped by provider, project, subscription, model, or client.",
+            {
+                "type": "object",
+                "properties": {
+                    "group_by": {
+                        "type": "string",
+                        "enum": ["provider", "project", "subscription", "model", "client"],
+                        "default": "provider",
+                    },
+                    "since": {"type": "string", "default": "24h"},
+                },
+            },
+            lambda args: _get_usage(root, args),
+            annotations=_READONLY_ANNOTATIONS,
+        ),
+        "get_context_budget": ToolDef(
+            "get_context_budget",
+            "Read-only: measure .ai-context/, working set, repo map, and IDE shim tokens against a context window.",
+            {
+                "type": "object",
+                "properties": {
+                    "window_tokens": {"type": "integer", "default": DEFAULT_CONTEXT_WINDOW},
+                },
+            },
+            lambda args: _get_context_budget(root, args),
+            annotations=_READONLY_ANNOTATIONS,
+        ),
+        "get_history": ToolDef(
+            "get_history",
+            "Read-only: query recent proxy requests, local compressions, and handoff checkpoints.",
+            {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["all", "handoff", "request", "compression"], "default": "all"},
+                    "provider": {"type": "string"},
+                    "since": {"type": "string", "default": "7d"},
+                    "limit": {"type": "integer", "default": 25},
+                },
+            },
+            lambda args: _get_history(root, args),
             annotations=_READONLY_ANNOTATIONS,
         ),
     }

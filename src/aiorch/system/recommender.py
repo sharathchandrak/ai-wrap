@@ -77,6 +77,26 @@ _BUILTIN_CATALOG: dict[str, list[tuple[str, float, float, str]]] = {
 }
 
 _FIT_RANK = {"perfect": 0, "good": 1, "marginal": 2}
+_KNOWN_OLLAMA_FAMILIES = {
+    "qwen2.5",
+    "qwen2.5-coder",
+    "qwen3",
+    "llama3",
+    "llama3.1",
+    "llama3.2",
+    "gemma2",
+    "gemma3",
+    "phi3",
+    "phi3.5",
+    "phi4",
+    "mistral",
+    "codestral",
+    "deepseek-r1",
+    "deepseek-coder",
+    "starcoder2",
+    "smollm2",
+}
+_NON_ROUTER_PREFIXES = ("starcoder", "codellama", "codestral")
 
 
 def _default_runner(argv: list[str]) -> str | None:
@@ -110,7 +130,7 @@ def map_hf_to_ollama_tag(name: str, explicit_tag: str = "") -> str | None:
     slug = re.sub(r"(?:-(?:mlx|gguf|fp16|bf16|\d+bit))+$", "", slug)
     slug = re.sub(r"-(?:instruct|chat|it)$", "", slug)
     match = re.match(r"^([a-z0-9._-]+)-(\d+(?:\.\d+)?b)$", slug)
-    if match:
+    if match and match.group(1) in _KNOWN_OLLAMA_FAMILIES:
         return f"{match.group(1)}:{match.group(2)}"
     if ":" in raw and "/" not in raw:
         return raw
@@ -218,6 +238,16 @@ def _builtin_choices(
     return choices
 
 
+def _estimate_llmfit_gb(item: dict) -> float:
+    if item.get("disk_size_gb"):
+        return round(float(item["disk_size_gb"]), 2)
+    if item.get("params_b"):
+        return round(float(item["params_b"]) * 0.65, 2)
+    if item.get("memory_required_gb"):
+        return round(float(item["memory_required_gb"]), 2)
+    return 0.0
+
+
 def _convert_llmfit_items(
     raw_items: list[dict],
     role: str,
@@ -231,15 +261,16 @@ def _convert_llmfit_items(
         tag = map_hf_to_ollama_tag(str(item.get("name", "")), str(item.get("tag", "")))
         if not tag:
             continue
-        if role == "router" and float(item.get("disk_size_gb") or 0) > 3.5:
-            continue  # routers must stay fast & compact
+        est_gb = _estimate_llmfit_gb(item)
+        if role == "router" and (est_gb > 3.5 or tag.startswith(_NON_ROUTER_PREFIXES)):
+            continue  # routers must stay fast, compact, and instruction-tuned
         out.append(
             ModelChoice(
                 ollama_tag=tag,
                 role=role,
                 fit_level=fit,
                 run_mode=str(item.get("run_mode", "GPU")),
-                est_size_gb=round(float(item.get("disk_size_gb") or 0.0), 2),
+                est_size_gb=est_gb,
                 installed=bool(item.get("installed")) or _is_installed(tag, installed_set),
                 source="llmfit",
                 score=float(item.get("score") or 80.0),
@@ -252,7 +283,10 @@ def _convert_llmfit_items(
 def _merge_and_rank(llmfit_items: list[ModelChoice], builtin_items: list[ModelChoice]) -> list[ModelChoice]:
     merged: dict[str, ModelChoice] = {}
     for item in [*builtin_items, *llmfit_items]:
-        if item.ollama_tag not in merged or item.source == "llmfit":
+        prev = merged.get(item.ollama_tag)
+        if prev is None or item.source == "llmfit":
+            if prev is not None and item.est_size_gb <= 0 < prev.est_size_gb:
+                item.est_size_gb = prev.est_size_gb
             merged[item.ollama_tag] = item
     ranked = sorted(
         merged.values(),

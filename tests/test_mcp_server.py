@@ -48,6 +48,9 @@ def test_initialize_tools_list_and_notifications(tmp_path: Path) -> None:
         "get_repo_map",
         "sync_ide",
         "doctor",
+        "get_usage",
+        "get_context_budget",
+        "get_history",
     }
     assert all("annotations" in t for t in tools)
     assert "prompts" in resp["result"]["capabilities"]
@@ -298,3 +301,24 @@ def test_mcp_repo_map_and_sync_ide_tools(git_repo: Path) -> None:
     doc_payload = json.loads(doc["result"]["content"][0]["text"])
     assert doc_payload["healthy"] is True
     assert doc_payload["machine"]["recommended_profile"] in {"cpu", "6gb", "12gb", "24gb"}
+
+
+def test_mcp_usage_context_and_history_tools(git_repo: Path) -> None:
+    from aiorch.state.store import init_context
+    from aiorch.telemetry.usage import log_manual_usage
+
+    init_context(git_repo)
+    log_manual_usage("claude_pro", tokens=1200, cost_usd=0.05, project=git_repo.name)
+    server = build_server(git_repo)
+
+    usage_raw = _call(server, "get_usage", {"group_by": "project", "since": "24h"})["result"]["content"][0]["text"]
+    usage_res = json.loads(usage_raw)
+    assert usage_res["totals"]["total_tokens"] == 1200
+
+    ctx_raw = _call(server, "get_context_budget", {"window_tokens": 128000})["result"]["content"][0]["text"]
+    ctx_res = json.loads(ctx_raw)
+    assert ctx_res["window_tokens"] == 128000 and ctx_res["total_tokens"] > 0
+
+    hist_raw = _call(server, "get_history", {"kind": "handoff", "since": "7d"})["result"]["content"][0]["text"]
+    hist_res = json.loads(hist_raw)
+    assert len(hist_res) >= 1 and hist_res[0]["kind"] == "handoff"

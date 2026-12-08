@@ -63,6 +63,18 @@ interface RoiInfo {
   est_cost_saved_usd: number;
 }
 
+interface UsageSummary {
+  totals_24h: { requests: number; total_tokens: number; est_cost_usd: number };
+  runaway_alerts: number;
+}
+
+interface ContextBudgetSummary {
+  total_tokens: number;
+  window_tokens: number;
+  utilization_pct: number;
+  warning_count: number;
+}
+
 interface StatusReport {
   version: string;
   preset: string;
@@ -72,11 +84,13 @@ interface StatusReport {
   daily_savings: DailyRow[];
   recent: { requests: RecentRequest[]; compressions: RecentCompression[] };
   handoff: HandoffInfo | null;
+  usage_summary?: UsageSummary;
+  context_budget?: ContextBudgetSummary;
 }
 
 const PRESETS = ["max_quality", "balanced", "quota_saver"] as const;
 
-const app = new App({ name: "ai-wrap-status", version: "0.6.0" });
+const app = new App({ name: "ai-wrap-status", version: "0.7.0" });
 
 let currentReport: StatusReport | null = null;
 let busy = false;
@@ -183,7 +197,11 @@ function renderHandoff(handoff: HandoffInfo | null): void {
   );
 }
 
-function renderRoi(roi: RoiInfo): void {
+function renderRoi(
+  roi: RoiInfo,
+  usageSummary?: UsageSummary,
+  contextBudget?: ContextBudgetSummary,
+): void {
   const container = document.getElementById("roi-panel");
   if (!container) return;
   container.replaceChildren();
@@ -194,6 +212,16 @@ function renderRoi(roi: RoiInfo): void {
     ["Cache hits", `${roi.cache_hits || 0} (${(roi.cache_tokens_saved || 0).toLocaleString()}t)`],
     ["Est. saved", `$${(roi.est_cost_saved_usd || 0).toFixed(4)}`],
   ];
+  if (usageSummary) {
+    items.push([
+      "24h usage",
+      `${usageSummary.totals_24h.total_tokens.toLocaleString()}t ($${usageSummary.totals_24h.est_cost_usd.toFixed(3)})`,
+    ]);
+  }
+  if (contextBudget) {
+    const warn = contextBudget.warning_count > 0 ? ` (${contextBudget.warning_count}w)` : "";
+    items.push(["Context", `${contextBudget.total_tokens.toLocaleString()}t (${contextBudget.utilization_pct}%)${warn}`]);
+  }
   for (const [label, value] of items) {
     container.appendChild(
       el("div", { className: "kpi" }, [
@@ -355,7 +383,7 @@ function renderReport(report: StatusReport): void {
   if (ver) ver.textContent = `v${report.version}`;
   renderPresets(report.preset);
   renderHandoff(report.handoff);
-  renderRoi(report.roi);
+  renderRoi(report.roi, report.usage_summary, report.context_budget);
   renderProviders(report.providers, report.failover_threshold);
   renderDaily(report.daily_savings);
   renderRecent(report.recent);

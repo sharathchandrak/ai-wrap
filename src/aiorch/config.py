@@ -117,6 +117,24 @@ class ProviderConfig(BaseModel):
     hourly_request_cap: int = 0  # 0 = unlimited
     hourly_token_cap: int = 0
     priority: int = 100  # lower = preferred in the Tier 2 failover chain
+    subscription: str = ""  # optional named pool in [subscriptions.<name>]
+    input_cost_per_mtok: float = 0.0  # optional override of built-in model pricing
+    output_cost_per_mtok: float = 0.0
+
+
+class SubscriptionConfig(BaseModel):
+    """Optional multi-window quota / spend pool (1h, 5h, daily, weekly, monthly)."""
+
+    providers: list[str] = Field(default_factory=list)
+    window_1h_tokens: int = 0
+    window_1h_requests: int = 0
+    window_5h_tokens: int = 0
+    window_5h_requests: int = 0
+    daily_tokens: int = 0
+    daily_usd: float = 0.0
+    weekly_tokens: int = 0
+    monthly_budget_usd: float = 0.0
+    reset_day: int = Field(default=1, ge=1, le=28)
 
 
 class DashboardConfig(BaseModel):
@@ -130,6 +148,7 @@ class GlobalConfig(BaseModel):
     proxy: ProxyConfig = Field(default_factory=ProxyConfig)
     routing: RoutingConfig = Field(default_factory=RoutingConfig)
     providers: dict[str, ProviderConfig] = Field(default_factory=dict)  # empty = local-only
+    subscriptions: dict[str, SubscriptionConfig] = Field(default_factory=dict)
     dashboard: DashboardConfig = Field(default_factory=DashboardConfig)
 
     def profile(self, name: str | None = None) -> ModelProfile:
@@ -239,6 +258,14 @@ keep_alive = "30m"
 # base_url = "http://100.x.y.z:11434/v1"
 # model = "qwen2.5-coder:latest"
 # priority = 30
+
+# --- Optional multi-window subscription / credit budgets (for `ai-wrap usage`) ---
+# [subscriptions.claude_pro]
+# providers = ["claude"]
+# window_5h_tokens = 250000
+# weekly_tokens = 2000000
+# monthly_budget_usd = 20.0
+# reset_day = 1
 """
 
 

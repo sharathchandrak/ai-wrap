@@ -60,6 +60,18 @@ CREATE TABLE IF NOT EXISTS savings_daily (
     cache_tokens_saved INTEGER NOT NULL DEFAULT 0,
     tier0_runs INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS handoff_checkpoints (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    head_sha TEXT NOT NULL DEFAULT '',
+    branch TEXT NOT NULL DEFAULT '',
+    objective TEXT NOT NULL DEFAULT '',
+    next_action TEXT NOT NULL DEFAULT '',
+    trigger TEXT NOT NULL DEFAULT 'update',
+    state_json TEXT NOT NULL,
+    handoff_md TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_handoff_checkpoints_ts ON handoff_checkpoints (ts);
 """
 # Privacy contract (guardrail 4): request_log stores routing/token metadata
 # only — NEVER message content, prompts, diffs, or API keys.
@@ -94,10 +106,47 @@ CREATE TABLE IF NOT EXISTS quota_events (
     ts TEXT NOT NULL,
     provider TEXT NOT NULL,
     prompt_tokens INTEGER DEFAULT 0,
-    completion_tokens INTEGER DEFAULT 0
+    completion_tokens INTEGER DEFAULT 0,
+    project TEXT NOT NULL DEFAULT '',
+    subscription TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    client_tag TEXT NOT NULL DEFAULT '',
+    est_cost_usd REAL NOT NULL DEFAULT 0.0,
+    source TEXT NOT NULL DEFAULT 'proxy'
 );
 CREATE INDEX IF NOT EXISTS idx_quota_events_provider_ts ON quota_events (provider, ts);
+CREATE TABLE IF NOT EXISTS rate_limit_snapshots (
+    provider TEXT PRIMARY KEY,
+    ts TEXT NOT NULL,
+    remaining_requests INTEGER,
+    limit_requests INTEGER,
+    remaining_tokens INTEGER,
+    limit_tokens INTEGER,
+    reset_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS usage_imports (
+    source TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    PRIMARY KEY (source, event_id)
+);
 """
+
+_GLOBAL_QUOTA_EXTRA_COLS: tuple[tuple[str, str], ...] = (
+    ("project", "TEXT NOT NULL DEFAULT ''"),
+    ("subscription", "TEXT NOT NULL DEFAULT ''"),
+    ("model", "TEXT NOT NULL DEFAULT ''"),
+    ("client_tag", "TEXT NOT NULL DEFAULT ''"),
+    ("est_cost_usd", "REAL NOT NULL DEFAULT 0.0"),
+    ("source", "TEXT NOT NULL DEFAULT 'proxy'"),
+)
+
+
+def _migrate_global_schema(conn: sqlite3.Connection) -> None:
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(quota_events)").fetchall()}
+    for col, col_def in _GLOBAL_QUOTA_EXTRA_COLS:
+        if col not in cols:
+            conn.execute(f"ALTER TABLE quota_events ADD COLUMN {col} {col_def}")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_quota_events_project_ts ON quota_events (project, ts)")
 
 _INIT_LOCK = threading.Lock()
 _INITIALIZED_DBS: set[Path] = set()
@@ -137,6 +186,8 @@ def _connect_path(path: Path, schema: str) -> Iterator[sqlite3.Connection]:
             try:
                 conn.execute("PRAGMA journal_mode=WAL;")
                 conn.executescript(schema)
+                if schema is GLOBAL_SCHEMA:
+                    _migrate_global_schema(conn)
                 conn.commit()
             except BaseException:
                 conn.close()
@@ -286,6 +337,9 @@ def record_request(
     latency_ms: int = 0,
     error: str = "",
     is_local: bool | None = None,
+    subscription: str = "",
+    client_tag: str = "",
+    est_cost_usd: float = 0.0,
 ) -> None:
     """Log one upstream attempt and charge global rolling quota on HTTP 200."""
     now_iso = datetime.now(UTC).isoformat()
@@ -319,8 +373,21 @@ def record_request(
     if status == 200:
         with connect_global() as gconn:
             gconn.execute(
-                "INSERT INTO quota_events (ts, provider, prompt_tokens, completion_tokens) VALUES (?,?,?,?)",
-                (now_iso, provider, prompt_tokens, completion_tokens),
+                "INSERT INTO quota_events"
+                " (ts, provider, prompt_tokens, completion_tokens, project, subscription, model, client_tag,"
+                " est_cost_usd, source) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    now_iso,
+                    provider,
+                    prompt_tokens,
+                    completion_tokens,
+                    root.name,
+                    subscription,
+                    model,
+                    client_tag[:40],
+                    float(est_cost_usd),
+                    "proxy",
+                ),
             )
 
 
@@ -382,3 +449,88 @@ def get_cooldown(root: Path, provider: str) -> str | None:
     if row and str(row["until"]) > datetime.now(UTC).isoformat():
         return str(row["until"])
     return None
+
+
+def record_rate_limit_snapshot(
+    provider: str,
+    *,
+    remaining_requests: int | None = None,
+    limit_requests: int | None = None,
+    remaining_tokens: int | None = None,
+    limit_tokens: int | None = None,
+    reset_at: str = "",
+) -> None:
+    """Persist the latest upstream rate-limit header snapshot for a provider."""
+    with connect_global() as gconn:
+        gconn.execute(
+            "INSERT INTO rate_limit_snapshots"
+            " (provider, ts, remaining_requests, limit_requests, remaining_tokens, limit_tokens, reset_at)"
+            " VALUES (?,?,?,?,?,?,?)"
+            " ON CONFLICT(provider) DO UPDATE SET"
+            " ts = excluded.ts,"
+            " remaining_requests = COALESCE(excluded.remaining_requests, rate_limit_snapshots.remaining_requests),"
+            " limit_requests = COALESCE(excluded.limit_requests, rate_limit_snapshots.limit_requests),"
+            " remaining_tokens = COALESCE(excluded.remaining_tokens, rate_limit_snapshots.remaining_tokens),"
+            " limit_tokens = COALESCE(excluded.limit_tokens, rate_limit_snapshots.limit_tokens),"
+            " reset_at = CASE WHEN excluded.reset_at != '' THEN excluded.reset_at"
+            " ELSE rate_limit_snapshots.reset_at END",
+            (
+                provider,
+                datetime.now(UTC).isoformat(),
+                remaining_requests,
+                limit_requests,
+                remaining_tokens,
+                limit_tokens,
+                reset_at[:64],
+            ),
+        )
+
+
+def get_rate_limit_snapshots() -> dict[str, dict]:
+    if not global_db_path().exists():
+        return {}
+    with connect_global() as gconn:
+        rows = gconn.execute(
+            "SELECT provider, ts, remaining_requests, limit_requests, remaining_tokens, limit_tokens, reset_at"
+            " FROM rate_limit_snapshots ORDER BY provider"
+        ).fetchall()
+    return {str(r["provider"]): dict(r) for r in rows}
+
+
+def record_handoff_checkpoint(
+    root: Path,
+    *,
+    head_sha: str,
+    branch: str,
+    objective: str,
+    next_action: str,
+    state_json: str,
+    handoff_md: str,
+    trigger: str = "update",
+    max_keep: int = 50,
+) -> int:
+    """Store a lightweight handoff checkpoint and prune older snapshots beyond max_keep."""
+    with connect(root) as conn:
+        cur = conn.execute(
+            "INSERT INTO handoff_checkpoints"
+            " (ts, head_sha, branch, objective, next_action, trigger, state_json, handoff_md)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (
+                datetime.now(UTC).isoformat(),
+                head_sha,
+                branch,
+                objective,
+                next_action,
+                trigger,
+                state_json,
+                handoff_md,
+            ),
+        )
+        row_id = int(cur.lastrowid or 0)
+        if max_keep > 0:
+            conn.execute(
+                "DELETE FROM handoff_checkpoints WHERE id NOT IN"
+                " (SELECT id FROM handoff_checkpoints ORDER BY id DESC LIMIT ?)",
+                (max_keep,),
+            )
+        return row_id

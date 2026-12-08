@@ -114,3 +114,37 @@ Format:
 - Consequences: `aiorch.system` stays under the D5 subscription boundary (zero `proxy`/`router`
   imports; cloud keys checked by boolean presence only); `--yes` non-interactive `setup`
   never mutates global IDE configs unless `--write-ide` is explicitly passed.
+
+## D-0007 — Practical real-world viability and anti-over-engineering guardrail
+
+- Date: 2026-12-08
+- Status: accepted
+- Decision: Every proposed feature in `ai-wrap` must pass a practical, no-nonsense daily-driver
+  viability check before being built: (1) passive, zero-token observability only (never scrape
+  fragile undocumented IDE internals and never ask agents to burn cloud tokens on bookkeeping
+  MCP calls); (2) zero double-entry busywork that duplicates IDE checklists or issue trackers;
+  and (3) lean, high-ROI workflows that stay useful after week 3.
+- Rationale: Lightweight local developer tools fail when they bloat into mini-PM trackers or
+  fragile APM clones. Keeping `ai-wrap` focused on measurable token/quota/context savings and
+  provider-agnostic git handoffs preserves both the 4-dependency core and real-world adoption.
+- Consequences: Full agent/subagent tree tracing, nested task/subtask managers, and file-read
+  tracking are explicitly out of scope; future telemetry additions (usage windows, context
+  budgeting, lean history) must rely strictly on passive proxy/CLI/git/local metadata.
+
+## D-0008 — Multi-window usage monitor, context budget monitor, and lean history manager
+
+- Date: 2026-12-08
+- Status: accepted
+- Decision: Add passive multi-window quota/spend tracking (`aiorch.telemetry.usage` +
+  `ai-wrap usage`), deterministic context-footprint auditing (`aiorch.state.context_budget` +
+  `ai-wrap context`), and a lean history/checkpoint manager (`aiorch.telemetry.history` +
+  `ai-wrap history`), plus passive upstream rate-limit header capture and `X-AI-Wrap-Agent` /
+  `User-Agent` client tagging in the optional proxy.
+- Rationale: Gives daily-driver visibility into 1h/5h/24h/7d/monthly budgets, per-project
+  attribution, runaway retry loops, and context bloat using existing stdlib SQLite + zero
+  extra dependencies and zero extra cloud tokens (honoring D5 and D-0007).
+- Consequences: Closed subscription balances (Antigravity/Cursor/Copilot) remain opt-in via
+  `ai-wrap usage log`; Claude Code JSONL sync (`usage sync`) reads token counts only and
+  never stores prompt/response content.
+
+

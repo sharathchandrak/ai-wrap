@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from aiorch.proxy.adapters.base import DEFAULT_TIMEOUT, AdapterResult
+from aiorch.proxy.adapters.base import DEFAULT_TIMEOUT, AdapterResult, extract_rate_limit_headers
 
 ANTHROPIC_API_URL = "https://api.anthropic.com"
 ANTHROPIC_VERSION = "2023-06-01"
@@ -361,6 +361,7 @@ class AnthropicAdapter:
             retry_after=resp.headers.get("retry-after"),
             error_excerpt=resp.text[:300],
             closer=resp.close,
+            rate_limits=extract_rate_limit_headers(resp.headers),
         )
 
     def stream(self, payload: dict) -> AdapterResult:
@@ -368,12 +369,17 @@ class AnthropicAdapter:
         body = to_anthropic_request(payload, upstream_model, stream=True)
         request = self._client.build_request("POST", "/v1/messages", json=body)
         resp = self._client.send(request, stream=True)
+        limits = extract_rate_limit_headers(resp.headers)
         if resp.status_code != 200:
             excerpt = resp.read().decode("utf-8", errors="replace")[:400]
             retry_after = resp.headers.get("retry-after")
             resp.close()
-            return AdapterResult(status=resp.status_code, retry_after=retry_after, error_excerpt=excerpt)
-        return AdapterResult(status=200, byte_stream=self._translate(resp, upstream_model), closer=resp.close)
+            return AdapterResult(
+                status=resp.status_code, retry_after=retry_after, error_excerpt=excerpt, rate_limits=limits
+            )
+        return AdapterResult(
+            status=200, byte_stream=self._translate(resp, upstream_model), closer=resp.close, rate_limits=limits
+        )
 
     @staticmethod
     def _translate(resp: httpx.Response, model: str) -> Iterator[bytes]:

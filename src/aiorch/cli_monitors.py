@@ -1,0 +1,289 @@
+"""CLI commands for usage/quota monitoring, context budgeting, and lean history (D5-safe)."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import typer
+from rich.console import Console
+from rich.markup import escape as rich_escape
+from rich.table import Table
+
+from aiorch.state.context_budget import DEFAULT_CONTEXT_WINDOW, analyze_context_budget
+from aiorch.telemetry.history import (
+    diff_checkpoint,
+    format_history_csv,
+    get_checkpoint,
+    prune_history,
+    query_history,
+    restore_checkpoint,
+)
+from aiorch.telemetry.usage import log_manual_usage, sync_claude_code_usage, usage_report
+
+console = Console()
+usage_app = typer.Typer(
+    help="Multi-window quota, spend, and runaway-loop monitor.",
+    invoke_without_command=True,
+)
+history_app = typer.Typer(
+    help="Query, diff, restore, and prune local telemetry & handoff history.",
+    invoke_without_command=True,
+)
+
+
+def _render_usage_report(rep: dict) -> None:
+    tot = rep["totals"]
+    console.print(
+        f"[bold]Usage ({rep['since']}, grouped by {rep['group_by']}):[/bold] "
+        f"{tot['requests']} req(s) | {tot['total_tokens']:,} tok | est. ${tot['est_cost_usd']:.4f}"
+    )
+    if rep["breakdown"]:
+        tbl = Table(show_header=True)
+        tbl.add_column(rep["group_by"].title(), style="bold")
+        tbl.add_column("Reqs", justify="right")
+        tbl.add_column("Tokens", justify="right")
+        tbl.add_column("Est. USD", justify="right")
+        for row in rep["breakdown"]:
+            tbl.add_row(
+                rich_escape(row["key"]),
+                str(row["requests"]),
+                f"{row['total_tokens']:,}",
+                f"${row['est_cost_usd']:.4f}",
+            )
+        console.print(tbl)
+    if rep["windows"]:
+        wtbl = Table(title="Quota Windows")
+        wtbl.add_column("Pool", style="bold")
+        wtbl.add_column("Window")
+        wtbl.add_column("Used / Cap", justify="right")
+        wtbl.add_column("Pct", justify="right")
+        wtbl.add_column("Reset")
+        for w in rep["windows"]:
+            pct = round(w["ratio"] * 100, 1)
+            wtbl.add_row(
+                rich_escape(w["name"]),
+                w["window"],
+                f"{w['used']} / {w['cap']} {w['unit']}",
+                f"{pct}%",
+                rich_escape(w["reset_hint"]),
+            )
+        console.print(wtbl)
+    for alert in rep["runaway_alerts"]:
+        console.print(
+            f"[red]Runaway alert:[/red] {rich_escape(alert['project'])} / {rich_escape(alert['provider'])} "
+            f"({rich_escape(alert['client_tag'])}) — {alert['requests']} reqs, "
+            f"{alert['total_tokens']:,} tok in {alert['window_minutes']}m"
+        )
+
+
+def _render_context_report(rep: dict) -> None:
+    console.print(
+        f"[bold]Context Footprint:[/bold] {rep['total_tokens']:,} / {rep['window_tokens']:,} tok "
+        f"({rep['utilization_pct']}%)"
+    )
+    tbl = Table(show_header=True)
+    tbl.add_column("Source", style="bold")
+    tbl.add_column("Category")
+    tbl.add_column("Tokens", justify="right")
+    for item in rep["items"][:12]:
+        suffix = " [red](missing)[/red]" if item["missing"] else ""
+        tbl.add_row(rich_escape(item["name"]) + suffix, item["category"], f"{item['tokens']:,}")
+    console.print(tbl)
+    for warn in rep["warnings"]:
+        console.print(f"[yellow]WARN:[/yellow] {rich_escape(warn)}")
+
+
+def _render_history_table(rows: list[dict], kind: str, since: str) -> None:
+    if not rows:
+        console.print("[dim]No history entries found for that filter.[/dim]")
+        return
+    tbl = Table(title=f"ai-wrap history ({kind}, since {since})")
+    tbl.add_column("Kind", style="bold")
+    tbl.add_column("ID", justify="right")
+    tbl.add_column("Time (UTC)")
+    tbl.add_column("Provider")
+    tbl.add_column("Status")
+    tbl.add_column("Tokens", justify="right")
+    tbl.add_column("Summary")
+    for r in rows:
+        tbl.add_row(
+            r["kind"],
+            str(r["id"]),
+            r["ts"][:19].replace("T", " "),
+            rich_escape(r["provider"]),
+            rich_escape(r["status"]),
+            f"{r['tokens']:,}" if r["tokens"] else "-",
+            rich_escape(r["summary"][:60]),
+        )
+    console.print(tbl)
+
+
+@usage_app.callback()
+def usage_main(
+    ctx: typer.Context,
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    by: str = typer.Option(
+        "provider", "--by", help="Group by: provider | project | subscription | model | client."
+    ),
+    since: str = typer.Option("24h", "--since", help="Lookback window: 15m | 1h | 5h | 24h | 7d | 30d | all."),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON usage report."),
+) -> None:
+    if ctx.invoked_subcommand is not None:
+        return
+    try:
+        rep = usage_report(path.resolve(), group_by=by, since=since)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    if as_json:
+        print(json.dumps(rep, indent=2, default=str))
+        return
+    _render_usage_report(rep)
+
+
+@usage_app.command("sync")
+def usage_sync_cmd(
+    claude_dir: Path | None = typer.Option(None, "--claude-dir", help="Override ~/.claude directory."),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON summary."),
+) -> None:
+    """Import local Claude Code JSONL token metadata (zero prompts stored)."""
+    res = sync_claude_code_usage(claude_dir=claude_dir)
+    if as_json:
+        print(json.dumps(res, indent=2))
+        return
+    console.print(
+        f"[green]Synced[/green] {res['events_imported']} event(s) "
+        f"({res['tokens_imported']:,} tok) from {res['files_scanned']} file(s)."
+    )
+
+
+@usage_app.command("log")
+def usage_log_cmd(
+    subscription: str = typer.Argument(..., help="Subscription or pool name (e.g. claude_pro, cursor)."),
+    tokens: int = typer.Option(0, "--tokens", "-t", help="Token count to record."),
+    cost: float = typer.Option(0.0, "--cost", "-c", help="Estimated USD/credit spend."),
+    project: str = typer.Option("", "--project", "-p", help="Project name attribution."),
+    model: str = typer.Option("", "--model", "-m", help="Optional model name."),
+) -> None:
+    """Record a manual subscription/credit check-in locally."""
+    try:
+        row_id = log_manual_usage(subscription, tokens=tokens, cost_usd=cost, project=project, model=model)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    console.print(f"[green]Logged[/green] usage entry #{row_id} for {subscription}.")
+
+
+def context_cmd(
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    window: int = typer.Option(DEFAULT_CONTEXT_WINDOW, "--window", "-w", help="Target context window size."),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON context footprint report."),
+) -> None:
+    """Measure .ai-context/, working set, repo map, and IDE shim token footprint."""
+    try:
+        rep = analyze_context_budget(path.resolve(), window_tokens=window)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    if as_json:
+        print(json.dumps(rep, indent=2))
+        return
+    _render_context_report(rep)
+
+
+@history_app.callback()
+def history_main(
+    ctx: typer.Context,
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    kind: str = typer.Option("all", "--kind", "-k", help="Filter: all | handoff | request | compression."),
+    provider: str | None = typer.Option(None, "--provider", help="Filter by provider."),
+    since: str = typer.Option("7d", "--since", help="Lookback window: 1h | 24h | 7d | 30d | all."),
+    limit: int = typer.Option(30, "--limit", "-n", help="Max rows to display."),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON rows."),
+    as_csv: bool = typer.Option(False, "--csv", help="Emit CSV rows."),
+) -> None:
+    if ctx.invoked_subcommand is not None:
+        return
+    try:
+        rows = query_history(path.resolve(), kind=kind, provider=provider, since=since, limit=limit)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    if as_json:
+        print(json.dumps(rows, indent=2, default=str))
+        return
+    if as_csv:
+        print(format_history_csv(rows), end="")
+        return
+    _render_history_table(rows, kind, since)
+
+
+@history_app.command("show")
+def history_show_cmd(
+    checkpoint_id: int = typer.Argument(..., help="Handoff checkpoint ID."),
+    path: Path = typer.Option(Path("."), help="Repository root."),
+) -> None:
+    """Print the stored HANDOFF.md snapshot for a handoff checkpoint."""
+    ckpt = get_checkpoint(path.resolve(), checkpoint_id)
+    if ckpt is None:
+        console.print(f"[red]Handoff checkpoint #{checkpoint_id} not found.[/red]")
+        raise typer.Exit(1)
+    print(ckpt["handoff_md"])
+
+
+@history_app.command("diff")
+def history_diff_cmd(
+    checkpoint_id: int = typer.Argument(..., help="Handoff checkpoint ID."),
+    path: Path = typer.Option(Path("."), help="Repository root."),
+) -> None:
+    """Show unified diff between a handoff checkpoint and current HANDOFF.md."""
+    try:
+        print(diff_checkpoint(path.resolve(), checkpoint_id))
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+
+
+@history_app.command("restore")
+def history_restore_cmd(
+    checkpoint_id: int = typer.Argument(..., help="Handoff checkpoint ID."),
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt."),
+) -> None:
+    """Restore .ai-context/SESSION_STATE.json and HANDOFF.md from a checkpoint."""
+    resolved = path.resolve()
+    if sys.stdin.isatty() and not yes and not typer.confirm(f"Restore handoff checkpoint #{checkpoint_id}?"):
+        console.print("Aborted.")
+        return
+    try:
+        res = restore_checkpoint(resolved, checkpoint_id)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    console.print(f"[green]Restored[/green] checkpoint #{res['restored_id']} ({res['ts']}).")
+
+
+@history_app.command("prune")
+def history_prune_cmd(
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    older_than: str = typer.Option("30d", "--older-than", help="Delete entries older than e.g. 7d, 30d, all."),
+    repo_only: bool = typer.Option(False, "--repo-only", help="Do not prune global quota_events."),
+) -> None:
+    """Prune old local telemetry & handoff checkpoints."""
+    try:
+        counts = prune_history(path.resolve(), older_than=older_than, include_global=not repo_only)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    summary = ", ".join(f"{k}={v}" for k, v in counts.items())
+    console.print(f"[green]Pruned[/green] ({older_than}): {summary}")
+
+
+def register_monitor_commands(app: typer.Typer, _console: Console) -> None:
+    """Attach `usage`, `context`, and `history` commands to the root Typer app."""
+    del _console
+    app.command("context")(context_cmd)
+    app.add_typer(usage_app, name="usage")
+    app.add_typer(history_app, name="history")

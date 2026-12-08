@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+import httpx
+from typer.testing import CliRunner
+
+from aiorch.cli import app
+from aiorch.config import GlobalConfig, ProviderConfig, SubscriptionConfig
+from aiorch.proxy.adapters.base import extract_rate_limit_headers
+from aiorch.telemetry.db import connect_global, global_db_path, record_rate_limit_snapshot, record_request
+from aiorch.telemetry.usage import (
+    detect_runaway_loops,
+    estimate_cost_usd,
+    log_manual_usage,
+    sync_claude_code_usage,
+    usage_report,
+)
+
+
+def test_global_schema_migration_adds_columns_to_legacy_db(tmp_path: Path) -> None:
+    gdb = global_db_path()
+    gdb.parent.mkdir(parents=True, exist_ok=True)
+    # Create legacy v0.6.0 quota_events table without new columns
+    with sqlite3.connect(gdb) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE quota_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                prompt_tokens INTEGER DEFAULT 0,
+                completion_tokens INTEGER DEFAULT 0
+            );
+            INSERT INTO quota_events (ts, provider, prompt_tokens, completion_tokens)
+            VALUES ('2026-12-08T00:00:00+00:00', 'claude', 100, 50);
+            """
+        )
+
+    with connect_global() as gconn:
+        cols = {str(r[1]) for r in gconn.execute("PRAGMA table_info(quota_events)").fetchall()}
+    assert {"project", "subscription", "model", "client_tag", "est_cost_usd", "source"} <= cols
+
+
+def test_multi_window_usage_per_project_pricing_and_runaway(tmp_path: Path) -> None:
+    repo_a = tmp_path / "repo-alpha"
+    repo_b = tmp_path / "repo-beta"
+    repo_a.mkdir()
+    repo_b.mkdir()
+
+    cfg = GlobalConfig(
+        providers={
+            "claude": ProviderConfig(adapter="anthropic", model="claude-sonnet-4-5", subscription="claude_pro"),
+        },
+        subscriptions={
+            "claude_pro": SubscriptionConfig(
+                providers=["claude"],
+                window_1h_tokens=10_000,
+                window_5h_tokens=50_000,
+                daily_tokens=100_000,
+                weekly_tokens=500_000,
+                monthly_budget_usd=20.0,
+                reset_day=1,
+            )
+        },
+    )
+    assert estimate_cost_usd("claude-sonnet-4-5", 1_000_000, 0) == 3.0
+    assert estimate_cost_usd("qwen2.5-coder:3b", 10_000, 10_000, is_local=True) == 0.0
+
+    record_request(
+        repo_a,
+        provider="claude",
+        model="claude-sonnet-4-5",
+        status=200,
+        prompt_tokens=2000,
+        completion_tokens=1000,
+        subscription="claude_pro",
+        client_tag="claude-code",
+        est_cost_usd=estimate_cost_usd("claude-sonnet-4-5", 2000, 1000),
+    )
+    record_request(
+        repo_b,
+        provider="claude",
+        model="claude-sonnet-4-5",
+        status=200,
+        prompt_tokens=500,
+        completion_tokens=500,
+        subscription="claude_pro",
+        client_tag="cursor",
+        est_cost_usd=estimate_cost_usd("claude-sonnet-4-5", 500, 500),
+    )
+
+    rep = usage_report(repo_a, cfg=cfg, group_by="project", since="24h")
+    assert rep["totals"]["total_tokens"] == 4000
+    assert [b["key"] for b in rep["breakdown"]] == ["repo-alpha", "repo-beta"]
+    win_names = {w["window"] for w in rep["windows"]}
+    assert {"1h", "5h", "24h", "7d", "monthly"} <= win_names
+
+    # Runaway loop detection (>= 30 requests in 5 min)
+    for _ in range(30):
+        log_manual_usage("claude_pro", tokens=100, project="repo-loop", provider="claude")
+    alerts = detect_runaway_loops(window_minutes=5, req_threshold=30)
+    assert any(a["project"] == "repo-loop" and a["requests"] >= 30 for a in alerts)
+
+
+def test_claude_code_jsonl_sync_dedup_and_cli_usage(tmp_path: Path) -> None:
+    claude_dir = tmp_path / ".claude"
+    proj_dir = claude_dir / "projects" / "my-proj"
+    proj_dir.mkdir(parents=True)
+    jsonl = proj_dir / "session.jsonl"
+    lines = [
+        json.dumps(
+            {
+                "timestamp": "2026-12-08T10:00:00Z",
+                "cwd": "/work/demo-app",
+                "message": {
+                    "id": "msg_001",
+                    "model": "claude-sonnet-4-5",
+                    "content": [{"type": "text", "text": "SECRET_PROMPT_NEVER_STORE"}],
+                    "usage": {"input_tokens": 120, "cache_read_input_tokens": 30, "output_tokens": 40},
+                },
+            }
+        ),
+        "{not-json",
+    ]
+    jsonl.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    first = sync_claude_code_usage(claude_dir=claude_dir)
+    assert first["events_imported"] == 1 and first["tokens_imported"] == 190
+    second = sync_claude_code_usage(claude_dir=claude_dir)
+    assert second["events_imported"] == 0  # idempotent dedup
+
+    with connect_global() as gconn:
+        dump = str(gconn.execute("SELECT * FROM quota_events").fetchall())
+    assert "SECRET_PROMPT_NEVER_STORE" not in dump
+
+    runner = CliRunner()
+    res_log = runner.invoke(app, ["usage", "log", "cursor", "--tokens", "500", "--cost", "0.25", "--project", "demo"])
+    assert res_log.exit_code == 0, res_log.output
+    res_json = runner.invoke(app, ["usage", "--path", str(tmp_path), "--by", "project", "--json"])
+    assert res_json.exit_code == 0, res_json.output
+    parsed = json.loads(res_json.output)
+    assert parsed["totals"]["total_tokens"] == 690
+
+
+def test_rate_limit_header_extraction_and_snapshot(tmp_path: Path) -> None:
+    headers = httpx.Headers(
+        {
+            "anthropic-ratelimit-requests-remaining": "42",
+            "anthropic-ratelimit-requests-limit": "50",
+            "anthropic-ratelimit-tokens-remaining": "180000",
+            "anthropic-ratelimit-tokens-limit": "200000",
+            "anthropic-ratelimit-requests-reset": "2026-12-08T12:00:00Z",
+        }
+    )
+    parsed = extract_rate_limit_headers(headers)
+    assert parsed is not None
+    record_rate_limit_snapshot("claude", **parsed)
+    rep = usage_report(tmp_path)
+    assert rep["rate_limits"]["claude"]["remaining_requests"] == 42

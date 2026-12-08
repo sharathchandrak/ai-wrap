@@ -1,6 +1,6 @@
 [project]
 name = "ai-wrap"
-version = "0.6.0"
+version = "0.7.0"
 description = "Local-first AI development workflow orchestration: git-tracked .ai-context/ handoffs, Ollama compression CLI, MCP stdio server, and optional localhost failover proxy."
 readme = "README.md"
 license = { text = "MIT" }
@@ -70,5 +70,6 @@ select = ["E", "F", "I", "UP", "B", "C90"]
 [tool.ruff.lint.per-file-ignores]
 # typer.Option(...) in argument defaults is the Typer idiom.
 "src/aiorch/cli.py" = ["B008"]
+"src/aiorch/cli_monitors.py" = ["B008"]
 # Embedded HTML/JS dashboard template: JS lines are not Python-line-length bound.
 "src/aiorch/proxy/dashboard.py" = ["E501"]

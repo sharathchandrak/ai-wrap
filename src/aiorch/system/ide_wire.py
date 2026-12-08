@@ -53,9 +53,11 @@ def wire_ide_mcp(
 
     existing_data: dict = {}
     had_file = config_path.exists()
+    raw_existing = ""
     if had_file:
         try:
-            loaded = json.loads(config_path.read_text(encoding="utf-8"))
+            raw_existing = config_path.read_text(encoding="utf-8-sig")
+            loaded = json.loads(raw_existing)
         except (OSError, ValueError) as exc:
             raise ValueError(f"Refusing to modify invalid JSON in {config_path}: {exc}") from exc
         if not isinstance(loaded, dict):
@@ -76,7 +78,7 @@ def wire_ide_mcp(
     if not dry_run:
         if had_file:
             bak = config_path.with_name(config_path.name + ".ai-wrap.bak")
-            atomic_write_text(bak, config_path.read_text(encoding="utf-8"))
+            atomic_write_text(bak, raw_existing)
             backup_path = str(bak)
         atomic_write_text(config_path, rendered)
 

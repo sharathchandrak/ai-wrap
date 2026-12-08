@@ -5,8 +5,16 @@ from pathlib import Path
 
 import httpx
 import pytest
+from typer.testing import CliRunner
 
-from aiorch.cache.semantic import cache_stats, clear_cache, lookup_qa, store_qa
+from aiorch.cache.semantic import (
+    DEFAULT_CACHE_THRESHOLD,
+    cache_stats,
+    clear_cache,
+    lookup_qa,
+    store_qa,
+)
+from aiorch.cli import app
 from aiorch.compress.ollama_client import ModelNotFoundError, OllamaClient
 from aiorch.state.store import init_context
 from aiorch.status import roi_metrics
@@ -79,4 +87,43 @@ def test_semantic_cache_hit_miss_sha_invalidation_and_roi(git_repo: Path) -> Non
     assert stats["entries"] == 1 and stats["total_hits"] == 1
     assert clear_cache(git_repo) == 1
     assert cache_stats(git_repo)["entries"] == 0
+    client.close()
+
+
+def test_cache_lookup_cli_renders_hit_without_literal_markup(git_repo: Path, monkeypatch) -> None:
+    from aiorch.cache.semantic import CacheMatch
+
+    monkeypatch.setattr(
+        "aiorch.cli.lookup_qa",
+        lambda root, q, threshold=0.88, namespace="repo-qa": CacheMatch(
+            id=1, question=q, answer="Value [keep-brackets]", score=0.95, head_sha="abc", hits=1
+        ),
+    )
+    res = CliRunner().invoke(app, ["cache", "lookup", "What is x?", "--path", str(git_repo)])
+    assert res.exit_code == 0, res.output
+    assert "HIT" in res.output
+    assert "[green]" not in res.output
+    assert "Value [keep-brackets]" in res.output
+
+
+def test_exact_match_fast_path_skips_embed_and_default_threshold(git_repo: Path) -> None:
+    init_context(git_repo)
+    assert DEFAULT_CACHE_THRESHOLD == 0.78
+    embed_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal embed_calls
+        embed_calls += 1
+        return httpx.Response(200, json={"embeddings": [[1.0, 0.0, 0.0]]})
+
+    client = OllamaClient(transport=httpx.MockTransport(handler))
+    store_qa(git_repo, "What is ping?", "ping returns pong", client=client)
+    assert embed_calls == 1
+
+    # Exact case-insensitive match returns score=1.0 without calling /api/embed
+    hit = lookup_qa(git_repo, "  what is ping? ", client=client)
+    assert hit is not None
+    assert hit.score == 1.0
+    assert hit.answer == "ping returns pong"
+    assert embed_calls == 1
     client.close()

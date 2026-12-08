@@ -11,6 +11,7 @@ from pathlib import Path
 from aiorch import __version__
 from aiorch.config import GlobalConfig, load_global_config
 from aiorch.state import gitinfo
+from aiorch.state.context_budget import analyze_context_budget
 from aiorch.state.store import StateError, load_state
 from aiorch.telemetry.db import (
     connect,
@@ -21,6 +22,7 @@ from aiorch.telemetry.db import (
     usage_ratio,
     window_usage,
 )
+from aiorch.telemetry.usage import usage_report
 
 
 def roi_metrics(
@@ -130,6 +132,8 @@ def status_report(root: Path, cfg: GlobalConfig | None = None) -> dict:
         }
     except StateError:
         handoff = None
+    usage_24h = usage_report(root, cfg=cfg, since="24h")
+    ctx_budget = analyze_context_budget(root)
     return {
         "version": __version__,
         "preset": cfg.routing.preset,
@@ -139,4 +143,15 @@ def status_report(root: Path, cfg: GlobalConfig | None = None) -> dict:
         "daily_savings": daily_savings(root),
         "recent": recent_activity(root),
         "handoff": handoff,
+        "usage_summary": {
+            "totals_24h": usage_24h["totals"],
+            "windows": usage_24h["windows"],
+            "runaway_alerts": len(usage_24h["runaway_alerts"]),
+        },
+        "context_budget": {
+            "total_tokens": ctx_budget["total_tokens"],
+            "window_tokens": ctx_budget["window_tokens"],
+            "utilization_pct": ctx_budget["utilization_pct"],
+            "warning_count": len(ctx_budget["warnings"]),
+        },
     }

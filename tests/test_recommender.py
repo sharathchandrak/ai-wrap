@@ -89,3 +89,65 @@ def test_builtin_recommender_fallback_across_hardware() -> None:
     # Already-installed local model wins within same fit tier
     installed_recs = recommend_models(_report(vram_gb=6.0, ram_gb=16.0, models=["qwen2.5-coder:1.5b"]))
     assert any(c.ollama_tag == "qwen2.5-coder:1.5b" and c.installed for c in installed_recs["coder"])
+
+
+def test_llmfit_048_memory_required_and_router_filtering() -> None:
+    def fake_llmfit_048(argv: list[str]) -> str | None:
+        models = [
+            {
+                "name": "Qwen/Qwen2.5-3B-Instruct",
+                "fit_level": "Perfect",
+                "run_mode": "GPU",
+                "best_quant": "Q8_0",
+                "memory_required_gb": 4.55,
+                "params_b": 3.09,
+                "score": 84.8,
+            },
+            {
+                "name": "Qwen/Qwen2.5-Coder-3B-Instruct",
+                "fit_level": "Perfect",
+                "run_mode": "GPU",
+                "best_quant": "Q8_0",
+                "memory_required_gb": 4.55,
+                "params_b": 3.09,
+                "score": 84.0,
+            },
+            {
+                "name": "llm-jp/llm-jp-3-3.7b-instruct",
+                "fit_level": "Perfect",
+                "run_mode": "GPU",
+                "best_quant": "Q8_0",
+                "memory_required_gb": 4.6,
+                "params_b": 3.78,
+                "score": 84.0,
+            },
+            {
+                "name": "bigcode/starcoder2-3b",
+                "fit_level": "Perfect",
+                "run_mode": "GPU",
+                "best_quant": "Q8_0",
+                "memory_required_gb": 4.08,
+                "params_b": 3.03,
+                "score": 83.5,
+            },
+            {
+                "name": "Qwen/Qwen2.5-Coder-7B-Instruct",
+                "fit_level": "Marginal",
+                "run_mode": "GPU",
+                "best_quant": "Q2_K",
+                "memory_required_gb": 5.31,
+                "params_b": 7.62,
+                "score": 81.0,
+            },
+        ]
+        if "--use-case" in argv:
+            return json.dumps({"models": [m for m in models if "Coder" in m["name"] or "starcoder" in m["name"]]})
+        return json.dumps({"models": models})
+
+    recs = recommend_models(_report(vram_gb=6.0, ram_gb=16.0, has_llmfit=True), runner=fake_llmfit_048)
+    router_tags = [c.ollama_tag for c in recs["router"]]
+    coder_tags = [c.ollama_tag for c in recs["coder"]]
+    assert "llm-jp-3:3.7b" not in router_tags and "llm-jp-3:3.7b" not in coder_tags
+    assert "starcoder2:3b" not in router_tags and "starcoder2:3b" in coder_tags
+    assert "qwen2.5-coder:latest" not in router_tags  # 7.62B -> ~4.95 GB > 3.5 GB
+    assert all(c.est_size_gb > 0 for c in recs["router"] + recs["coder"])

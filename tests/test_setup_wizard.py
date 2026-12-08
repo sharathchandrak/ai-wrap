@@ -120,3 +120,42 @@ def test_doctor_and_setup_cli_offline(git_repo: Path, monkeypatch) -> None:
     assert applied.exit_code == 0, applied.output
     assert (git_repo / ".ai-context" / "HANDOFF.md").is_file()
     assert load_global_config().default_profile == "6gb"
+
+
+def test_wire_ide_mcp_handles_utf8_bom(tmp_path: Path) -> None:
+    cfg = tmp_path / ".vscode" / "mcp.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_bytes(b"\xef\xbb\xbf" + json.dumps({"servers": {"keep": {"command": "echo"}}}).encode("utf-8"))
+
+    res = wire_ide_mcp("vscode", tmp_path, config_path=cfg, dry_run=False)
+    assert res["backup"] is not None
+    merged = json.loads(cfg.read_text(encoding="utf-8"))
+    assert "keep" in merged["servers"] and "ai-wrap" in merged["servers"]
+
+
+def test_setup_non_tty_dry_run_without_yes_and_no_use_llmfit(git_repo: Path, monkeypatch) -> None:
+    fake_report = MachineReport(
+        os_name="Linux",
+        arch="x86_64",
+        python_version="3.12.0",
+        total_ram_gb=16.0,
+        gpus=[],
+        recommended_profile="cpu",
+        tools={"git": True, "uv": True, "llmfit": True, "ollama": False},
+        git_version="git version 2.44.0",
+        package_manager="apt-get",
+        proxy_installed=False,
+        cloud_keys_present={"ANTHROPIC_API_KEY": False, "GEMINI_API_KEY": False},
+        ollama=OllamaStatus(binary_found=False, base_url="http://localhost:11434", reachable=False),
+        ides=[],
+        install_commands={"ollama": "curl", "llmfit": "curl", "uv": "curl"},
+    )
+    monkeypatch.setattr("aiorch.cli.probe_machine", lambda root, **kw: fake_report)
+    monkeypatch.setattr("aiorch.system.wizard.probe_machine", lambda root, **kw: fake_report)
+
+    dry_no_yes = runner.invoke(app, ["setup", "--path", str(git_repo), "--dry-run", "--skip-ide"])
+    assert dry_no_yes.exit_code == 0, dry_no_yes.output
+    assert not (git_repo / ".ai-context").exists()
+
+    no_llm = runner.invoke(app, ["setup", "--path", str(git_repo), "--yes", "--no-use-llmfit", "--dry-run"])
+    assert no_llm.exit_code == 0, no_llm.output

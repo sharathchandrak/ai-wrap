@@ -22,7 +22,14 @@ from aiorch.config import GlobalConfig, ProviderConfig
 from aiorch.proxy.injection import maybe_inject, note_provider
 from aiorch.router.rules import RoutingError, build_chain, classify, resolve_forced, strip_tags
 from aiorch.router.triage import triage
-from aiorch.telemetry.db import get_cooldown, record_request, set_cooldown, usage_ratio
+from aiorch.telemetry.db import (
+    get_cooldown,
+    record_rate_limit_snapshot,
+    record_request,
+    set_cooldown,
+    usage_ratio,
+)
+from aiorch.telemetry.usage import estimate_cost_usd
 
 
 class AllProvidersFailed(RuntimeError):
@@ -104,6 +111,8 @@ def _metered_stream(
     stream: Iterator[bytes],
     *,
     is_local: bool = False,
+    provider_cfg: ProviderConfig | None = None,
+    client_tag: str = "",
 ) -> Iterator[bytes]:
     """Pass SSE bytes through unchanged; parse lines incrementally and log true status."""
     buf = b""
@@ -131,6 +140,11 @@ def _metered_stream(
         stream_error = str(exc)[:200]
         raise
     finally:
+        est_cost = (
+            estimate_cost_usd(effective_model, prompt, completion, provider_cfg=provider_cfg, is_local=is_local)
+            if stream_status == 200
+            else 0.0
+        )
         record_request(
             root,
             provider=provider,
@@ -144,6 +158,9 @@ def _metered_stream(
             latency_ms=int((time.perf_counter() - started) * 1000),
             error=stream_error,
             is_local=is_local,
+            subscription=provider_cfg.subscription if provider_cfg else "",
+            client_tag=client_tag,
+            est_cost_usd=est_cost,
         )
 
 
@@ -206,6 +223,8 @@ def _finalize_success(
     previous_failure: str | None,
     *,
     is_local: bool = False,
+    provider_cfg: ProviderConfig | None = None,
+    client_tag: str = "",
 ) -> EngineResult:
     note_provider(root, candidate)
     model_name = getattr(adapter, "model", "")
@@ -220,6 +239,8 @@ def _finalize_success(
             previous_failure,
             result.byte_stream,  # type: ignore[attr-defined]
             is_local=is_local,
+            provider_cfg=provider_cfg,
+            client_tag=client_tag,
         )
         return EngineResult(
             status=200, provider=candidate, route_reason=reason, byte_stream=metered, closer=result.closer  # type: ignore[attr-defined]
@@ -227,6 +248,9 @@ def _finalize_success(
     json_body = result.json_body or {}  # type: ignore[attr-defined]
     effective_model = str(json_body.get("model") or model_name)
     usage = json_body.get("usage") or {}
+    p_tok = int(usage.get("prompt_tokens") or 0)
+    c_tok = int(usage.get("completion_tokens") or 0)
+    est_cost = estimate_cost_usd(effective_model, p_tok, c_tok, provider_cfg=provider_cfg, is_local=is_local)
     record_request(
         root,
         provider=candidate,
@@ -235,17 +259,27 @@ def _finalize_success(
         route_reason=reason,
         status=200,
         failover_from=previous_failure,
-        prompt_tokens=int(usage.get("prompt_tokens") or 0),
-        completion_tokens=int(usage.get("completion_tokens") or 0),
+        prompt_tokens=p_tok,
+        completion_tokens=c_tok,
         latency_ms=int((time.perf_counter() - started) * 1000),
         is_local=is_local,
+        subscription=provider_cfg.subscription if provider_cfg else "",
+        client_tag=client_tag,
+        est_cost_usd=est_cost,
     )
     return EngineResult(
         status=200, provider=candidate, route_reason=reason, json_body=result.json_body, closer=result.closer  # type: ignore[attr-defined]
     )
 
 
-def handle_chat(root: Path, payload: dict, *, adapters: dict, global_cfg: GlobalConfig) -> EngineResult:
+def handle_chat(
+    root: Path,
+    payload: dict,
+    *,
+    adapters: dict,
+    global_cfg: GlobalConfig,
+    client_tag: str = "",
+) -> EngineResult:
     started = time.perf_counter()
     cleaned, forced = strip_tags(payload)
     stream = bool(cleaned.get("stream"))
@@ -277,17 +311,30 @@ def handle_chat(root: Path, payload: dict, *, adapters: dict, global_cfg: Global
                 status=0,
                 failover_from=previous_failure,
                 error=str(exc)[:200],
+                client_tag=client_tag,
             )
             previous_failure = candidate
             last_error = f"{candidate}: {exc}"
             continue
 
+        if limits := getattr(result, "rate_limits", None):
+            record_rate_limit_snapshot(candidate, **limits)
+
         if result.status == 200:
-            is_local = candidate == "local" or (
-                candidate in global_cfg.providers and global_cfg.providers[candidate].adapter == "ollama"
-            )
+            provider_cfg = global_cfg.providers.get(candidate)
+            is_local = candidate == "local" or (provider_cfg is not None and provider_cfg.adapter == "ollama")
             return _finalize_success(
-                root, candidate, adapter, result, tier, reason, started, previous_failure, is_local=is_local
+                root,
+                candidate,
+                adapter,
+                result,
+                tier,
+                reason,
+                started,
+                previous_failure,
+                is_local=is_local,
+                provider_cfg=provider_cfg,
+                client_tag=client_tag,
             )
 
         record_request(
@@ -300,6 +347,7 @@ def handle_chat(root: Path, payload: dict, *, adapters: dict, global_cfg: Global
             failover_from=previous_failure,
             error=result.error_excerpt[:200],
             latency_ms=int((time.perf_counter() - started) * 1000),
+            client_tag=client_tag,
         )
         result.close()
         if result.status in (429, 529) or result.status >= 500:
