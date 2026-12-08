@@ -150,6 +150,8 @@ def _migrate_global_schema(conn: sqlite3.Connection) -> None:
 
 _INIT_LOCK = threading.Lock()
 _INITIALIZED_DBS: set[Path] = set()
+LOCAL_SCHEMA_VERSION = 2
+GLOBAL_SCHEMA_VERSION = 2
 
 
 @dataclass
@@ -174,21 +176,26 @@ def global_db_path() -> Path:
 
 
 @contextmanager
-def _connect_path(path: Path, schema: str) -> Iterator[sqlite3.Connection]:
+def _connect_path(path: Path, schema: str, *, timeout: float = 10.0) -> Iterator[sqlite3.Connection]:
     resolved = path.resolve()
+    target_ver = GLOBAL_SCHEMA_VERSION if schema is GLOBAL_SCHEMA else LOCAL_SCHEMA_VERSION
     with _INIT_LOCK:
-        needs_init = (resolved not in _INITIALIZED_DBS) or (not resolved.exists())
+        existed = resolved.exists()
+        needs_check = (resolved not in _INITIALIZED_DBS) or (not existed)
         resolved.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(resolved, timeout=10.0)
+        conn = sqlite3.connect(resolved, timeout=timeout)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout=10000;")
-        if needs_init:
+        conn.execute(f"PRAGMA busy_timeout={max(100, int(timeout * 1000))};")
+        if needs_check:
             try:
-                conn.execute("PRAGMA journal_mode=WAL;")
-                conn.executescript(schema)
-                if schema is GLOBAL_SCHEMA:
-                    _migrate_global_schema(conn)
-                conn.commit()
+                cur_ver = int(conn.execute("PRAGMA user_version;").fetchone()[0]) if existed else 0
+                if cur_ver < target_ver:
+                    conn.execute("PRAGMA journal_mode=WAL;")
+                    conn.executescript(schema)
+                    if schema is GLOBAL_SCHEMA:
+                        _migrate_global_schema(conn)
+                    conn.execute(f"PRAGMA user_version = {target_ver};")
+                    conn.commit()
             except BaseException:
                 conn.close()
                 raise
@@ -201,14 +208,14 @@ def _connect_path(path: Path, schema: str) -> Iterator[sqlite3.Connection]:
 
 
 @contextmanager
-def connect(root: Path) -> Iterator[sqlite3.Connection]:
-    with _connect_path(db_path(root), SCHEMA) as conn:
+def connect(root: Path, *, timeout: float = 10.0) -> Iterator[sqlite3.Connection]:
+    with _connect_path(db_path(root), SCHEMA, timeout=timeout) as conn:
         yield conn
 
 
 @contextmanager
-def connect_global() -> Iterator[sqlite3.Connection]:
-    with _connect_path(global_db_path(), GLOBAL_SCHEMA) as conn:
+def connect_global(*, timeout: float = 10.0) -> Iterator[sqlite3.Connection]:
+    with _connect_path(global_db_path(), GLOBAL_SCHEMA, timeout=timeout) as conn:
         yield conn
 
 
@@ -449,6 +456,19 @@ def get_cooldown(root: Path, provider: str) -> str | None:
     if row and str(row["until"]) > datetime.now(UTC).isoformat():
         return str(row["until"])
     return None
+
+
+def list_active_cooldowns() -> list[dict[str, str]]:
+    """Return all currently active cooldowns from ~/.ai-wrap/telemetry.db."""
+    if not global_db_path().exists():
+        return []
+    now_iso = datetime.now(UTC).isoformat()
+    with connect_global() as gconn:
+        rows = gconn.execute(
+            "SELECT provider, until, COALESCE(reason, '') AS reason FROM cooldowns WHERE until > ? ORDER BY until ASC",
+            (now_iso,),
+        ).fetchall()
+    return [{"provider": str(r["provider"]), "until": str(r["until"]), "reason": str(r["reason"])} for r in rows]
 
 
 def record_rate_limit_snapshot(

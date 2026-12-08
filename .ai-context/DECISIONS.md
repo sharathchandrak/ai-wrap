@@ -147,4 +147,22 @@ Format:
   `ai-wrap usage log`; Claude Code JSONL sync (`usage sync`) reads token counts only and
   never stores prompt/response content.
 
+## D-0009 — Deterministic cross-IDE lifecycle hooks, Cline shim, and resume workflow
+
+- Date: 2026-12-08
+- Status: accepted
+- Decision: Add a pure-stdlib fast lifecycle hook dispatcher (`aiorch.hooks` +
+  `aiorch.entrypoint:main`), bundle `src/aiorch/plugins/antigravity/` (including `hooks.json`),
+  add idempotent hook wiring for Antigravity and Claude Code in `aiorch.system.ide_wire`, add
+  `"cline": ".clinerules/ai-wrap.md"` with `refresh_existing_shims()` in `save_state()`, keep
+  `last_verification` in machine-local `runtime_state`, and add `ai-wrap resume` + app-only MCP
+  Switch/Resume controls (`app_set_cooldown`, `app_prepare_resume`).
+- Rationale: Eliminates manual copy-paste context loss across IDEs and rate-limit switches on
+  subscription-only workflows without burning cloud tokens, firing Ollama on every turn, scraping
+  private IDE transcripts, or dirtying git-tracked `SESSION_STATE.json`.
+- Consequences: Lifecycle hooks remain 100% deterministic (0 LLM calls, always exit `0`); local
+  Ollama diff distillation (`--distill`) stays explicit on `ai-wrap resume` / `handoff generate`;
+  `.env*`/private keys are excluded and common credential patterns are scrubbed before compression
+  or handoff injection.
+
 

@@ -46,11 +46,20 @@ interface RecentCompression {
   total_ms: number;
 }
 
+interface LastVerification {
+  check: string;
+  ok: boolean;
+  returncode: number;
+  duration_ms: number;
+  ts: string;
+}
+
 interface HandoffInfo {
   objective: string;
   next_action: string;
   active_provider: string;
   stale_commits: number;
+  last_verification?: LastVerification | null;
 }
 
 interface RoiInfo {
@@ -86,11 +95,13 @@ interface StatusReport {
   handoff: HandoffInfo | null;
   usage_summary?: UsageSummary;
   context_budget?: ContextBudgetSummary;
+  resume_brief?: string;
+  refreshed_shims?: string[];
 }
 
 const PRESETS = ["max_quality", "balanced", "quota_saver"] as const;
 
-const app = new App({ name: "ai-wrap-status", version: "0.7.0" });
+const app = new App({ name: "ai-wrap-status", version: "0.8.0" });
 
 let currentReport: StatusReport | null = null;
 let busy = false;
@@ -124,8 +135,8 @@ function setBanner(message: string, isError = false): void {
 
 function setBusy(nextBusy: boolean): void {
   busy = nextBusy;
-  for (const button of document.querySelectorAll("button")) {
-    button.disabled = nextBusy;
+  for (const control of document.querySelectorAll("button, input, select")) {
+    (control as HTMLButtonElement | HTMLInputElement | HTMLSelectElement).disabled = nextBusy;
   }
 }
 
@@ -195,6 +206,18 @@ function renderHandoff(handoff: HandoffInfo | null): void {
       document.createTextNode(handoff.next_action || "(not set)"),
     ]),
   );
+  if (handoff.last_verification) {
+    const v = handoff.last_verification;
+    container.appendChild(
+      el("div", { className: "kv" }, [
+        el("strong", { text: "Verify: " }),
+        el("span", {
+          className: v.ok ? "badge ok" : "badge err",
+          text: `${v.check} ${v.ok ? "PASS" : "FAIL"} (${v.duration_ms}ms)`,
+        }),
+      ]),
+    );
+  }
 }
 
 function renderRoi(
@@ -408,15 +431,59 @@ function handleToolResult(
   }
 }
 
-async function runMutation(name: string, args: Record<string, unknown>, successMessage?: string): Promise<void> {
-  if (busy) return;
+async function tryCopyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Sandboxed webviews may block navigator.clipboard; fall back below.
+  }
+  const box = document.getElementById("resume-brief-box") as HTMLTextAreaElement | null;
+  if (box) {
+    box.focus();
+    box.select();
+    try {
+      return document.execCommand("copy");
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function showResumeBrief(report: StatusReport): Promise<void> {
+  if (!report.resume_brief) return;
+  const box = document.getElementById("resume-brief-box") as HTMLTextAreaElement | null;
+  if (box) {
+    box.value = report.resume_brief;
+    box.classList.remove("hidden");
+  }
+  const copied = await tryCopyText(report.resume_brief);
+  const shims = report.refreshed_shims?.length ? ` (synced ${report.refreshed_shims.join(", ")})` : "";
+  setBanner(
+    copied
+      ? `Copied cross-IDE resume brief${shims}.`
+      : `Prepared resume brief below${shims} — press Ctrl+C to copy.`,
+  );
+}
+
+async function runMutation(
+  name: string,
+  args: Record<string, unknown>,
+  successMessage?: string,
+): Promise<StatusReport | null> {
+  if (busy) return null;
   setBusy(true);
   setBanner(`Running ${name}…`);
   try {
     const result = await app.callServerTool({ name, arguments: args });
     handleToolResult(result, successMessage);
+    return result.isError ? null : extractReport(result);
   } catch (err) {
     setBanner(err instanceof Error ? err.message : String(err), true);
+    return null;
   } finally {
     setBusy(false);
   }
@@ -453,6 +520,32 @@ async function main(): Promise<void> {
   const sendBtn = document.getElementById("send-handoff-btn");
   sendBtn?.addEventListener("click", () => {
     void sendHandoffToChat();
+  });
+
+  const providerInput = document.getElementById("cooldown-provider") as HTMLInputElement | null;
+  const durationSelect = document.getElementById("cooldown-duration") as HTMLSelectElement | null;
+
+  document.getElementById("mark-cooldown-btn")?.addEventListener("click", () => {
+    const provider = providerInput?.value.trim() ?? "";
+    if (!provider) {
+      setBanner("Enter a subscription or provider name first (e.g. antigravity, cline, claude).", true);
+      providerInput?.focus();
+      return;
+    }
+    const mins = Number(durationSelect?.value ?? "300") || 300;
+    void runMutation("app_set_cooldown", { provider, duration_minutes: mins }, `Marked ${provider} in cooldown.`);
+  });
+
+  document.getElementById("prepare-resume-btn")?.addEventListener("click", () => {
+    const provider = providerInput?.value.trim() ?? "";
+    const mins = Number(durationSelect?.value ?? "300") || 300;
+    const args: Record<string, unknown> = provider ? { cooldown_provider: provider, duration_minutes: mins } : {};
+    void runMutation("app_prepare_resume", args).then((report) => {
+      if (report) {
+        return showResumeBrief(report);
+      }
+      return undefined;
+    });
   });
 
   app.onhostcontextchanged = (ctx) => applyContext(ctx);

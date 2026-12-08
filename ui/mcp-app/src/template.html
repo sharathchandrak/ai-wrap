@@ -186,6 +186,18 @@
     }
     .right { text-align: right; }
     .hidden { display: none; }
+    .resume-controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    input, select, textarea {
+      font: inherit;
+      font-size: 12px;
+      padding: 5px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--fg);
+    }
+    input#cooldown-provider { flex: 1 1 210px; min-width: 160px; }
+    textarea#resume-brief-box { width: 100%; margin-top: 8px; resize: vertical; }
   </style>
 </head>
 <body>
@@ -221,6 +233,29 @@
   <div class="card" style="margin-top:10px">
     <h2>Providers &amp; Cooldowns</h2>
     <div id="providers-panel" class="muted">Loading providers…</div>
+  </div>
+
+  <div class="card">
+    <h2>Switch &amp; Resume</h2>
+    <div class="resume-controls">
+      <input id="cooldown-provider" list="sub-presets" placeholder="subscription (e.g. antigravity, cline, claude)" aria-label="Subscription or provider name" />
+      <datalist id="sub-presets">
+        <option value="antigravity"></option>
+        <option value="cline"></option>
+        <option value="claude"></option>
+        <option value="cursor"></option>
+        <option value="copilot"></option>
+        <option value="local"></option>
+      </datalist>
+      <select id="cooldown-duration" aria-label="Cooldown duration">
+        <option value="60">1h</option>
+        <option value="300" selected>5h</option>
+        <option value="1440">24h</option>
+      </select>
+      <button id="mark-cooldown-btn" type="button">Mark Cooldown</button>
+      <button id="prepare-resume-btn" type="button">Sync Shims &amp; Copy Resume Brief</button>
+    </div>
+    <textarea id="resume-brief-box" class="hidden mono" readonly rows="7" aria-label="Cross-IDE resume brief"></textarea>
   </div>
 
   <div class="card">

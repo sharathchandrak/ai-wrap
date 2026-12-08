@@ -27,7 +27,35 @@ NOISE_EXACT = {
 NOISE_PATTERNS = [
     (re.compile(r"(^|/)\.ai-context(/|$)"), "ai-wrap state"),
     (re.compile(r"\.min\.(js|css)$"), "minified asset"),
+    (re.compile(r"(^|/)\.env(?:\.(?!example$|sample$|template$)[^/]+)?$", re.IGNORECASE), "secret/env file"),
+    (re.compile(r"\.(pem|key|p12|pfx|jks)$", re.IGNORECASE), "private key/cert"),
+    (re.compile(r"(^|/)([^/]*secret[^/]*|credentials\.json)$", re.IGNORECASE), "secret/credentials file"),
 ]
+
+_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"), "[REDACTED_KEY]"),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"), "[REDACTED]"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{20,}"), "[REDACTED]"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}"), "[REDACTED]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED]"),
+    (re.compile(r"\bBearer\s+[A-Za-z0-9._-]{16,}", re.IGNORECASE), "Bearer [REDACTED]"),
+    (re.compile(r"://[^/\s:@]+:[^/\s@]+@"), "://[REDACTED]@"),
+    (
+        re.compile(
+            r"\b([A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*)\s*([:=])\s*['\"]?[^\s'\"#]{8,}['\"]?",
+            re.IGNORECASE,
+        ),
+        r"\1\2[REDACTED]",
+    ),
+)
+
+
+def scrub_secrets(text: str) -> str:
+    """Redact common API keys, private keys, auth headers, and credential URIs."""
+    cleaned = text
+    for pattern, repl in _SECRET_PATTERNS:
+        cleaned = pattern.sub(repl, cleaned)
+    return cleaned
 
 _CONFIG_SUFFIXES = {".toml", ".json", ".yaml", ".yml", ".ini", ".cfg", ".sql"}
 _DOC_SUFFIXES = {".md", ".txt", ".rst", ".snap"}
@@ -128,7 +156,7 @@ def _priority_tier(path: str, working_set: set[str]) -> int:
         or ".spec." in name
     ):
         return 3
-    if posix.suffix.lower() in _CONFIG_SUFFIXES or name.startswith(("Dockerfile", ".env")):
+    if posix.suffix.lower() in _CONFIG_SUFFIXES or name.startswith("Dockerfile"):
         return 2
     return 1
 
@@ -193,7 +221,7 @@ def filter_and_truncate(
         notes.append(f"omitted {dropped.path} (input budget exhausted)")
         patches.pop()
 
-    text = "\n".join(patches)
+    text = scrub_secrets("\n".join(patches))
     return FilteredDiff(
         text=text,
         kept_paths=[f.path for f in kept[: len(patches)]],

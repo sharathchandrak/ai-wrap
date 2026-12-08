@@ -17,7 +17,10 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import time
 import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError
@@ -30,8 +33,28 @@ class ConfigError(ValueError):
     """Raised when configuration loading, validation, or patching fails."""
 
 
+def _replace_with_retry(src: str, dst: Path) -> None:
+    if os.name != "nt":
+        os.replace(src, dst)
+        return
+    for attempt in range(5):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.02 * (2**attempt))
+
+
 def atomic_write_text(path: Path, text: str) -> None:
     """Write UTF-8 LF text atomically, closing the temp file before os.replace (Windows-safe)."""
+    if path.exists():
+        try:
+            if path.read_text(encoding="utf-8") == text:
+                return
+        except (OSError, UnicodeDecodeError):
+            pass
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_name: str | None = None
     try:
@@ -46,7 +69,7 @@ def atomic_write_text(path: Path, text: str) -> None:
         ) as fh:
             fh.write(text)
             tmp_name = fh.name
-        os.replace(tmp_name, path)
+        _replace_with_retry(tmp_name, path)
     except BaseException:
         if tmp_name is not None:
             try:
@@ -54,6 +77,32 @@ def atomic_write_text(path: Path, text: str) -> None:
             except OSError:
                 pass
         raise
+
+
+@contextmanager
+def file_lock(lock_path: Path) -> Iterator[None]:
+    """Cross-process exclusive file lock using msvcrt on Windows and fcntl on POSIX."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "a+b") as fh:
+        fd = fh.fileno()
+        if os.name == "nt":
+            import msvcrt
+
+            fh.seek(0)
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                fh.seek(0)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 class OllamaConfig(BaseModel):

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from aiorch.config import CONTEXT_DIR, ConfigError, atomic_write_text, load_repo_config, repo_config_path
+from aiorch.config import CONTEXT_DIR, ConfigError, atomic_write_text, file_lock, load_repo_config, repo_config_path
 from aiorch.state import gitinfo
 from aiorch.state.schema import (
     CompletedStep,
@@ -197,9 +197,17 @@ def save_state(
 ) -> Path:
     state_json = state.model_dump_json(indent=2) + "\n"
     handoff_md = render_handoff(state)
-    _atomic_write(state_path(root), state_json)
-    out_path = handoff_path(root)
-    _atomic_write(out_path, handoff_md)
+    lock_path = context_dir(root) / LOCAL_DIR / "state.lock"
+    with file_lock(lock_path):
+        _atomic_write(state_path(root), state_json)
+        out_path = handoff_path(root)
+        _atomic_write(out_path, handoff_md)
+        try:
+            from aiorch.state.ide_sync import refresh_existing_shims
+
+            refresh_existing_shims(root)
+        except Exception:
+            pass
     if record_checkpoint:
         try:
             from aiorch.telemetry.db import record_handoff_checkpoint
@@ -219,6 +227,19 @@ def save_state(
     return out_path
 
 
+def _append_unique_commits(state: SessionState, commits: list) -> int:
+    seen = {s.commit for s in state.completed_steps if s.commit}
+    added = 0
+    for commit in commits:
+        if commit.sha and commit.sha in seen:
+            continue
+        state.completed_steps.append(CompletedStep(description=commit.subject, commit=commit.sha))
+        if commit.sha:
+            seen.add(commit.sha)
+        added += 1
+    return added
+
+
 def refresh_git_facts(state: SessionState, root: Path, *, append_commits: bool = True) -> tuple[SessionState, int]:
     """Refresh auto-owned fields from git. Returns (new_state, new_commit_count)."""
     state = state.model_copy(deep=True)
@@ -226,9 +247,7 @@ def refresh_git_facts(state: SessionState, root: Path, *, append_commits: bool =
     if gitinfo.is_git_repo(root):
         new_commits = gitinfo.commits_since(root, state.head_sha)
         if append_commits:
-            for commit in new_commits:
-                state.completed_steps.append(CompletedStep(description=commit.subject, commit=commit.sha))
-            appended = len(new_commits)
+            appended = _append_unique_commits(state, new_commits)
         state.branch = gitinfo.current_branch(root)
         state.head_sha = gitinfo.head_sha(root)
         state.recent_commits = gitinfo.recent_commits(root)
@@ -334,6 +353,8 @@ HOOK_BODY = (
 
 def install_post_commit_hook(root: Path) -> tuple[bool, Path]:
     """Install the non-blocking post-commit staleness reminder. Returns (installed, path)."""
+    if not gitinfo.is_git_repo(root):
+        raise StateError(f"{root} is not a git repository; cannot install git hook.")
     target = gitinfo.git_path(root, "hooks/post-commit")
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists() and HOOK_MARKER not in target.read_text(encoding="utf-8", errors="replace"):

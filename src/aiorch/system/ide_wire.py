@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import importlib.resources
 import json
 import shutil
+import sys
 from pathlib import Path
 
 import aiorch
@@ -88,3 +90,176 @@ def wire_ide_mcp(
         "backup": backup_path,
         "dry_run": dry_run,
     }
+
+
+def resolve_hook_command(event: str, *, fmt: str | None = None) -> str:
+    """Resolve a shell-agnostic CLI command string for lifecycle hooks (never uvx)."""
+    suffix = f" --format {fmt}" if fmt else ""
+    if shutil.which("ai-wrap"):
+        return f"ai-wrap hook-event {event}{suffix}"
+    exe = sys.executable
+    quoted = f'"{exe}"' if " " in exe else exe
+    return f"{quoted} -m aiorch.hooks {event}{suffix}"
+
+
+def _build_antigravity_hooks_json() -> str:
+    payload = {
+        "ai-wrap-handoff": {
+            "SessionStart": [
+                {
+                    "type": "command",
+                    "command": resolve_hook_command("session-start", fmt="antigravity"),
+                    "timeout": 10,
+                }
+            ],
+            "Stop": [
+                {
+                    "type": "command",
+                    "command": resolve_hook_command("stop"),
+                    "timeout": 10,
+                }
+            ],
+        }
+    }
+    return json.dumps(payload, indent=2) + "\n"
+
+
+def wire_antigravity_plugin(
+    plugins_root: Path,
+    *,
+    include_mcp: bool = False,
+    dry_run: bool = False,
+) -> dict:
+    """Install packaged Antigravity plugin (hooks, rules, skills) into plugins_root/ai-wrap."""
+    target_dir = plugins_root / "ai-wrap"
+    pkg = importlib.resources.files("aiorch.plugins.antigravity")
+    files_map: dict[str, str] = {
+        "plugin.json": (pkg / "plugin.json").read_text(encoding="utf-8"),
+        "hooks.json": _build_antigravity_hooks_json(),
+        "rules/AGENTS.md": (pkg / "rules" / "AGENTS.md").read_text(encoding="utf-8"),
+        "skills/ai-wrap-workflow/SKILL.md": (pkg / "skills" / "ai-wrap-workflow" / "SKILL.md").read_text(
+            encoding="utf-8"
+        ),
+    }
+    if include_mcp:
+        files_map["mcp_config.json"] = (pkg / "mcp_config.json").read_text(encoding="utf-8")
+
+    hooks_file = target_dir / "hooks.json"
+    backup_path: str | None = None
+    if not dry_run:
+        if hooks_file.is_file():
+            bak = hooks_file.with_name("hooks.json.ai-wrap.bak")
+            atomic_write_text(bak, hooks_file.read_text(encoding="utf-8-sig"))
+            backup_path = str(bak)
+        for rel, content in files_map.items():
+            atomic_write_text(target_dir / rel, content)
+    return {
+        "ide": "antigravity_hooks",
+        "path": str(target_dir),
+        "files": sorted(files_map),
+        "backup": backup_path,
+        "dry_run": dry_run,
+    }
+
+
+def _is_ai_wrap_hook_group(group: object) -> bool:
+    if not isinstance(group, dict):
+        return False
+    handlers = group.get("hooks")
+    if not isinstance(handlers, list):
+        return False
+    for handler in handlers:
+        cmd = str(handler.get("command", "")) if isinstance(handler, dict) else ""
+        if "hook-event " in cmd or "aiorch.hooks" in cmd:
+            return True
+    return False
+
+
+def _load_json_dict(path: Path) -> tuple[dict, str, bool]:
+    if not path.exists():
+        return {}, "", False
+    try:
+        raw = path.read_text(encoding="utf-8-sig")
+        loaded = json.loads(raw)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Refusing to modify invalid JSON in {path}: {exc}") from exc
+    if not isinstance(loaded, dict):
+        raise ValueError(f"Expected top-level JSON object in {path}")
+    return loaded, raw, True
+
+
+def _update_claude_hook_event(
+    hooks_section: dict, key: str, event: str, *, remove: bool, settings_path: Path
+) -> None:
+    existing_list = hooks_section.get(key)
+    if existing_list is None:
+        groups: list = []
+    elif isinstance(existing_list, list):
+        groups = [g for g in existing_list if not _is_ai_wrap_hook_group(g)]
+    else:
+        raise ValueError(f"Expected 'hooks.{key}' to be a JSON list in {settings_path}")
+    if not remove:
+        groups.append(
+            {"hooks": [{"type": "command", "command": resolve_hook_command(event, fmt="claude"), "timeout": 10}]}
+        )
+    if groups:
+        hooks_section[key] = groups
+    else:
+        hooks_section.pop(key, None)
+
+
+def wire_claude_hooks(
+    settings_path: Path,
+    *,
+    dry_run: bool = False,
+    remove: bool = False,
+) -> dict:
+    """Idempotently install or remove ai-wrap SessionStart/Stop hooks in Claude Code settings.json."""
+    data, raw_existing, had_file = _load_json_dict(settings_path)
+    hooks_section = data.get("hooks")
+    if hooks_section is None:
+        hooks_section = {}
+    elif not isinstance(hooks_section, dict):
+        raise ValueError(f"Expected 'hooks' to be a JSON object in {settings_path}")
+
+    for key, event in (("SessionStart", "session-start"), ("Stop", "stop")):
+        _update_claude_hook_event(hooks_section, key, event, remove=remove, settings_path=settings_path)
+
+    if hooks_section:
+        data["hooks"] = hooks_section
+    else:
+        data.pop("hooks", None)
+
+    backup_path: str | None = None
+    if not dry_run and (had_file or not remove):
+        if had_file:
+            bak = settings_path.with_name(settings_path.name + ".ai-wrap.bak")
+            atomic_write_text(bak, raw_existing)
+            backup_path = str(bak)
+        atomic_write_text(settings_path, json.dumps(data, indent=2) + "\n")
+    return {
+        "ide": "claude_code_hooks",
+        "path": str(settings_path),
+        "removed": remove,
+        "backup": backup_path,
+        "dry_run": dry_run,
+    }
+
+
+def remove_ide_hooks(
+    *,
+    antigravity_plugins_dir: Path | None = None,
+    claude_settings_path: Path | None = None,
+    dry_run: bool = False,
+) -> list[dict]:
+    """Remove installed ai-wrap Antigravity plugin and Claude Code hooks."""
+    results: list[dict] = []
+    if antigravity_plugins_dir is not None:
+        plugin_dir = antigravity_plugins_dir / "ai-wrap"
+        if plugin_dir.is_dir():
+            if not dry_run:
+                shutil.rmtree(plugin_dir, ignore_errors=True)
+            results.append({"ide": "antigravity_hooks", "path": str(plugin_dir), "removed": True, "dry_run": dry_run})
+    if claude_settings_path is not None and claude_settings_path.is_file():
+        results.append(wire_claude_hooks(claude_settings_path, dry_run=dry_run, remove=True))
+    return results

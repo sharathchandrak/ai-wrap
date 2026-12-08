@@ -216,7 +216,7 @@ def sync_ide_cmd(
     clean: bool = typer.Option(False, "--clean", help="Remove ai-wrap-managed IDE shims."),
     force: bool = typer.Option(False, "--force", help="Overwrite existing unmanaged shim files."),
 ) -> None:
-    """Write gitignored IDE rule shims projecting .ai-context/ into Claude, Cursor, or Copilot."""
+    """Write gitignored IDE rule shims projecting .ai-context/ into Claude, Cursor, Cline, or Copilot."""
     resolved = path.resolve()
     chosen = list(SHIM_TARGETS) if all_targets else target
     try:
@@ -284,6 +284,7 @@ def setup(
     pull_models: bool | None = typer.Option(
         None, "--pull-models/--no-pull-models", help="Pull missing Ollama models."
     ),
+    remove_hooks: bool = typer.Option(False, "--remove-hooks", help="Remove installed IDE lifecycle hooks."),
 ) -> None:
     """Guided out-of-the-box setup: scan hardware, pick models, init repo, and wire IDEs."""
     result = run_setup_wizard(
@@ -296,6 +297,7 @@ def setup(
         write_ide=write_ide,
         skip_ide=skip_ide,
         pull_models=pull_models,
+        remove_hooks=remove_hooks,
     )
     if not result["healthy"] and not dry_run:
         raise typer.Exit(1)

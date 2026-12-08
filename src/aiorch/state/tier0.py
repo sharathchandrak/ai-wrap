@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from aiorch.compress.log_compressor import run_log_compression, truncate_log
@@ -16,8 +17,8 @@ from aiorch.compress.schemas import render_log_brief
 from aiorch.compress.service import CompressorInputError
 from aiorch.config import load_repo_config
 from aiorch.state.schema import Stack
-from aiorch.state.store import StateError, load_state
-from aiorch.telemetry.db import record_tier0_run
+from aiorch.state.store import StateError, context_dir, load_state
+from aiorch.telemetry.db import record_tier0_run, set_runtime_state
 
 _JS_DEFAULTS: dict[str, list[str]] = {
     "lint": ["npx", "eslint", "."],
@@ -213,6 +214,20 @@ def run_check(
 
     duration_ms = int((time.perf_counter() - started) * 1000)
     record_tier0_run(root)
+    if context_dir(root).is_dir():
+        try:
+            payload = json.dumps(
+                {
+                    "check": name,
+                    "ok": returncode == 0,
+                    "returncode": returncode,
+                    "duration_ms": duration_ms,
+                    "ts": datetime.now(UTC).isoformat(),
+                }
+            )
+            set_runtime_state(root, "last_verification", payload)
+        except Exception:
+            pass
     truncated, notes = truncate_log(combined, budget_tokens=1500) if combined else ("", [])
     digest = _compress_failure(root, combined, notes) if (returncode != 0 and compress_on_fail) else ""
     return Tier0Result(

@@ -3,15 +3,22 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
 import typer
 from rich.console import Console
 from rich.markup import escape as rich_escape
+from rich.panel import Panel
 from rich.table import Table
 
+from aiorch.state.brief import build_handoff_prompt
 from aiorch.state.context_budget import DEFAULT_CONTEXT_WINDOW, analyze_context_budget
+from aiorch.state.ide_sync import refresh_existing_shims
+from aiorch.state.store import StateError, context_dir, load_state, refresh_git_facts, save_state
+from aiorch.system.clipboard import copy_to_clipboard
+from aiorch.telemetry.db import clear_cooldown, list_active_cooldowns, set_cooldown
 from aiorch.telemetry.history import (
     diff_checkpoint,
     format_history_csv,
@@ -281,9 +288,117 @@ def history_prune_cmd(
     console.print(f"[green]Pruned[/green] ({older_than}): {summary}")
 
 
+_DURATION_RE = re.compile(r"^\s*(\d+)\s*([smhd]?)\s*$", re.IGNORECASE)
+_UNIT_SECONDS = {"": 60, "s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+def parse_duration_seconds(raw: str) -> int:
+    """Parse durations like 90s, 30m, 5h, 1d (bare integers default to minutes)."""
+    match = _DURATION_RE.match(raw)
+    if not match:
+        raise typer.BadParameter(f"Invalid duration '{raw}'. Expected e.g. 90s, 30m, 5h, 1d.")
+    qty = int(match.group(1))
+    unit = match.group(2).lower()
+    if qty <= 0:
+        raise typer.BadParameter("Duration must be positive.")
+    return qty * _UNIT_SECONDS[unit]
+
+
+def _maybe_distill_diff(resolved: Path, warnings: list[str], *, as_json: bool) -> None:
+    from aiorch.compress.diff_compressor import run_diff_compression
+    from aiorch.compress.ollama_client import OllamaError
+    from aiorch.compress.schemas import render_diff_brief
+    from aiorch.compress.service import CompressorInputError
+
+    try:
+        outcome = run_diff_compression(resolved)
+        state = load_state(resolved)
+        state.ai_brief = render_diff_brief(outcome.summary, notes=outcome.notes)  # type: ignore[arg-type]
+        save_state(resolved, state, trigger="resume-distill")
+    except (OllamaError, CompressorInputError, StateError) as exc:
+        msg = f"Local diff distillation skipped: {exc}"
+        warnings.append(msg)
+        if not as_json:
+            console.print(f"[yellow]{rich_escape(msg)}[/yellow]")
+
+
+def _sync_for_resume(resolved: Path, *, distill: bool, warnings: list[str], as_json: bool) -> list[str]:
+    try:
+        state = load_state(resolved)
+        updated, _ = refresh_git_facts(state, resolved)
+        save_state(resolved, updated, trigger="resume")
+        if distill:
+            _maybe_distill_diff(resolved, warnings, as_json=as_json)
+        return refresh_existing_shims(resolved)
+    except StateError as exc:
+        warnings.append(str(exc))
+        return []
+
+
+def _render_resume_cli(
+    brief: str, refreshed_shims: list[str], active_cd: list[dict[str, str]], clip_status: str
+) -> None:
+    if active_cd:
+        cd_desc = ", ".join(f"{c['provider']} (until {c['until'][:19]}Z)" for c in active_cd)
+        console.print(f"[yellow]Active cooldowns:[/yellow] {rich_escape(cd_desc)}")
+    if refreshed_shims:
+        console.print(f"[green]Refreshed shims:[/green] {', '.join(refreshed_shims)}")
+    if clip_status:
+        console.print(f"[dim]Clipboard: {rich_escape(clip_status)}[/dim]")
+    console.print(Panel(rich_escape(brief), title="Cross-IDE Resume Brief"))
+
+
+def resume_cmd(
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    distill: bool = typer.Option(False, "--distill", help="Run local Ollama diff distillation into ai_brief."),
+    cooldown: str | None = typer.Option(
+        None, "--cooldown", help="Mark a subscription/provider as cooled down (e.g. antigravity, cline, claude)."
+    ),
+    duration: str = typer.Option("5h", "--for", help="Cooldown duration (e.g. 30m, 5h, 24h)."),
+    clear_cd: str | None = typer.Option(None, "--clear-cooldown", help="Clear cooldown for a subscription/provider."),
+    copy: bool = typer.Option(False, "--copy", help="Copy compact resume brief to clipboard (or fallback file)."),
+    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable JSON output."),
+) -> None:
+    """Sync handoff + IDE shims, optionally mark a cooldown, and print a compact cross-IDE resume brief."""
+    resolved = path.resolve()
+    warnings: list[str] = []
+    if cooldown:
+        set_cooldown(resolved, cooldown.strip(), parse_duration_seconds(duration), "manual_resume")
+    if clear_cd:
+        clear_cooldown(resolved, clear_cd.strip())
+
+    has_ctx = context_dir(resolved).is_dir()
+    refreshed_shims = _sync_for_resume(resolved, distill=distill, warnings=warnings, as_json=as_json) if has_ctx else []
+    brief = build_handoff_prompt(resolved)
+    active_cd = list_active_cooldowns()
+    clip_status = ""
+    if copy:
+        fallback = context_dir(resolved) / "local" / "resume_prompt.txt" if has_ctx else None
+        _, clip_status = copy_to_clipboard(brief, fallback_file=fallback)
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "root": str(resolved),
+                    "has_context": has_ctx,
+                    "refreshed_shims": refreshed_shims,
+                    "active_cooldowns": active_cd,
+                    "clipboard": clip_status or None,
+                    "warnings": warnings,
+                    "brief": brief,
+                },
+                indent=2,
+            )
+        )
+        return
+    _render_resume_cli(brief, refreshed_shims, active_cd, clip_status)
+
+
 def register_monitor_commands(app: typer.Typer, _console: Console) -> None:
-    """Attach `usage`, `context`, and `history` commands to the root Typer app."""
+    """Attach `usage`, `context`, `history`, and `resume` commands to the root Typer app."""
     del _console
     app.command("context")(context_cmd)
+    app.command("resume")(resume_cmd)
     app.add_typer(usage_app, name="usage")
     app.add_typer(history_app, name="history")

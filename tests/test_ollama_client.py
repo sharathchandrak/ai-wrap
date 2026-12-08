@@ -111,3 +111,25 @@ def test_chat_404_maps_to_model_not_found() -> None:
     with pytest.raises(ModelNotFoundError):
         client.chat(model="m", system="s", user="u")
     client.close()
+
+
+def test_thinking_model_stripping_and_legacy_400_fallback() -> None:
+    seen_payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        seen_payloads.append(payload)
+        if "think" in payload:
+            return httpx.Response(400, json={"error": "unknown field think"})
+        wrapped = f"<think>reasoning trace</think>\n```json\n{VALID_DIFF_JSON}\n```"
+        return httpx.Response(200, content=ndjson([wrapped]))
+
+    client = _client(handler)
+    summary, _, attempts = client.chat_structured(model="qwen3:4b", system="s", user="u", response_model=DiffSummary)
+    client.close()
+    assert attempts == 1
+    assert summary.intent == "Add Phase 2 compression"
+    assert len(seen_payloads) == 2
+    assert seen_payloads[0]["think"] is False
+    assert seen_payloads[0]["options"]["num_predict"] == 1024
+    assert "think" not in seen_payloads[1]

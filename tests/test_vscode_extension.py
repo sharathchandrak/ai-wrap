@@ -9,7 +9,7 @@ def test_vscode_extension_manifest_and_source() -> None:
     pkg = json.loads((ext_dir / "package.json").read_text(encoding="utf-8"))
 
     assert pkg["name"] == "ai-wrap-vscode"
-    assert pkg["version"] == "0.7.0"
+    assert pkg["version"] == "0.8.0"
     assert pkg["main"] == "./out/extension.js"
 
     commands = {c["command"] for c in pkg["contributes"]["commands"]}

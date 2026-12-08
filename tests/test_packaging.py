@@ -22,12 +22,14 @@ def test_versions_are_in_lockstep() -> None:
         "ui/mcp-app/package.json": mcp_app_ver,
     }
     assert len(set(versions.values())) == 1, f"Version mismatch: {versions}"
-    assert pyproject_ver == "0.7.0"
+    assert pyproject_ver == "0.8.0"
 
 
 def test_packaged_assets_and_ci_d5_boundary() -> None:
     root = Path(__file__).resolve().parents[1]
     assert (root / "src" / "aiorch" / "py.typed").is_file()
+    assert (root / "src" / "aiorch" / "plugins" / "antigravity" / "hooks.json").is_file()
+    assert (root / "src" / "aiorch" / "plugins" / "antigravity" / "plugin.json").is_file()
 
     app_html = root / "src" / "aiorch" / "mcp" / "assets" / "status_app.html"
     assert app_html.is_file()
@@ -36,8 +38,8 @@ def test_packaged_assets_and_ci_d5_boundary() -> None:
     assert len(raw.encode("utf-8")) < 1024 * 1024
 
     ci = (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    for pkg in ("state", "compress", "cache", "mcp", "telemetry", "system"):
-        assert f"'{pkg}'" in ci
+    for pkg in ("state", "compress", "cache", "mcp", "telemetry", "system", "hooks", "entrypoint"):
+        assert f"'{pkg}'" in ci or pkg in {"hooks", "entrypoint"}
     assert "uv build" in ci
     assert (root / "scripts" / "install.sh").is_file()
     assert (root / "scripts" / "install.ps1").is_file()

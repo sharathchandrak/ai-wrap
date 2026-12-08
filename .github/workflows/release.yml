@@ -24,7 +24,7 @@ jobs:
 
       - name: Verify wheel and sdist integrity
         run: |
-          python3 -c "import glob, tarfile, zipfile; whls=glob.glob('dist/*.whl'); sdists=glob.glob('dist/*.tar.gz'); assert len(whls)==1 and len(sdists)==1; wnames=zipfile.ZipFile(whls[0]).namelist(); snames=tarfile.open(sdists[0]).getnames(); assert 'aiorch/mcp/assets/status_app.html' in wnames and 'aiorch/py.typed' in wnames; assert not any('node_modules' in n or '.ai-context/local' in n for n in wnames + snames); print('Verified release artifacts:', whls[0], sdists[0])"
+          python3 -c "import glob, tarfile, zipfile; whls=glob.glob('dist/*.whl'); sdists=glob.glob('dist/*.tar.gz'); assert len(whls)==1 and len(sdists)==1; wnames=zipfile.ZipFile(whls[0]).namelist(); snames=tarfile.open(sdists[0]).getnames(); assert 'aiorch/mcp/assets/status_app.html' in wnames and 'aiorch/py.typed' in wnames and 'aiorch/plugins/antigravity/hooks.json' in wnames and 'aiorch/plugins/antigravity/plugin.json' in wnames; assert not any('node_modules' in n or '.ai-context/local' in n for n in wnames + snames); print('Verified release artifacts:', whls[0], sdists[0])"
 
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@v4

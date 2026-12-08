@@ -11,6 +11,7 @@ No cloud calls, ever. Local (or LAN/VPN) Ollama only.
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -51,6 +52,16 @@ class RunStats:
 class ChatResult:
     content: str
     stats: RunStats
+
+
+_THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
+_CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*([\s\S]*?)\s*```$", re.IGNORECASE)
+
+
+def _strip_think_and_fences(raw: str) -> str:
+    cleaned = _THINK_BLOCK_RE.sub("", raw).strip()
+    fence = _CODE_FENCE_RE.match(cleaned)
+    return fence.group(1).strip() if fence else cleaned
 
 
 class OllamaClient:
@@ -198,6 +209,17 @@ class OllamaClient:
                 final = data
         return chunks, final, first_at
 
+    def _stream_chat_payload(
+        self, payload: dict[str, Any], model: str, start: float
+    ) -> tuple[list[str], dict[str, Any], float | None]:
+        with self._client.stream("POST", "/api/chat", json=payload) as resp:
+            if resp.status_code == 400 and "think" in payload:
+                resp.read()
+                fallback = {k: v for k, v in payload.items() if k != "think"}
+                with self._client.stream("POST", "/api/chat", json=fallback) as retry_resp:
+                    return self._read_stream_chunks(retry_resp, model, start)
+            return self._read_stream_chunks(resp, model, start)
+
     def chat(
         self,
         *,
@@ -209,10 +231,14 @@ class OllamaClient:
         temperature: float = 0.2,
         keep_alive: str = "30m",
         num_gpu: int | None = None,
+        think: bool | None = None,
+        num_predict: int | None = None,
     ) -> ChatResult:
         options: dict[str, Any] = {"num_ctx": num_ctx, "temperature": temperature}
         if num_gpu is not None:
             options["num_gpu"] = num_gpu
+        if num_predict is not None:
+            options["num_predict"] = num_predict
         payload: dict[str, Any] = {
             "model": model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -222,10 +248,11 @@ class OllamaClient:
         }
         if schema is not None:
             payload["format"] = schema
+        if think is not None:
+            payload["think"] = think
         start = time.perf_counter()
         try:
-            with self._client.stream("POST", "/api/chat", json=payload) as resp:
-                chunks, final, first_at = self._read_stream_chunks(resp, model, start)
+            chunks, final, first_at = self._stream_chat_payload(payload, model, start)
         except httpx.ConnectError as exc:
             raise self._offline("cannot connect") from exc
         except httpx.TimeoutException as exc:
@@ -252,6 +279,7 @@ class OllamaClient:
         response_model: type[T],
         num_ctx: int = 8192,
         keep_alive: str = "30m",
+        num_predict: int = 1024,
     ) -> tuple[T, RunStats, int]:
         """Validate against a Pydantic model via Ollama `format` (JSON schema).
 
@@ -273,9 +301,12 @@ class OllamaClient:
                 schema=response_model.model_json_schema(),
                 num_ctx=num_ctx,
                 keep_alive=keep_alive,
+                think=False,
+                num_predict=num_predict,
             )
             try:
-                return response_model.model_validate_json(result.content), result.stats, attempt
+                cleaned = _strip_think_and_fences(result.content)
+                return response_model.model_validate_json(cleaned), result.stats, attempt
             except ValidationError as exc:
                 last_error = str(exc).splitlines()[0][:200]
         raise StructuredOutputError(

@@ -11,6 +11,7 @@ from pathlib import Path
 from aiorch import __version__
 from aiorch.config import GlobalConfig, load_global_config
 from aiorch.state import gitinfo
+from aiorch.state.brief import load_last_verification
 from aiorch.state.context_budget import analyze_context_budget
 from aiorch.state.store import StateError, load_state
 from aiorch.telemetry.db import (
@@ -19,6 +20,7 @@ from aiorch.telemetry.db import (
     db_path,
     get_cooldown,
     get_runtime_state,
+    list_active_cooldowns,
     usage_ratio,
     window_usage,
 )
@@ -120,6 +122,21 @@ def status_report(root: Path, cfg: GlobalConfig | None = None) -> dict:
         "usage_ratio": 0.0,
         "caps": {"hourly_requests": 0, "hourly_tokens": 0},
     }
+    active_cooldowns = list_active_cooldowns()
+    for item in active_cooldowns:
+        pname = item["provider"]
+        if pname in providers:
+            providers[pname]["cooldown_until"] = item["until"]
+            if item["reason"]:
+                providers[pname]["cooldown_reason"] = item["reason"]
+        else:
+            providers[pname] = {
+                "model": "(subscription)",
+                "cooldown_until": item["until"],
+                "cooldown_reason": item["reason"],
+                "usage_ratio": 0.0,
+                "caps": {"hourly_requests": 0, "hourly_tokens": 0},
+            }
     try:
         state = load_state(root)
         commits = gitinfo.commits_since(root, state.head_sha) if gitinfo.is_git_repo(root) else []
@@ -129,6 +146,7 @@ def status_report(root: Path, cfg: GlobalConfig | None = None) -> dict:
             "next_action": state.next_action,
             "active_provider": active_provider,
             "stale_commits": len(commits),
+            "last_verification": load_last_verification(root),
         }
     except StateError:
         handoff = None
@@ -139,6 +157,7 @@ def status_report(root: Path, cfg: GlobalConfig | None = None) -> dict:
         "preset": cfg.routing.preset,
         "failover_threshold": cfg.routing.failover_threshold,
         "providers": providers,
+        "active_cooldowns": active_cooldowns,
         "roi": roi_metrics(root, cfg.dashboard.cost_per_mtok, local_providers=local_providers),
         "daily_savings": daily_savings(root),
         "recent": recent_activity(root),

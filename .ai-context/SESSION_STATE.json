@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Release ai-wrap v0.7.0 to PyPI",
+  "current_objective": "Release ai-wrap v0.8.0 (deterministic hooks, Cline shim, cross-IDE resume)",
   "guardrails": [],
   "completed_steps": [
     {
@@ -62,16 +62,25 @@
     {
       "description": "fix: target ~/.gemini/config/mcp_config.json and scope global IDE MCP configs without hardcoded --path",
       "commit": "74e563b"
+    },
+    {
+      "description": "docs: add v0.7.0 changelog and refresh release handoff",
+      "commit": "e148732"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Register PyPI Pending Publisher on pypi.org, delete stale v0.5.0 draft, and publish GitHub Release v0.7.0",
+  "next_action": "Verify v0.8.0 on PyPI and optionally install Antigravity hooks plugin",
   "active_provider": "local",
   "ai_brief": "**Intent:** Add Phase 2 compression\n\n**Key changes:**\n- `src/aiorch/cli.py` - wire compress commands\n\n**Risks:**\n- _None reported._\n\n**Verify with:** uv run pytest\n\n**Input filtering:** truncated README.md (27 lines) to fit input budget; truncated docs/adr-001-unified-architecture.md (40 lines) to fit input budget; truncated src/aiorch/cli.py (161 lines) to fit input budget; truncated src/aiorch/compress/diff_compressor.py (89 lines) to fit input budget; truncated src/aiorch/compress/filtering.py (110 lines) to fit input budget; truncated src/aiorch/compress/log_compressor.py (67 lines) to fit input budget; truncated src/aiorch/compress/ollama_client.py (175 lines) to fit input budget; truncated src/aiorch/compress/schemas.py (44 lines) to fit input budget; truncated src/aiorch/compress/service.py (10 lines) to fit input budget; truncated src/aiorch/config.py (4 lines) to fit input budget; truncated src/aiorch/state/store.py (2 lines) to fit input budget; truncated src/aiorch/telemetry/db.py (74 lines) to fit input budget; truncated tests/conftest.py (34 lines) to fit input budget; truncated tests/test_compress_cli.py (86 lines) to fit input budget; truncated tests/test_filtering.py (60 lines) to fit input budget; truncated tests/test_ollama_client.py (85 lines) to fit input budget; truncated tests/test_telemetry.py (4 lines) to fit input budget",
   "branch": "main",
-  "head_sha": "ee1964af40bfcf3430b5592a9bb60644f8822de0",
+  "head_sha": "e1487320579c40e22da0c848722fa50cb2214b68",
   "recent_commits": [
+    {
+      "sha": "e148732",
+      "subject": "docs: add v0.7.0 changelog and refresh release handoff",
+      "date": "2026-12-08"
+    },
     {
       "sha": "ee1964a",
       "subject": "chore: refresh handoff after Antigravity MCP scoping fix",
@@ -91,22 +100,173 @@
       "sha": "6b40798",
       "subject": "feat: v0.7.0 — live bugfixes, D-0007 guardrail, and usage/context/history monitors",
       "date": "2026-12-08"
-    },
-    {
-      "sha": "98508ac",
-      "subject": "docs: refresh handoff after v0.6.0 universal setup",
-      "date": "2026-12-08"
     }
   ],
   "working_tree_changes": [
     {
       "status": " M",
+      "path": ".ai-context/DECISIONS.md"
+    },
+    {
+      "status": " M",
+      "path": ".github/workflows/release.yml"
+    },
+    {
+      "status": " M",
       "path": "CHANGELOG.md"
     },
     {
+      "status": " M",
+      "path": "extensions/vscode/package.json"
+    },
+    {
+      "status": " M",
+      "path": "plugins/antigravity/plugin.json"
+    },
+    {
+      "status": " M",
+      "path": "plugins/antigravity/rules/AGENTS.md"
+    },
+    {
+      "status": " M",
+      "path": "plugins/antigravity/skills/ai-wrap-workflow/SKILL.md"
+    },
+    {
+      "status": " M",
+      "path": "pyproject.toml"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/__init__.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/cli.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/cli_monitors.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/compress/filtering.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/compress/ollama_client.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/config.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/mcp/assets/status_app.html"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/mcp/tools.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/state/brief.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/state/gitinfo.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/state/ide_sync.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/state/store.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/state/tier0.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/status.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/system/ide_wire.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/system/wizard.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/telemetry/db.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_filtering.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_ide_sync.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_mcp_server.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_ollama_client.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_packaging.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_vscode_extension.py"
+    },
+    {
+      "status": " M",
+      "path": "ui/mcp-app/package.json"
+    },
+    {
+      "status": " M",
+      "path": "ui/mcp-app/src/app.ts"
+    },
+    {
+      "status": " M",
+      "path": "ui/mcp-app/src/template.html"
+    },
+    {
       "status": "??",
-      "path": ".vscode/"
+      "path": "plugins/antigravity/hooks.json"
+    },
+    {
+      "status": "??",
+      "path": "src/aiorch/entrypoint.py"
+    },
+    {
+      "status": "??",
+      "path": "src/aiorch/hooks.py"
+    },
+    {
+      "status": "??",
+      "path": "src/aiorch/plugins/"
+    },
+    {
+      "status": "??",
+      "path": "src/aiorch/system/clipboard.py"
+    },
+    {
+      "status": "??",
+      "path": "tests/test_hooks.py"
+    },
+    {
+      "status": "??",
+      "path": "tests/test_resume.py"
     }
   ],
-  "updated_at": "2026-12-08T09:54:07.953111Z"
+  "updated_at": "2026-12-08T15:05:17.851108Z"
 }

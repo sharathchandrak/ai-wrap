@@ -19,7 +19,7 @@ from aiorch.mcp.server import McpServer, PromptDef, ResourceDef, ToolDef, ToolRe
 from aiorch.state import gitinfo
 from aiorch.state.brief import build_handoff_prompt
 from aiorch.state.context_budget import DEFAULT_CONTEXT_WINDOW, analyze_context_budget
-from aiorch.state.ide_sync import SHIM_TARGETS, clean_ide_shims, sync_ide_shims
+from aiorch.state.ide_sync import SHIM_TARGETS, clean_ide_shims, refresh_existing_shims, sync_ide_shims
 from aiorch.state.repomap import DEFAULT_BUDGET_TOKENS, build_repo_map
 from aiorch.state.schema import WorkingSetEntry
 from aiorch.state.store import (
@@ -36,7 +36,7 @@ from aiorch.state.tier0 import available_checks, run_check
 from aiorch.status import status_report
 from aiorch.system.probe import probe_machine
 from aiorch.system.wizard import build_doctor_checks
-from aiorch.telemetry.db import clear_cooldown
+from aiorch.telemetry.db import clear_cooldown, set_cooldown
 from aiorch.telemetry.history import query_history
 from aiorch.telemetry.usage import usage_report
 
@@ -298,6 +298,45 @@ def _app_clear_cooldown(root: Path, args: dict) -> ToolResult:
     cleared = clear_cooldown(root, provider)
     note = f"Cleared cooldown for {provider}." if cleared else f"No active cooldown for {provider}."
     return _status_tool_result(root, note=note)
+
+
+def _app_set_cooldown(root: Path, args: dict) -> ToolResult:
+    provider = str(args.get("provider", "")).strip()
+    if not provider:
+        raise ValueError("'provider' is required")
+    minutes = int(args.get("duration_minutes", 300) or 300)
+    if minutes <= 0:
+        raise ValueError("'duration_minutes' must be positive")
+    reason = str(args.get("reason", "rate_limit") or "rate_limit").strip()
+    set_cooldown(root, provider, minutes * 60, reason)
+    return _status_tool_result(root, note=f"Marked {provider} in cooldown for {minutes}m.")
+
+
+def _app_prepare_resume(root: Path, args: dict) -> ToolResult:
+    cd_provider = str(args.get("cooldown_provider", "") or "").strip()
+    if cd_provider:
+        minutes = int(args.get("duration_minutes", 300) or 300)
+        if minutes <= 0:
+            raise ValueError("'duration_minutes' must be positive")
+        set_cooldown(root, cd_provider, minutes * 60, "rate_limit_switch")
+
+    refreshed_shims: list[str] = []
+    if context_dir(root).is_dir():
+        state = load_state(root)
+        updated, _ = refresh_git_facts(state, root)
+        save_state(root, updated, trigger="resume")
+        refreshed_shims = refresh_existing_shims(root)
+
+    brief = build_handoff_prompt(root)
+    report = status_report(root)
+    report["resume_brief"] = brief
+    report["refreshed_shims"] = refreshed_shims
+    note = "Prepared cross-IDE resume brief"
+    if refreshed_shims:
+        note += f" (synced {', '.join(refreshed_shims)})"
+    if cd_provider:
+        note += f"; cooled down {cd_provider}"
+    return ToolResult(text=f"{note}.\n\n{brief}", structured_content=report)
 
 
 def _get_repo_map(root: Path, args: dict) -> str:
@@ -572,6 +611,40 @@ def build_server(root: Path) -> McpServer:
             annotations=_WRITE_ANNOTATIONS,
             meta=_APP_ONLY_META,
         ),
+        "app_set_cooldown": ToolDef(
+            "app_set_cooldown",
+            "App-only: mark a provider or IDE subscription in cooldown and return updated status.",
+            _with_path_schema(
+                {
+                    "type": "object",
+                    "properties": {
+                        "provider": {"type": "string"},
+                        "duration_minutes": {"type": "integer", "default": 300},
+                        "reason": {"type": "string", "default": "rate_limit"},
+                    },
+                    "required": ["provider"],
+                }
+            ),
+            lambda args: _app_set_cooldown(_tool_root(root, args), args),
+            annotations=_WRITE_ANNOTATIONS,
+            meta=_APP_ONLY_META,
+        ),
+        "app_prepare_resume": ToolDef(
+            "app_prepare_resume",
+            "App-only: refresh handoff & existing IDE shims, optionally mark cooldown, and return resume brief.",
+            _with_path_schema(
+                {
+                    "type": "object",
+                    "properties": {
+                        "cooldown_provider": {"type": "string"},
+                        "duration_minutes": {"type": "integer", "default": 300},
+                    },
+                }
+            ),
+            lambda args: _app_prepare_resume(_tool_root(root, args), args),
+            annotations=_WRITE_ANNOTATIONS,
+            meta=_APP_ONLY_META,
+        ),
         "get_repo_map": ToolDef(
             "get_repo_map",
             "Return a token-budgeted structural symbol map of supported source files (working-set prioritized).",
@@ -592,7 +665,10 @@ def build_server(root: Path) -> McpServer:
         ),
         "sync_ide": ToolDef(
             "sync_ide",
-            "Write or clean gitignored IDE rule shims (.claude/CLAUDE.local.md, .cursor/rules/ai-wrap.mdc).",
+            (
+                "Write or clean gitignored IDE rule shims "
+                "(.claude/CLAUDE.local.md, .cursor/rules/ai-wrap.mdc, .clinerules/ai-wrap.md)."
+            ),
             _with_path_schema(
                 {
                     "type": "object",
@@ -600,7 +676,7 @@ def build_server(root: Path) -> McpServer:
                         "targets": {
                             "type": "array",
                             "items": {"type": "string", "enum": list(SHIM_TARGETS)},
-                            "description": "Defaults to ['claude', 'cursor'].",
+                            "description": "Defaults to ['claude', 'cursor', 'cline'].",
                         },
                         "clean": {"type": "boolean", "default": False},
                         "git_exclude": {"type": "boolean", "default": True},

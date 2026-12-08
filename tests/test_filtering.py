@@ -27,15 +27,31 @@ def test_noise_exclusions() -> None:
         + patch_for("uv.lock")
         + patch_for("package-lock.json")
         + patch_for(".ai-context/HANDOFF.md")
+        + patch_for(".env.local")
+        + patch_for("certs/dev.pem")
+        + patch_for("keys/id_rsa.key")
         + patch_for("web/app.min.js")
         + binary
     )
     result = filter_and_truncate(split_diff(raw))
     assert result.kept_paths == ["src/app.py"]
     assert "uv.lock" not in result.text
+    assert ".env.local" not in result.text
+    assert "dev.pem" not in result.text
     joined_notes = " ".join(result.notes)
-    for fragment in ("lockfile", "ai-wrap state", "minified asset", "binary file"):
+    for fragment in ("lockfile", "ai-wrap state", "minified asset", "binary file", "secret/env", "private key"):
         assert fragment in joined_notes
+
+
+def test_secret_scrubbing_redacts_tokens() -> None:
+    from aiorch.compress.filtering import scrub_secrets
+
+    raw = "API_KEY=supersecretvalue1234 Bearer abcdefghijklmnopqrstuvwx https://alice:secretpass@example.com/db"
+    cleaned = scrub_secrets(raw)
+    assert "supersecretvalue1234" not in cleaned
+    assert "abcdefghijklmnopqrstuvwx" not in cleaned
+    assert "secretpass" not in cleaned
+    assert "[REDACTED]" in cleaned
 
 
 def test_filtering_is_deterministic() -> None:

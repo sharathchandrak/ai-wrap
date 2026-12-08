@@ -2,6 +2,19 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [0.8.0] — 2026-12-08
+
+### Added
+- **Fast deterministic lifecycle hooks & packaged Antigravity plugin (`aiorch.hooks`, `aiorch.entrypoint`, `aiorch.plugins.antigravity`):** Zero-bloat stdlib fast dispatcher (`ai-wrap hook-event session-start` & `stop`, skipping heavy CLI imports outside `.ai-context/` repos and always failing open with exit code `0`). Automatically injects compact `<ai-wrap-handoff>` context at session start for Antigravity IDE and Claude Code (`~/.claude/settings.json`), and refreshes existing gitignored IDE shims deterministically on turn stop when git state drifted. `ai-wrap setup` now wires Antigravity plugin hooks + Claude Code hooks idempotently with `.ai-wrap.bak` backups and `--remove-hooks` uninstall support, and plugin assets are bundled inside the Python package.
+- **First-class Cline IDE shim & auto-refresh (`aiorch.state.ide_sync`):** Added `"cline": ".clinerules/ai-wrap.md"` (with legacy single-file `.clinerules` guard and `.git/info/exclude` registration), plus `refresh_existing_shims()` invoked from `save_state()` so active Claude/Cursor/Cline/Copilot shims stay automatically fresh.
+- **Cross-IDE `ai-wrap resume` CLI & MCP App Switch/Resume UI (`cli_monitors.py`, `system/clipboard.py`, `status_app.html`):** Added `ai-wrap resume [--distill] [--cooldown <name> --for 5h] [--clear-cooldown <name>] [--copy] [--json]` with Unicode-safe Win32/macOS/WSL/Wayland/X11/headless-file clipboard support; added app-only MCP tools `app_set_cooldown` and `app_prepare_resume` powering the new **Switch & Resume** card in `ui://ai-wrap/status.html` (with selectable brief fallback); surfaced all active subscription cooldowns via `list_active_cooldowns()` in `status_report()`.
+- **Machine-local Tier 0 `last_verification` tracking (`tier0.py`, `brief.py`, `status.py`):** Records latest Tier 0 check outcome/duration/timestamp in machine-local `runtime_state` (zero git dirt, D-0002 compliant) and surfaces it in `<ai-wrap-handoff>` briefs, `status_report()`, and the MCP App `Handoff` card.
+
+### Fixed & Hardened
+- **Security & prompt-injection boundaries (`filtering.py`, `brief.py`, `hooks.py`):** Excluded `.env*`, `*.pem`, `*.key`, `*.p12`, `*secret*`, and `credentials.json` from diff compression; added `scrub_secrets()` to redact common tokens/keys/auth headers/URIs; escaped closing `</ai-wrap-handoff>` and `<!-- ai-wrap:managed -->` markers in rendered handoff briefs.
+- **Concurrency, Windows safety & SQLite fast-path (`config.py`, `store.py`, `gitinfo.py`, `db.py`):** Added cross-process `file_lock` around `save_state()`, Windows `PermissionError` retry + byte-identical no-op skip in `atomic_write_text()`, `GIT_OPTIONAL_LOCKS=0` in `gitinfo`, SHA-deduplicated `completed_steps`, non-git guard in `install_post_commit_hook()`, and `PRAGMA user_version` schema fast-path in SQLite.
+- **Ollama thinking-model & compatibility hardening (`compress/ollama_client.py`):** Disabled verbose thinking (`think: false` with HTTP 400 fallback for older Ollama servers), added `num_predict` cap (`1024`), and stripped `<think>...</think>` blocks and markdown code fences before structured validation.
+
 ## [0.7.0] — 2026-12-08
 
 ### Added

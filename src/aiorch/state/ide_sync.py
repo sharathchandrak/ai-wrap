@@ -18,9 +18,10 @@ MANAGED_MARKER = "<!-- ai-wrap:managed -->"
 SHIM_TARGETS: dict[str, str] = {
     "claude": ".claude/CLAUDE.local.md",
     "cursor": ".cursor/rules/ai-wrap.mdc",
+    "cline": ".clinerules/ai-wrap.md",
     "copilot": ".github/copilot-instructions.md",
 }
-DEFAULT_TARGETS = ("claude", "cursor")
+DEFAULT_TARGETS = ("claude", "cursor", "cline")
 
 
 class IdeSyncError(RuntimeError):
@@ -85,6 +86,13 @@ def _ensure_git_excludes(root: Path, rel_paths: list[str]) -> bool:
     return True
 
 
+def _check_cline_legacy_file(resolved: Path) -> None:
+    if (resolved / ".clinerules").is_file():
+        raise IdeSyncError(
+            "Legacy single-file '.clinerules' exists; migrate it to a '.clinerules/' directory or exclude 'cline'."
+        )
+
+
 def sync_ide_shims(
     root: Path,
     *,
@@ -96,6 +104,8 @@ def sync_ide_shims(
     resolved = root.resolve()
     chosen = _validate_targets(targets, default_all=False)
     for key in chosen:
+        if key == "cline":
+            _check_cline_legacy_file(resolved)
         rel = SHIM_TARGETS[key]
         dest = resolved / rel
         if dest.exists() and not force:
@@ -111,6 +121,24 @@ def sync_ide_shims(
 
     excluded = _ensure_git_excludes(resolved, written) if git_exclude else False
     return {"written": written, "excluded": excluded}
+
+
+def refresh_existing_shims(root: Path) -> list[str]:
+    """Re-render only IDE shim files already on disk bearing the ai-wrap managed marker."""
+    resolved = root.resolve()
+    refreshed: list[str] = []
+    for key, rel in SHIM_TARGETS.items():
+        if key == "cline" and (resolved / ".clinerules").is_file():
+            continue
+        dest = resolved / rel
+        if not dest.is_file():
+            continue
+        existing = dest.read_text(encoding="utf-8", errors="replace")
+        if MANAGED_MARKER not in existing:
+            continue
+        atomic_write_text(dest, _render_shim(resolved, key))
+        refreshed.append(rel)
+    return refreshed
 
 
 def clean_ide_shims(root: Path, *, targets: Sequence[str] | None = None) -> dict:

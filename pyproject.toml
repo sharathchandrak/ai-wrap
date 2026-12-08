@@ -1,6 +1,6 @@
 [project]
 name = "ai-wrap"
-version = "0.7.0"
+version = "0.8.0"
 description = "Local-first AI development workflow orchestration: git-tracked .ai-context/ handoffs, Ollama compression CLI, MCP stdio server, and optional localhost failover proxy."
 readme = "README.md"
 license = { text = "MIT" }
@@ -33,7 +33,7 @@ proxy = [
 ]
 
 [project.scripts]
-ai-wrap = "aiorch.cli:app"
+ai-wrap = "aiorch.entrypoint:main"
 
 [project.urls]
 Homepage = "https://github.com/sharathchandrak/ai-wrap"

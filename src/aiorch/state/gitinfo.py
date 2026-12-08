@@ -5,6 +5,7 @@ All functions are read-only with respect to the repository.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -19,10 +20,12 @@ class GitError(RuntimeError):
 
 
 def _git(args: list[str], cwd: Path, *, timeout: float = 15.0) -> str:
+    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
     try:
         proc = subprocess.run(
             ["git", *args],
             cwd=cwd,
+            env=env,
             capture_output=True,
             text=True,
             encoding="utf-8",

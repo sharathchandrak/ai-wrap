@@ -2,13 +2,38 @@
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 
+from aiorch.compress.filtering import scrub_secrets
 from aiorch.state import gitinfo
 from aiorch.state.store import StateError, handoff_path, load_state
+from aiorch.telemetry.db import db_path, get_runtime_state
 
 MARKER = "<ai-wrap-handoff"
 BRIEF_CHAR_CAP = 3200  # ~800 tokens
+_CLOSE_TAG_RE = re.compile(r"</ai-wrap-handoff\s*>", re.IGNORECASE)
+
+
+def _sanitize_brief(text: str) -> str:
+    cleaned = scrub_secrets(text)
+    cleaned = _CLOSE_TAG_RE.sub("&lt;/ai-wrap-handoff&gt;", cleaned)
+    return cleaned.replace("<!-- ai-wrap:managed -->", "[ai-wrap:managed]")
+
+
+def load_last_verification(root: Path) -> dict | None:
+    """Return machine-local Tier 0 last verification metadata, or None."""
+    if not db_path(root).exists():
+        return None
+    try:
+        raw = get_runtime_state(root, "last_verification")
+        if not raw:
+            return None
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
 
 
 def load_brief(root: Path) -> str:
@@ -23,7 +48,7 @@ def load_brief(root: Path) -> str:
         return ""
     if len(text) > BRIEF_CHAR_CAP:
         text = text[:BRIEF_CHAR_CAP] + "\n... (handoff truncated by ai-wrap)"
-    return text
+    return _sanitize_brief(text)
 
 
 def _state_sections(state) -> list[str]:
@@ -50,6 +75,14 @@ def build_handoff_prompt(root: Path) -> str:
         return "No .ai-context/ found in this repository. Run `ai-wrap init` first."
 
     parts = _state_sections(state)
+    ver = load_last_verification(root)
+    if ver:
+        outcome = "PASS" if ver.get("ok") else "FAIL"
+        ts = str(ver.get("ts", ""))[:19]
+        parts.append(
+            f"Last Tier 0 check: {ver.get('check', '?')} {outcome} "
+            f"(exit {ver.get('returncode', '?')}, {ver.get('duration_ms', 0)}ms, {ts}Z)"
+        )
     if gitinfo.is_git_repo(root):
         commits = gitinfo.commits_since(root, state.head_sha)
         dirty = gitinfo.changed_files(root)
@@ -59,7 +92,7 @@ def build_handoff_prompt(root: Path) -> str:
     if brief := load_brief(root):
         parts.append(f"Diff/Handoff brief:\n{brief}")
 
-    body = "\n\n".join(parts)
+    body = _sanitize_brief("\n\n".join(parts))
     if len(body) > BRIEF_CHAR_CAP:
         body = body[:BRIEF_CHAR_CAP] + "\n... (handoff truncated by ai-wrap)"
     return f'{MARKER} source="HANDOFF.md" trust="repo-context">\n{body}\n</ai-wrap-handoff>'

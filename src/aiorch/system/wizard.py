@@ -20,7 +20,7 @@ from aiorch.config import ConfigError, GlobalConfig, load_global_config, save_pr
 from aiorch.state.ide_sync import sync_ide_shims
 from aiorch.state.store import context_dir, init_context, install_post_commit_hook, validate_context
 from aiorch.state.tier0 import available_checks
-from aiorch.system.ide_wire import wire_ide_mcp
+from aiorch.system.ide_wire import remove_ide_hooks, wire_antigravity_plugin, wire_claude_hooks, wire_ide_mcp
 from aiorch.system.probe import MachineReport, probe_machine
 from aiorch.system.recommender import ModelChoice, recommend_models
 
@@ -265,6 +265,41 @@ def _pull_missing_models(
     return pulled
 
 
+def _wire_hooks_for_ide(
+    console: Console,
+    ide_id: str,
+    config_path: Path,
+    *,
+    interactive: bool,
+    write_ide: bool,
+    dry_run: bool,
+    wired_mcp: bool,
+) -> dict | None:
+    if ide_id == "antigravity":
+        prompt = "Install Antigravity lifecycle hooks plugin (auto SessionStart/Stop handoffs)?"
+        confirm = typer.confirm(prompt, default=True) if interactive else write_ide
+        if not confirm:
+            return None
+        res = wire_antigravity_plugin(config_path.parent / "plugins", include_mcp=not wired_mcp, dry_run=dry_run)
+        verb = "Would install" if dry_run else "Installed"
+        console.print(f"  [green]{verb}[/green] Antigravity hooks plugin -> {res['path']}")
+        return res
+    if ide_id == "claude_code":
+        settings_path = config_path.parent / ".claude" / "settings.json"
+        confirm = (
+            typer.confirm(f"Install Claude Code SessionStart/Stop hooks ({settings_path})?", default=True)
+            if interactive
+            else write_ide
+        )
+        if not confirm:
+            return None
+        res = wire_claude_hooks(settings_path, dry_run=dry_run)
+        verb = "Would write" if dry_run else "Configured"
+        console.print(f"  [green]{verb}[/green] Claude Code hooks -> {settings_path}")
+        return res
+    return None
+
+
 def _wire_detected_ides(
     console: Console,
     root: Path,
@@ -285,12 +320,21 @@ def _wire_detected_ides(
             confirmed = typer.confirm(f"Configure ai-wrap MCP for {ide.name} ({ide.config_path})?", default=default_yes)
         else:
             confirmed = write_ide
-        if not confirmed:
-            continue
-        res = wire_ide_mcp(ide.id, root, config_path=Path(ide.config_path), dry_run=dry_run)
-        wired.append(res)
-        verb = "Would write" if dry_run else "Configured"
-        console.print(f"  [green]{verb}[/green] {ide.name} -> {ide.config_path}")
+        if confirmed:
+            res = wire_ide_mcp(ide.id, root, config_path=Path(ide.config_path), dry_run=dry_run)
+            wired.append(res)
+            verb = "Would write" if dry_run else "Configured"
+            console.print(f"  [green]{verb}[/green] {ide.name} -> {ide.config_path}")
+        if hook_res := _wire_hooks_for_ide(
+            console,
+            ide.id,
+            Path(ide.config_path),
+            interactive=interactive,
+            write_ide=write_ide,
+            dry_run=dry_run,
+            wired_mcp=confirmed,
+        ):
+            wired.append(hook_res)
     return wired
 
 
@@ -365,9 +409,22 @@ def run_setup_wizard(
     write_ide: bool = False,
     skip_ide: bool = False,
     pull_models: bool | None = None,
+    remove_hooks: bool = False,
 ) -> dict:
     """Guided machine scan, model selection (llmfit/builtin), config write, and per-IDE wiring."""
     resolved = root.resolve()
+    if remove_hooks:
+        removed = remove_ide_hooks(
+            antigravity_plugins_dir=Path.home() / ".gemini" / "config" / "plugins",
+            claude_settings_path=Path.home() / ".claude" / "settings.json",
+            dry_run=dry_run,
+        )
+        verb = "Would remove" if dry_run else "Removed"
+        for item in removed:
+            console.print(f"  [yellow]{verb}[/yellow] {item['ide']} ({item['path']})")
+        if not removed:
+            console.print("[dim]No installed ai-wrap IDE hooks found.[/dim]")
+        return {"removed_hooks": removed, "healthy": True, "dry_run": dry_run}
     interactive = sys.stdin.isatty() and not yes and not dry_run
     report = probe_machine(resolved, check_ollama=not no_ollama)
 

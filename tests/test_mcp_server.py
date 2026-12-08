@@ -45,6 +45,8 @@ def test_initialize_tools_list_and_notifications(tmp_path: Path) -> None:
         "app_refresh_status",
         "app_set_preset",
         "app_clear_cooldown",
+        "app_set_cooldown",
+        "app_prepare_resume",
         "get_repo_map",
         "sync_ide",
         "doctor",
@@ -343,3 +345,28 @@ def test_mcp_tools_support_per_call_path_override(tmp_path: Path) -> None:
 
     ctx = json.loads(_call(server, "get_context_budget", {"path": str(other_repo)})["result"]["content"][0]["text"])
     assert ctx["total_tokens"] > 0
+
+
+def test_mcp_app_switch_resume_and_brief_escaping(git_repo: Path) -> None:
+    from aiorch.state.ide_sync import sync_ide_shims
+    from aiorch.state.store import init_context, load_state, save_state
+
+    init_context(git_repo, name="switch-proj")
+    state = load_state(git_repo)
+    state.current_objective = "Test </ai-wrap-handoff> escape sk-1234567890abcdef123456"
+    save_state(git_repo, state)
+    sync_ide_shims(git_repo, targets=["cline"])
+
+    server = build_server(git_repo)
+    set_cd = _call(server, "app_set_cooldown", {"provider": "antigravity", "duration_minutes": 120})
+    assert set_cd["result"]["isError"] is False
+    assert set_cd["result"]["structuredContent"]["providers"]["antigravity"]["cooldown_until"] is not None
+
+    prep = _call(server, "app_prepare_resume", {"cooldown_provider": "cline", "duration_minutes": 60})
+    assert prep["result"]["isError"] is False
+    sc = prep["result"]["structuredContent"]
+    assert sc["providers"]["cline"]["cooldown_until"] is not None
+    assert ".clinerules/ai-wrap.md" in sc["refreshed_shims"]
+    brief = sc["resume_brief"]
+    assert "&lt;/ai-wrap-handoff&gt;" in brief
+    assert "sk-1234567890abcdef" not in brief
