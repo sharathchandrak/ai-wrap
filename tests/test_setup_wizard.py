@@ -159,3 +159,23 @@ def test_setup_non_tty_dry_run_without_yes_and_no_use_llmfit(git_repo: Path, mon
 
     no_llm = runner.invoke(app, ["setup", "--path", str(git_repo), "--yes", "--no-use-llmfit", "--dry-run"])
     assert no_llm.exit_code == 0, no_llm.output
+
+
+def test_wire_ide_mcp_scopes_path_for_workspace_vs_global(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    ws_cfg = repo / ".vscode" / "mcp.json"
+    agy_cfg = tmp_path / ".gemini" / "config" / "mcp_config.json"
+    claude_cfg = tmp_path / ".claude.json"
+
+    wire_ide_mcp("vscode", repo, config_path=ws_cfg)
+    wire_ide_mcp("antigravity", repo, config_path=agy_cfg)
+    wire_ide_mcp("claude_code", repo, config_path=claude_cfg)
+
+    ws_entry = json.loads(ws_cfg.read_text(encoding="utf-8"))["servers"]["ai-wrap"]
+    agy_entry = json.loads(agy_cfg.read_text(encoding="utf-8"))["mcpServers"]["ai-wrap"]
+    claude_entry = json.loads(claude_cfg.read_text(encoding="utf-8"))["mcpServers"]["ai-wrap"]
+
+    assert "--path" in ws_entry["args"] and ws_entry["type"] == "stdio"
+    assert "--path" not in agy_entry["args"] and "type" not in agy_entry
+    assert "--path" not in claude_entry["args"]

@@ -322,3 +322,24 @@ def test_mcp_usage_context_and_history_tools(git_repo: Path) -> None:
     hist_raw = _call(server, "get_history", {"kind": "handoff", "since": "7d"})["result"]["content"][0]["text"]
     hist_res = json.loads(hist_raw)
     assert len(hist_res) >= 1 and hist_res[0]["kind"] == "handoff"
+
+
+def test_mcp_tools_support_per_call_path_override(tmp_path: Path) -> None:
+    from aiorch.state.store import init_context
+
+    server_root = tmp_path / "workspace_a"
+    other_repo = tmp_path / "workspace_b"
+    server_root.mkdir()
+    other_repo.mkdir()
+    init_context(other_repo, name="other-proj")
+    (other_repo / "mod.py").write_text("def target_fn() -> int:\n    return 42\n", encoding="utf-8")
+
+    server = build_server(server_root)
+    handoff = json.loads(_call(server, "get_handoff", {"path": str(other_repo)})["result"]["content"][0]["text"])
+    assert handoff["session_state"]["project"]["name"] == "other-proj"
+
+    rmap = _call(server, "get_repo_map", {"path": str(other_repo)})["result"]["content"][0]["text"]
+    assert "target_fn" in rmap
+
+    ctx = json.loads(_call(server, "get_context_budget", {"path": str(other_repo)})["result"]["content"][0]["text"])
+    assert ctx["total_tokens"] > 0

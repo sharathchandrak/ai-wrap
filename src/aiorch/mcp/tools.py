@@ -345,6 +345,23 @@ def _get_history(root: Path, args: dict) -> str:
 
 
 _EMPTY_SCHEMA: dict = {"type": "object", "properties": {}}
+_PATH_PROP: dict = {
+    "type": "string",
+    "description": "Optional repository root override (defaults to server workspace).",
+}
+
+
+def _tool_root(default_root: Path, args: dict) -> Path:
+    raw = str(args.get("path", "") or "").strip()
+    return Path(raw).expanduser().resolve() if raw else default_root
+
+
+def _with_path_schema(schema: dict) -> dict:
+    updated = dict(schema)
+    props = dict(schema.get("properties") or {})
+    props["path"] = dict(_PATH_PROP)
+    updated["properties"] = props
+    return updated
 
 
 def build_server(root: Path) -> McpServer:
@@ -353,275 +370,312 @@ def build_server(root: Path) -> McpServer:
         "get_handoff": ToolDef(
             "get_handoff",
             "Read HANDOFF.md + SESSION_STATE.json with staleness status for this repo.",
-            _EMPTY_SCHEMA,
-            lambda args: _handoff_report(root),
+            _with_path_schema(_EMPTY_SCHEMA),
+            lambda args: _handoff_report(_tool_root(root, args)),
             annotations=_READONLY_ANNOTATIONS,
         ),
         "get_architecture": ToolDef(
             "get_architecture",
             "Read ARCHITECTURE.md (stack, conventions, non-negotiable constraints).",
-            _EMPTY_SCHEMA,
-            lambda args: _text_file(root, ARCH_FILE),
+            _with_path_schema(_EMPTY_SCHEMA),
+            lambda args: _text_file(_tool_root(root, args), ARCH_FILE),
             annotations=_READONLY_ANNOTATIONS,
         ),
         "get_decisions": ToolDef(
             "get_decisions",
             "Read DECISIONS.md (append-only architectural decision log).",
-            _EMPTY_SCHEMA,
-            lambda args: _text_file(root, DECISIONS_FILE),
+            _with_path_schema(_EMPTY_SCHEMA),
+            lambda args: _text_file(_tool_root(root, args), DECISIONS_FILE),
             annotations=_READONLY_ANNOTATIONS,
         ),
         "update_handoff": ToolDef(
             "update_handoff",
             "Update objective/next_action/issues/guardrails/working_set and refresh git metadata.",
-            {
-                "type": "object",
-                "properties": {
-                    "objective": {"type": "string"},
-                    "next_action": {"type": "string"},
-                    "known_issues": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Replaces the full known_issues list.",
-                    },
-                    "append_known_issues": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Appends deduplicated items to known_issues.",
-                    },
-                    "guardrails": {"type": "array", "items": {"type": "string"}},
-                    "active_working_set": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {"path": {"type": "string"}, "purpose": {"type": "string"}},
-                            "required": ["path"],
+            _with_path_schema(
+                {
+                    "type": "object",
+                    "properties": {
+                        "objective": {"type": "string"},
+                        "next_action": {"type": "string"},
+                        "known_issues": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Replaces the full known_issues list.",
                         },
+                        "append_known_issues": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Appends deduplicated items to known_issues.",
+                        },
+                        "guardrails": {"type": "array", "items": {"type": "string"}},
+                        "active_working_set": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {"path": {"type": "string"}, "purpose": {"type": "string"}},
+                                "required": ["path"],
+                            },
+                        },
+                        "no_commits": {"type": "boolean", "default": False},
                     },
-                    "no_commits": {"type": "boolean", "default": False},
-                },
-            },
-            lambda args: _update_handoff(root, args),
+                }
+            ),
+            lambda args: _update_handoff(_tool_root(root, args), args),
             annotations=_WRITE_ANNOTATIONS,
         ),
         "record_decision": ToolDef(
             "record_decision",
             "Append a timestamped D-NNNN entry to DECISIONS.md.",
-            {
-                "type": "object",
-                "properties": {
-                    "title": {"type": "string"},
-                    "decision": {"type": "string"},
-                    "rationale": {"type": "string"},
-                    "consequences": {"type": "string"},
-                    "status": {"type": "string", "default": "accepted"},
-                },
-                "required": ["title", "decision"],
-            },
-            lambda args: _record_decision(root, args),
+            _with_path_schema(
+                {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string"},
+                        "decision": {"type": "string"},
+                        "rationale": {"type": "string"},
+                        "consequences": {"type": "string"},
+                        "status": {"type": "string", "default": "accepted"},
+                    },
+                    "required": ["title", "decision"],
+                }
+            ),
+            lambda args: _record_decision(_tool_root(root, args), args),
             annotations=_WRITE_ANNOTATIONS,
         ),
         "compress_diff": ToolDef(
             "compress_diff",
             "Read-only: compress a git diff with local Ollama into a digest (does not modify HANDOFF.md).",
-            {
-                "type": "object",
-                "properties": {
-                    "staged": {"type": "boolean", "default": False},
-                    "ref": {"type": "string", "description": "Optional git ref range, e.g. HEAD~1..HEAD"},
-                },
-            },
-            lambda args: _compress_diff(root, args),
+            _with_path_schema(
+                {
+                    "type": "object",
+                    "properties": {
+                        "staged": {"type": "boolean", "default": False},
+                        "ref": {"type": "string", "description": "Optional git ref range, e.g. HEAD~1..HEAD"},
+                    },
+                }
+            ),
+            lambda args: _compress_diff(_tool_root(root, args), args),
             annotations=_READONLY_ANNOTATIONS,
         ),
         "compress_log": ToolDef(
             "compress_log",
             "Read-only: compress a build/test log with local Ollama into root causes and fix options.",
-            {
-                "type": "object",
-                "properties": {
-                    "log_text": {"type": "string", "description": "Raw build or test log text to compress."}
-                },
-                "required": ["log_text"],
-            },
-            lambda args: _compress_log(root, args),
+            _with_path_schema(
+                {
+                    "type": "object",
+                    "properties": {
+                        "log_text": {"type": "string", "description": "Raw build or test log text to compress."}
+                    },
+                    "required": ["log_text"],
+                }
+            ),
+            lambda args: _compress_log(_tool_root(root, args), args),
             annotations=_READONLY_ANNOTATIONS,
         ),
         "get_status": ToolDef(
             "get_status",
             "Routing preset, provider cooldowns/quota, recent routes, and local token savings.",
-            _EMPTY_SCHEMA,
-            lambda args: json.dumps(status_report(root), indent=2, default=str),
+            _with_path_schema(_EMPTY_SCHEMA),
+            lambda args: json.dumps(status_report(_tool_root(root, args)), indent=2, default=str),
             annotations=_READONLY_ANNOTATIONS,
         ),
         "run_tier0": ToolDef(
             "run_tier0",
             "Run an allowlisted deterministic Tier 0 check (or omit check to list available checks).",
-            {
-                "type": "object",
-                "properties": {
-                    "check": {"type": "string", "description": "Check name (e.g. lint, tests), or 'list'."},
-                    "compress_on_fail": {"type": "boolean", "default": False},
-                },
-            },
-            lambda args: _run_tier0(root, args),
+            _with_path_schema(
+                {
+                    "type": "object",
+                    "properties": {
+                        "check": {"type": "string", "description": "Check name (e.g. lint, tests), or 'list'."},
+                        "compress_on_fail": {"type": "boolean", "default": False},
+                    },
+                }
+            ),
+            lambda args: _run_tier0(_tool_root(root, args), args),
             annotations=_READONLY_ANNOTATIONS,
         ),
         "cache_lookup": ToolDef(
             "cache_lookup",
             "Look up a semantically similar repo Q&A answer in the local Ollama embedding cache.",
-            {
-                "type": "object",
-                "properties": {
-                    "question": {"type": "string"},
-                    "threshold": {"type": "number", "default": DEFAULT_CACHE_THRESHOLD},
-                    "namespace": {"type": "string", "default": "repo-qa"},
-                },
-                "required": ["question"],
-            },
-            lambda args: _cache_lookup(root, args),
+            _with_path_schema(
+                {
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string"},
+                        "threshold": {"type": "number", "default": DEFAULT_CACHE_THRESHOLD},
+                        "namespace": {"type": "string", "default": "repo-qa"},
+                    },
+                    "required": ["question"],
+                }
+            ),
+            lambda args: _cache_lookup(_tool_root(root, args), args),
             annotations=_READONLY_ANNOTATIONS,
         ),
         "cache_store": ToolDef(
             "cache_store",
             "Store a verified repo Q&A pair in the local Ollama embedding cache for the current HEAD.",
-            {
-                "type": "object",
-                "properties": {
-                    "question": {"type": "string"},
-                    "answer": {"type": "string"},
-                    "namespace": {"type": "string", "default": "repo-qa"},
-                },
-                "required": ["question", "answer"],
-            },
-            lambda args: _cache_store(root, args),
+            _with_path_schema(
+                {
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string"},
+                        "answer": {"type": "string"},
+                        "namespace": {"type": "string", "default": "repo-qa"},
+                    },
+                    "required": ["question", "answer"],
+                }
+            ),
+            lambda args: _cache_store(_tool_root(root, args), args),
             annotations=_WRITE_ANNOTATIONS,
         ),
         "open_dashboard": ToolDef(
             "open_dashboard",
             "Open the interactive ai-wrap status, preset, quota, and ROI dashboard.",
-            _EMPTY_SCHEMA,
-            lambda args: _open_dashboard(root),
+            _with_path_schema(_EMPTY_SCHEMA),
+            lambda args: _open_dashboard(_tool_root(root, args)),
             annotations=_READONLY_ANNOTATIONS,
             meta=_DASHBOARD_TOOL_META,
         ),
         "app_refresh_status": ToolDef(
             "app_refresh_status",
             "App-only: refresh ai-wrap status JSON for the interactive MCP App view.",
-            _EMPTY_SCHEMA,
-            lambda args: _open_dashboard(root),
+            _with_path_schema(_EMPTY_SCHEMA),
+            lambda args: _open_dashboard(_tool_root(root, args)),
             annotations=_READONLY_ANNOTATIONS,
             meta=_APP_ONLY_META,
         ),
         "app_set_preset": ToolDef(
             "app_set_preset",
             "App-only: persist routing preset in ~/.ai-wrap/config.toml and return updated status.",
-            {
-                "type": "object",
-                "properties": {"preset": {"type": "string", "enum": list(VALID_PRESETS)}},
-                "required": ["preset"],
-            },
-            lambda args: _app_set_preset(root, args),
+            _with_path_schema(
+                {
+                    "type": "object",
+                    "properties": {"preset": {"type": "string", "enum": list(VALID_PRESETS)}},
+                    "required": ["preset"],
+                }
+            ),
+            lambda args: _app_set_preset(_tool_root(root, args), args),
             annotations=_WRITE_ANNOTATIONS,
             meta=_APP_ONLY_META,
         ),
         "app_clear_cooldown": ToolDef(
             "app_clear_cooldown",
             "App-only: clear an active provider cooldown and return updated status.",
-            {
-                "type": "object",
-                "properties": {"provider": {"type": "string"}},
-                "required": ["provider"],
-            },
-            lambda args: _app_clear_cooldown(root, args),
+            _with_path_schema(
+                {
+                    "type": "object",
+                    "properties": {"provider": {"type": "string"}},
+                    "required": ["provider"],
+                }
+            ),
+            lambda args: _app_clear_cooldown(_tool_root(root, args), args),
             annotations=_WRITE_ANNOTATIONS,
             meta=_APP_ONLY_META,
         ),
         "get_repo_map": ToolDef(
             "get_repo_map",
             "Return a token-budgeted structural symbol map of supported source files (working-set prioritized).",
-            {
-                "type": "object",
-                "properties": {
-                    "budget_tokens": {"type": "integer", "default": DEFAULT_BUDGET_TOKENS},
-                    "prefix": {"type": "string", "description": "Optional path prefix filter (e.g. src/aiorch/mcp)."},
-                },
-            },
-            lambda args: _get_repo_map(root, args),
+            _with_path_schema(
+                {
+                    "type": "object",
+                    "properties": {
+                        "budget_tokens": {"type": "integer", "default": DEFAULT_BUDGET_TOKENS},
+                        "prefix": {
+                            "type": "string",
+                            "description": "Optional path prefix filter (e.g. src/aiorch/mcp).",
+                        },
+                    },
+                }
+            ),
+            lambda args: _get_repo_map(_tool_root(root, args), args),
             annotations=_READONLY_ANNOTATIONS,
         ),
         "sync_ide": ToolDef(
             "sync_ide",
             "Write or clean gitignored IDE rule shims (.claude/CLAUDE.local.md, .cursor/rules/ai-wrap.mdc).",
-            {
-                "type": "object",
-                "properties": {
-                    "targets": {
-                        "type": "array",
-                        "items": {"type": "string", "enum": list(SHIM_TARGETS)},
-                        "description": "Defaults to ['claude', 'cursor'].",
+            _with_path_schema(
+                {
+                    "type": "object",
+                    "properties": {
+                        "targets": {
+                            "type": "array",
+                            "items": {"type": "string", "enum": list(SHIM_TARGETS)},
+                            "description": "Defaults to ['claude', 'cursor'].",
+                        },
+                        "clean": {"type": "boolean", "default": False},
+                        "git_exclude": {"type": "boolean", "default": True},
                     },
-                    "clean": {"type": "boolean", "default": False},
-                    "git_exclude": {"type": "boolean", "default": True},
-                },
-            },
-            lambda args: _sync_ide(root, args),
+                }
+            ),
+            lambda args: _sync_ide(_tool_root(root, args), args),
             annotations=_WRITE_ANNOTATIONS,
         ),
         "doctor": ToolDef(
             "doctor",
             "Read-only: inspect hardware/VRAM, recommended profile, Ollama models, IDEs, and repo health.",
-            {
-                "type": "object",
-                "properties": {
-                    "no_ollama": {"type": "boolean", "default": False, "description": "Skip Ollama HTTP check."}
-                },
-            },
-            lambda args: _doctor_report(root, args),
+            _with_path_schema(
+                {
+                    "type": "object",
+                    "properties": {
+                        "no_ollama": {"type": "boolean", "default": False, "description": "Skip Ollama HTTP check."}
+                    },
+                }
+            ),
+            lambda args: _doctor_report(_tool_root(root, args), args),
             annotations=_READONLY_ANNOTATIONS,
         ),
         "get_usage": ToolDef(
             "get_usage",
             "Read-only: multi-window quota/spend usage grouped by provider, project, subscription, model, or client.",
-            {
-                "type": "object",
-                "properties": {
-                    "group_by": {
-                        "type": "string",
-                        "enum": ["provider", "project", "subscription", "model", "client"],
-                        "default": "provider",
+            _with_path_schema(
+                {
+                    "type": "object",
+                    "properties": {
+                        "group_by": {
+                            "type": "string",
+                            "enum": ["provider", "project", "subscription", "model", "client"],
+                            "default": "provider",
+                        },
+                        "since": {"type": "string", "default": "24h"},
                     },
-                    "since": {"type": "string", "default": "24h"},
-                },
-            },
-            lambda args: _get_usage(root, args),
+                }
+            ),
+            lambda args: _get_usage(_tool_root(root, args), args),
             annotations=_READONLY_ANNOTATIONS,
         ),
         "get_context_budget": ToolDef(
             "get_context_budget",
             "Read-only: measure .ai-context/, working set, repo map, and IDE shim tokens against a context window.",
-            {
-                "type": "object",
-                "properties": {
-                    "window_tokens": {"type": "integer", "default": DEFAULT_CONTEXT_WINDOW},
-                },
-            },
-            lambda args: _get_context_budget(root, args),
+            _with_path_schema(
+                {
+                    "type": "object",
+                    "properties": {
+                        "window_tokens": {"type": "integer", "default": DEFAULT_CONTEXT_WINDOW},
+                    },
+                }
+            ),
+            lambda args: _get_context_budget(_tool_root(root, args), args),
             annotations=_READONLY_ANNOTATIONS,
         ),
         "get_history": ToolDef(
             "get_history",
             "Read-only: query recent proxy requests, local compressions, and handoff checkpoints.",
-            {
-                "type": "object",
-                "properties": {
-                    "kind": {"type": "string", "enum": ["all", "handoff", "request", "compression"], "default": "all"},
-                    "provider": {"type": "string"},
-                    "since": {"type": "string", "default": "7d"},
-                    "limit": {"type": "integer", "default": 25},
-                },
-            },
-            lambda args: _get_history(root, args),
+            _with_path_schema(
+                {
+                    "type": "object",
+                    "properties": {
+                        "kind": {
+                            "type": "string",
+                            "enum": ["all", "handoff", "request", "compression"],
+                            "default": "all",
+                        },
+                        "provider": {"type": "string"},
+                        "since": {"type": "string", "default": "7d"},
+                        "limit": {"type": "integer", "default": 25},
+                    },
+                }
+            ),
+            lambda args: _get_history(_tool_root(root, args), args),
             annotations=_READONLY_ANNOTATIONS,
         ),
     }

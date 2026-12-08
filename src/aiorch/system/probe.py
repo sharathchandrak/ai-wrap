@@ -350,7 +350,14 @@ def detect_ides(
     sys_name = system or platform.system()
     find_bin = which or shutil.which
 
-    agy_dir = home / ".gemini" / "antigravity"
+    agy_cfg_dir = home / ".gemini" / "config"
+    agy_legacy_dir = home / ".gemini" / "antigravity"
+    agy_detected = agy_cfg_dir.is_dir() or agy_legacy_dir.is_dir()
+    agy_reason = (
+        "found ~/.gemini/config"
+        if agy_cfg_dir.is_dir()
+        else ("found ~/.gemini/antigravity" if agy_legacy_dir.is_dir() else "directory not found")
+    )
     vscode_hit = bool(find_bin("code")) or (root / ".vscode").is_dir()
     cursor_dir = home / ".cursor"
     claude_dir = home / ".claude"
@@ -360,9 +367,9 @@ def detect_ides(
         DetectedIde(
             id="antigravity",
             name="Antigravity",
-            config_path=str(agy_dir / "mcp_config.json"),
-            detected=agy_dir.is_dir(),
-            reason="found ~/.gemini/antigravity" if agy_dir.is_dir() else "directory not found",
+            config_path=str(agy_cfg_dir / "mcp_config.json"),
+            detected=agy_detected,
+            reason=agy_reason,
         ),
         DetectedIde(
             id="vscode",

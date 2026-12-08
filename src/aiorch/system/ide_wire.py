@@ -9,29 +9,29 @@ from pathlib import Path
 import aiorch
 from aiorch.config import atomic_write_text
 
-_IDE_SCHEMAS: dict[str, tuple[str, bool]] = {
-    "vscode": ("servers", True),
-    "antigravity": ("mcpServers", True),
-    "cursor": ("mcpServers", False),
-    "claude_code": ("mcpServers", False),
-    "cline": ("mcpServers", False),
+_IDE_SCHEMAS: dict[str, tuple[str, bool, bool]] = {
+    "vscode": ("servers", True, True),
+    "antigravity": ("mcpServers", False, False),
+    "cursor": ("mcpServers", False, False),
+    "claude_code": ("mcpServers", False, False),
+    "cline": ("mcpServers", False, False),
 }
 
 
-def resolve_mcp_command(root: Path) -> tuple[str, list[str]]:
-    """Return (command, args) for invoking `ai-wrap mcp --path <root>`."""
-    repo_arg = str(root.resolve())
+def resolve_mcp_command(root: Path, *, include_path: bool = True) -> tuple[str, list[str]]:
+    """Return (command, args) for invoking `ai-wrap mcp` (optionally pinned to `--path <root>`)."""
+    path_args = ["--path", str(root.resolve())] if include_path else []
     candidate_root = Path(aiorch.__file__).resolve().parents[2]
     if (candidate_root / "pyproject.toml").exists():
         uv_bin = shutil.which("uv") or "uv"
-        return uv_bin, ["--project", str(candidate_root), "run", "ai-wrap", "mcp", "--path", repo_arg]
+        return uv_bin, ["--project", str(candidate_root), "run", "ai-wrap", "mcp", *path_args]
     if installed_bin := shutil.which("ai-wrap"):
-        return installed_bin, ["mcp", "--path", repo_arg]
-    return shutil.which("uvx") or "uvx", ["ai-wrap", "mcp", "--path", repo_arg]
+        return installed_bin, ["mcp", *path_args]
+    return shutil.which("uvx") or "uvx", ["ai-wrap", "mcp", *path_args]
 
 
-def build_mcp_entry(root: Path, *, include_type: bool = True) -> dict:
-    command, args = resolve_mcp_command(root)
+def build_mcp_entry(root: Path, *, include_type: bool = True, include_path: bool = True) -> dict:
+    command, args = resolve_mcp_command(root, include_path=include_path)
     entry: dict = {"command": command, "args": args}
     if include_type:
         entry["type"] = "stdio"
@@ -48,8 +48,8 @@ def wire_ide_mcp(
     """Merge the `ai-wrap` MCP server entry into an IDE JSON file safely with .bak backup."""
     if ide_id not in _IDE_SCHEMAS:
         raise ValueError(f"Unsupported IDE '{ide_id}'. Choose from {', '.join(_IDE_SCHEMAS)}")
-    top_key, include_type = _IDE_SCHEMAS[ide_id]
-    entry = build_mcp_entry(root, include_type=include_type)
+    top_key, include_type, include_path = _IDE_SCHEMAS[ide_id]
+    entry = build_mcp_entry(root, include_type=include_type, include_path=include_path)
 
     existing_data: dict = {}
     had_file = config_path.exists()

@@ -600,15 +600,18 @@ def mcp_config(
     """Print ready-to-paste MCP client configuration for VS Code, Cline, and Antigravity."""
     import json
 
-    command, args = resolve_mcp_command(path.resolve())
+    resolved = path.resolve()
+    ws_cmd, ws_args = resolve_mcp_command(resolved, include_path=True)
+    global_cmd, global_args = resolve_mcp_command(resolved, include_path=False)
 
-    base = {"command": command, "args": args}
+    ws_base = {"command": ws_cmd, "args": ws_args}
+    global_base = {"command": global_cmd, "args": global_args}
     console.print("[bold]VS Code (.vscode/mcp.json):[/bold]")
-    console.print_json(json.dumps({"servers": {"ai-wrap": {**base, "type": "stdio"}}}))
+    console.print_json(json.dumps({"servers": {"ai-wrap": {**ws_base, "type": "stdio"}}}))
     console.print("\n[bold]Cline (cline_mcp_settings.json):[/bold]")
-    console.print_json(json.dumps({"mcpServers": {"ai-wrap": base}}))
-    console.print("\n[bold]Antigravity (mcp_config.json):[/bold]")
-    console.print_json(json.dumps({"mcpServers": {"ai-wrap": {**base, "type": "stdio"}}}))
+    console.print_json(json.dumps({"mcpServers": {"ai-wrap": global_base}}))
+    console.print("\n[bold]Antigravity (~/.gemini/config/mcp_config.json):[/bold]")
+    console.print_json(json.dumps({"mcpServers": {"ai-wrap": global_base}}))
     console.print(
         "\nRestart the IDE after editing. Tools: get_handoff, get_status, open_dashboard, get_repo_map,"
         " sync_ide, doctor, update_handoff, record_decision, compress_diff, compress_log, run_tier0,"

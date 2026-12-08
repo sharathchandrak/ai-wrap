@@ -68,9 +68,16 @@ def test_probe_machine_ide_detection_and_cloud_key_boolean_safety(tmp_path: Path
     (tmp_path / ".vscode").mkdir(parents=True)
     ides = {i.id: i for i in detect_ides(tmp_path, home_dir=home, system="Linux", which=lambda _: None)}
     assert ides["antigravity"].detected is True
+    assert Path(ides["antigravity"].config_path) == home / ".gemini" / "config" / "mcp_config.json"
     assert ides["cursor"].detected is True
     assert ides["vscode"].detected is True
     assert ides["claude_code"].detected is False
+
+    cfg_home = tmp_path / "cfg_home"
+    (cfg_home / ".gemini" / "config").mkdir(parents=True)
+    cfg_ides = {i.id: i for i in detect_ides(tmp_path, home_dir=cfg_home, system="Linux", which=lambda _: None)}
+    assert cfg_ides["antigravity"].detected is True
+    assert Path(cfg_ides["antigravity"].config_path) == cfg_home / ".gemini" / "config" / "mcp_config.json"
 
     report = probe_machine(
         tmp_path,
