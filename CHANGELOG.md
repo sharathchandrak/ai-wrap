@@ -2,6 +2,16 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [0.8.1] — 2026-12-08
+
+### Fixed
+- **MCP App Electron webview UI/UX fixes (`ui/mcp-app`, `status_app.html`):**
+  - Replaced native `<datalist>` and `<select>` dropdowns inside the **Switch & Resume** card with in-DOM subscription preset chips (`antigravity`, `cline`, `claude`, `cursor`, `copilot`, `local`) and segmented duration buttons (`1h`, `5h`, `24h`) so popups never render offset on the far side of the IDE iframe.
+  - Made the top `#banner` sticky and added an inline status/validation line directly inside **Switch & Resume**.
+  - Disabled **Send handoff to chat** (with an explanatory tooltip) when the open workspace has no `.ai-context/`.
+  - Split narrow side-pane KPI sub-details (`Cache hits`, `24h usage`, `Context`) onto `.kpi-sub` to prevent awkward multi-line wrapping.
+  - Formatted cooldown durations of `>= 60m` cleanly as hours/minutes (`5h`, `4h 59m`, `24h`).
+
 ## [0.8.0] — 2026-12-08
 
 ### Added

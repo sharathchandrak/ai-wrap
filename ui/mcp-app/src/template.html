@@ -86,11 +86,15 @@
     }
     .banner {
       display: none;
+      position: sticky;
+      top: 0;
+      z-index: 10;
       margin-bottom: 10px;
       padding: 8px 10px;
       border-radius: var(--radius);
       border: 1px solid var(--border);
       background: var(--bg-card);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
       font-size: 12px;
     }
     .banner.visible { display: block; }
@@ -143,6 +147,7 @@
     }
     .kpi-label { font-size: 11px; color: var(--fg-muted); }
     .kpi-value { font-size: 15px; font-weight: 600; font-family: var(--font-code); }
+    .kpi-sub { font-size: 11px; color: var(--fg-muted); font-family: var(--font-code); margin-top: 2px; }
     .kv { margin: 4px 0; }
     .kv strong { font-weight: 600; }
     .mono { font-family: var(--font-code); font-size: 12px; }
@@ -186,8 +191,10 @@
     }
     .right { text-align: right; }
     .hidden { display: none; }
+    .chip-row { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+    .chip { padding: 3px 8px; font-size: 11px; border-radius: 999px; }
     .resume-controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-    input, select, textarea {
+    input, textarea {
       font: inherit;
       font-size: 12px;
       padding: 5px 8px;
@@ -196,7 +203,7 @@
       background: var(--bg);
       color: var(--fg);
     }
-    input#cooldown-provider { flex: 1 1 210px; min-width: 160px; }
+    input#cooldown-provider { flex: 1 1 200px; min-width: 150px; }
     textarea#resume-brief-box { width: 100%; margin-top: 8px; resize: vertical; }
   </style>
 </head>
@@ -237,24 +244,14 @@
 
   <div class="card">
     <h2>Switch &amp; Resume</h2>
+    <div class="chip-row" id="sub-chips" aria-label="Quick subscription presets"></div>
     <div class="resume-controls">
-      <input id="cooldown-provider" list="sub-presets" placeholder="subscription (e.g. antigravity, cline, claude)" aria-label="Subscription or provider name" />
-      <datalist id="sub-presets">
-        <option value="antigravity"></option>
-        <option value="cline"></option>
-        <option value="claude"></option>
-        <option value="cursor"></option>
-        <option value="copilot"></option>
-        <option value="local"></option>
-      </datalist>
-      <select id="cooldown-duration" aria-label="Cooldown duration">
-        <option value="60">1h</option>
-        <option value="300" selected>5h</option>
-        <option value="1440">24h</option>
-      </select>
+      <input id="cooldown-provider" placeholder="subscription (e.g. antigravity, cline, claude)" aria-label="Subscription or provider name" />
+      <div class="segmented" id="duration-buttons" aria-label="Cooldown duration"></div>
       <button id="mark-cooldown-btn" type="button">Mark Cooldown</button>
       <button id="prepare-resume-btn" type="button">Sync Shims &amp; Copy Resume Brief</button>
     </div>
+    <div id="resume-status" class="muted" style="margin-top:6px"></div>
     <textarea id="resume-brief-box" class="hidden mono" readonly rows="7" aria-label="Cross-IDE resume brief"></textarea>
   </div>
 

@@ -246,6 +246,7 @@ def test_mcp_app_dashboard_and_app_only_tools(tmp_path: Path, monkeypatch: pytes
     assert html.startswith("<!doctype html>")
     assert 1000 < len(html.encode("utf-8")) < 10 * 1024 * 1024
     assert "app_set_preset" in html
+    assert "<datalist" not in html and "<select" not in html
     assert '<script src="http' not in html and '<link rel="stylesheet" href="http' not in html
 
     custom_html = tmp_path / "custom.html"

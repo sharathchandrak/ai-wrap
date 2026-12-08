@@ -100,12 +100,19 @@ interface StatusReport {
 }
 
 const PRESETS = ["max_quality", "balanced", "quota_saver"] as const;
+const SUB_PRESETS = ["antigravity", "cline", "claude", "cursor", "copilot", "local"] as const;
+const DURATIONS: ReadonlyArray<readonly [number, string]> = [
+  [60, "1h"],
+  [300, "5h"],
+  [1440, "24h"],
+];
 
-const app = new App({ name: "ai-wrap-status", version: "0.8.0" });
+const app = new App({ name: "ai-wrap-status", version: "0.8.1" });
 
 let currentReport: StatusReport | null = null;
 let busy = false;
 let receivedInitialResult = false;
+let selectedDurationMins = 300;
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -133,11 +140,27 @@ function setBanner(message: string, isError = false): void {
   banner.className = isError ? "banner visible error" : "banner visible";
 }
 
+function syncSendHandoffButton(): void {
+  const sendBtn = document.getElementById("send-handoff-btn") as HTMLButtonElement | null;
+  if (!sendBtn) return;
+  const hasHandoff = Boolean(currentReport?.handoff);
+  sendBtn.disabled = busy || !hasHandoff;
+  sendBtn.title = hasHandoff ? "Send compact handoff summary to chat" : "Run ai-wrap init in this workspace first";
+}
+
+function setResumeStatus(message: string, isError = false): void {
+  const elNode = document.getElementById("resume-status");
+  if (!elNode) return;
+  elNode.textContent = message;
+  elNode.style.color = isError ? "var(--err)" : "";
+}
+
 function setBusy(nextBusy: boolean): void {
   busy = nextBusy;
-  for (const control of document.querySelectorAll("button, input, select")) {
-    (control as HTMLButtonElement | HTMLInputElement | HTMLSelectElement).disabled = nextBusy;
+  for (const control of document.querySelectorAll("button, input")) {
+    (control as HTMLButtonElement | HTMLInputElement).disabled = nextBusy;
   }
+  syncSendHandoffButton();
 }
 
 function extractReport(result: { structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }): StatusReport | null {
@@ -179,6 +202,7 @@ function renderHandoff(handoff: HandoffInfo | null): void {
   const container = document.getElementById("handoff-panel");
   if (!container) return;
   container.replaceChildren();
+  syncSendHandoffButton();
   if (!handoff) {
     container.className = "muted";
     container.textContent = "No .ai-context/ initialized in this workspace.";
@@ -228,30 +252,33 @@ function renderRoi(
   const container = document.getElementById("roi-panel");
   if (!container) return;
   container.replaceChildren();
-  const items: Array<[string, string]> = [
+  const items: Array<[string, string, string?]> = [
     ["Offload", `${Math.round((roi.offload_ratio || 0) * 100)}%`],
     ["Local tok", (roi.local_tokens || 0).toLocaleString()],
     ["Compress tok", (roi.compression_tokens || 0).toLocaleString()],
-    ["Cache hits", `${roi.cache_hits || 0} (${(roi.cache_tokens_saved || 0).toLocaleString()}t)`],
+    ["Cache hits", `${roi.cache_hits || 0}`, `${(roi.cache_tokens_saved || 0).toLocaleString()}t saved`],
     ["Est. saved", `$${(roi.est_cost_saved_usd || 0).toFixed(4)}`],
   ];
   if (usageSummary) {
     items.push([
       "24h usage",
-      `${usageSummary.totals_24h.total_tokens.toLocaleString()}t ($${usageSummary.totals_24h.est_cost_usd.toFixed(3)})`,
+      `${usageSummary.totals_24h.total_tokens.toLocaleString()}t`,
+      `$${usageSummary.totals_24h.est_cost_usd.toFixed(3)}`,
     ]);
   }
   if (contextBudget) {
-    const warn = contextBudget.warning_count > 0 ? ` (${contextBudget.warning_count}w)` : "";
-    items.push(["Context", `${contextBudget.total_tokens.toLocaleString()}t (${contextBudget.utilization_pct}%)${warn}`]);
+    const warn = contextBudget.warning_count > 0 ? ` · ${contextBudget.warning_count}w` : "";
+    items.push(["Context", `${contextBudget.total_tokens.toLocaleString()}t`, `${contextBudget.utilization_pct}%${warn}`]);
   }
-  for (const [label, value] of items) {
-    container.appendChild(
-      el("div", { className: "kpi" }, [
-        el("div", { className: "kpi-label", text: label }),
-        el("div", { className: "kpi-value", text: value }),
-      ]),
-    );
+  for (const [label, value, sub] of items) {
+    const children = [
+      el("div", { className: "kpi-label", text: label }),
+      el("div", { className: "kpi-value", text: value }),
+    ];
+    if (sub) {
+      children.push(el("div", { className: "kpi-sub", text: sub }));
+    }
+    container.appendChild(el("div", { className: "kpi" }, children));
   }
 }
 
@@ -261,7 +288,11 @@ function cooldownRemainingText(untilIso: string | null): string | null {
   if (Number.isNaN(ms) || ms <= 0) return null;
   const secs = Math.ceil(ms / 1000);
   if (secs < 60) return `${secs}s cooldown`;
-  return `${Math.ceil(secs / 60)}m cooldown`;
+  const mins = Math.ceil(secs / 60);
+  if (mins < 60) return `${mins}m cooldown`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m ? `${h}h ${m}m cooldown` : `${h}h cooldown`;
 }
 
 function renderProviders(providers: Record<string, ProviderStatus>, threshold: number): void {
@@ -462,11 +493,11 @@ async function showResumeBrief(report: StatusReport): Promise<void> {
   }
   const copied = await tryCopyText(report.resume_brief);
   const shims = report.refreshed_shims?.length ? ` (synced ${report.refreshed_shims.join(", ")})` : "";
-  setBanner(
-    copied
-      ? `Copied cross-IDE resume brief${shims}.`
-      : `Prepared resume brief below${shims} — press Ctrl+C to copy.`,
-  );
+  const msg = copied
+    ? `Copied cross-IDE resume brief${shims}.`
+    : `Prepared resume brief below${shims} — press Ctrl+C to copy.`;
+  setBanner(msg);
+  setResumeStatus(msg);
 }
 
 async function runMutation(
@@ -511,6 +542,49 @@ function applyContext(ctx?: McpUiHostContext): void {
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 }
 
+function renderResumePickers(providerInput: HTMLInputElement | null): void {
+  const chipsEl = document.getElementById("sub-chips");
+  if (chipsEl) {
+    const syncChips = (): void => {
+      const current = providerInput?.value.trim().toLowerCase() ?? "";
+      for (const node of chipsEl.querySelectorAll("button")) {
+        node.classList.toggle("active", node.textContent === current);
+      }
+    };
+    chipsEl.replaceChildren();
+    for (const sub of SUB_PRESETS) {
+      const chip = el("button", { className: "chip", text: sub });
+      chip.type = "button";
+      chip.addEventListener("click", () => {
+        if (providerInput) {
+          providerInput.value = sub;
+          syncChips();
+        }
+      });
+      chipsEl.appendChild(chip);
+    }
+    providerInput?.addEventListener("input", syncChips);
+  }
+
+  const durEl = document.getElementById("duration-buttons");
+  if (durEl) {
+    const renderDur = (): void => {
+      durEl.replaceChildren();
+      for (const [mins, label] of DURATIONS) {
+        const btn = el("button", { className: mins === selectedDurationMins ? "active" : "", text: label });
+        btn.type = "button";
+        btn.disabled = busy;
+        btn.addEventListener("click", () => {
+          selectedDurationMins = mins;
+          renderDur();
+        });
+        durEl.appendChild(btn);
+      }
+    };
+    renderDur();
+  }
+}
+
 async function main(): Promise<void> {
   const refreshBtn = document.getElementById("refresh-btn");
   refreshBtn?.addEventListener("click", () => {
@@ -523,22 +597,28 @@ async function main(): Promise<void> {
   });
 
   const providerInput = document.getElementById("cooldown-provider") as HTMLInputElement | null;
-  const durationSelect = document.getElementById("cooldown-duration") as HTMLSelectElement | null;
+  renderResumePickers(providerInput);
 
   document.getElementById("mark-cooldown-btn")?.addEventListener("click", () => {
     const provider = providerInput?.value.trim() ?? "";
     if (!provider) {
-      setBanner("Enter a subscription or provider name first (e.g. antigravity, cline, claude).", true);
+      const msg = "Pick a subscription chip or enter a provider name first.";
+      setBanner(msg, true);
+      setResumeStatus(msg, true);
       providerInput?.focus();
       return;
     }
-    const mins = Number(durationSelect?.value ?? "300") || 300;
-    void runMutation("app_set_cooldown", { provider, duration_minutes: mins }, `Marked ${provider} in cooldown.`);
+    const mins = selectedDurationMins;
+    void runMutation("app_set_cooldown", { provider, duration_minutes: mins }, `Marked ${provider} in cooldown.`).then(
+      (report) => {
+        if (report) setResumeStatus(`Marked ${provider} in cooldown.`);
+      },
+    );
   });
 
   document.getElementById("prepare-resume-btn")?.addEventListener("click", () => {
     const provider = providerInput?.value.trim() ?? "";
-    const mins = Number(durationSelect?.value ?? "300") || 300;
+    const mins = selectedDurationMins;
     const args: Record<string, unknown> = provider ? { cooldown_provider: provider, duration_minutes: mins } : {};
     void runMutation("app_prepare_resume", args).then((report) => {
       if (report) {
