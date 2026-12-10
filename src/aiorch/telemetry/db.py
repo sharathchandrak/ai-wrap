@@ -9,13 +9,21 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from aiorch.config import ProviderConfig, file_lock, global_home
+from aiorch.config import (
+    ConfigError,
+    ProviderConfig,
+    file_lock,
+    global_home,
+    is_local_adapter,
+    load_global_config,
+    local_provider_names,
+)
 from aiorch.state.store import LOCAL_DIR, context_dir
 
 # Privacy contract (guardrail 4): request_log stores routing/token metadata
@@ -235,17 +243,26 @@ def _init_schema_locked(conn: sqlite3.Connection, *, is_global: bool, target_ver
 
 
 @contextmanager
-def _connect_path(path: Path, schema: str, *, timeout: float = 10.0) -> Iterator[sqlite3.Connection]:
-    resolved = path.resolve()
-    is_global = schema is GLOBAL_SCHEMA
-    target_ver = GLOBAL_SCHEMA_VERSION if is_global else LOCAL_SCHEMA_VERSION
-    with _INIT_LOCK:
-        needs_check = (resolved not in _INITIALIZED_DBS) or (not resolved.exists())
+def open_sqlite(
+    db_file: Path,
+    init_locked: Callable[[sqlite3.Connection], None],
+    *,
+    initialized: set[Path],
+    lock_path: Path | None = None,
+    thread_lock: threading.Lock | None = None,
+    timeout: float = 10.0,
+) -> Iterator[sqlite3.Connection]:
+    """Open a WAL SQLite connection, running ``init_locked`` once under cross-process lock."""
+    resolved = db_file.resolve()
+    tlock = thread_lock or _INIT_LOCK
+    resolved_lock = lock_path or resolved.with_suffix(".lock")
+    with tlock:
+        needs_check = (resolved not in initialized) or (not resolved.exists())
         resolved.parent.mkdir(parents=True, exist_ok=True)
         if needs_check:
-            with file_lock(resolved.with_suffix(".lock")):
-                conn = _open_initialized(resolved, timeout, is_global=is_global, target_ver=target_ver)
-            _INITIALIZED_DBS.add(resolved)
+            with file_lock(resolved_lock):
+                conn = _open_initialized(resolved, timeout, init_locked)
+            initialized.add(resolved)
         else:
             conn = _open(resolved, timeout)
     try:
@@ -255,6 +272,18 @@ def _connect_path(path: Path, schema: str, *, timeout: float = 10.0) -> Iterator
         conn.close()
 
 
+@contextmanager
+def _connect_path(path: Path, schema: str, *, timeout: float = 10.0) -> Iterator[sqlite3.Connection]:
+    is_global = schema is GLOBAL_SCHEMA
+    target_ver = GLOBAL_SCHEMA_VERSION if is_global else LOCAL_SCHEMA_VERSION
+
+    def _init(conn: sqlite3.Connection) -> None:
+        _init_schema_locked(conn, is_global=is_global, target_ver=target_ver)
+
+    with open_sqlite(path, _init, initialized=_INITIALIZED_DBS, thread_lock=_INIT_LOCK, timeout=timeout) as conn:
+        yield conn
+
+
 def _open(resolved: Path, timeout: float) -> sqlite3.Connection:
     conn = sqlite3.connect(resolved, timeout=timeout, isolation_level="")
     conn.row_factory = sqlite3.Row
@@ -262,10 +291,12 @@ def _open(resolved: Path, timeout: float) -> sqlite3.Connection:
     return conn
 
 
-def _open_initialized(resolved: Path, timeout: float, *, is_global: bool, target_ver: int) -> sqlite3.Connection:
+def _open_initialized(
+    resolved: Path, timeout: float, init_locked: Callable[[sqlite3.Connection], None]
+) -> sqlite3.Connection:
     conn = _open(resolved, timeout)
     try:
-        _init_schema_locked(conn, is_global=is_global, target_ver=target_ver)
+        init_locked(conn)
     except BaseException:
         conn.close()
         raise
@@ -338,7 +369,9 @@ def record_run(root: Path, metrics: RunMetrics) -> None:
             ),
         )
         if metrics.status == "ok":
-            _bump_daily(conn, compression_tokens=metrics.prompt_tokens + metrics.eval_tokens)
+            raw_sum = metrics.prompt_tokens + metrics.eval_tokens
+            credited = metrics.net_tokens_saved if metrics.raw_est_tokens > 0 else raw_sum
+            _bump_daily(conn, compression_tokens=credited)
 
 
 def record_cache_hit(root: Path, tokens_saved: int) -> None:
@@ -365,22 +398,74 @@ def daily_savings(root: Path, days: int = 14) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def _zero_repo_metrics() -> dict[str, int | float | None]:
+    return {
+        "compression_runs": 0,
+        "compression_net_tokens_saved": 0,
+        "compression_legacy_tokens": 0,
+        "compression_local_compute_tokens": 0,
+        "cache_hits": 0,
+        "cache_tokens_saved": 0,
+        "tier0_runs": 0,
+        "local_proxy_tokens": 0,
+        "cloud_proxy_tokens": 0,
+        "proxy_offload_ratio": None,
+    }
+
+
+def collect_repo_metrics(root: Path, local_providers: set[str] | None = None) -> dict[str, int | float | None]:
+    """Read repo-local telemetry in a single SQLite pass without creating missing DB files."""
+    if not db_path(root).exists():
+        return _zero_repo_metrics()
+    local_set = local_providers if local_providers is not None else {"local"}
+    with connect(root) as conn:
+        req_rows = conn.execute(
+            "SELECT COALESCE(provider, '') AS provider,"
+            " COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS toks"
+            " FROM request_log WHERE status = 200 GROUP BY provider"
+        ).fetchall()
+        comp_row = conn.execute(
+            "SELECT COUNT(*) AS runs,"
+            " COALESCE(SUM(CASE WHEN raw_est_tokens > 0 THEN net_tokens_saved ELSE 0 END), 0) AS net_saved,"
+            " COALESCE(SUM(CASE WHEN raw_est_tokens = 0 THEN prompt_tokens + eval_tokens ELSE 0 END), 0) AS legacy_tok,"
+            " COALESCE(SUM(prompt_tokens + eval_tokens), 0) AS compute_tok"
+            " FROM compression_runs WHERE status = 'ok'"
+        ).fetchone()
+        daily_row = conn.execute(
+            "SELECT COALESCE(SUM(cache_hits), 0) AS cache_hits,"
+            " COALESCE(SUM(cache_tokens_saved), 0) AS cache_saved,"
+            " COALESCE(SUM(tier0_runs), 0) AS tier0_runs"
+            " FROM savings_daily"
+        ).fetchone()
+
+    local_proxy = sum(int(r["toks"]) for r in req_rows if str(r["provider"]) in local_set)
+    total_proxy = sum(int(r["toks"]) for r in req_rows)
+    cloud_proxy = max(0, total_proxy - local_proxy)
+    return {
+        "compression_runs": int(comp_row["runs"]) if comp_row else 0,
+        "compression_net_tokens_saved": int(comp_row["net_saved"]) if comp_row else 0,
+        "compression_legacy_tokens": int(comp_row["legacy_tok"]) if comp_row else 0,
+        "compression_local_compute_tokens": int(comp_row["compute_tok"]) if comp_row else 0,
+        "cache_hits": int(daily_row["cache_hits"]) if daily_row else 0,
+        "cache_tokens_saved": int(daily_row["cache_saved"]) if daily_row else 0,
+        "tier0_runs": int(daily_row["tier0_runs"]) if daily_row else 0,
+        "local_proxy_tokens": local_proxy,
+        "cloud_proxy_tokens": cloud_proxy,
+        "proxy_offload_ratio": round(local_proxy / total_proxy, 3) if total_proxy > 0 else None,
+    }
+
+
 def roi_summary(root: Path) -> str | None:
     """One-line ROI string for `ai-wrap status`, or None if no successful runs."""
-    if not db_path(root).exists():
-        return None
     try:
-        with connect(root) as conn:
-            row = conn.execute(
-                "SELECT COUNT(*) AS runs, COALESCE(SUM(CASE WHEN raw_est_tokens > 0 THEN net_tokens_saved"
-                " ELSE prompt_tokens + eval_tokens END), 0) AS tokens"
-                " FROM compression_runs WHERE status = 'ok'"
-            ).fetchone()
+        snap = collect_repo_metrics(root)
     except sqlite3.Error:
         return None
-    if not row or row["runs"] == 0:
+    runs = int(snap["compression_runs"] or 0)
+    if runs == 0:
         return None
-    return f"{row['runs']} run(s) · {row['tokens']:,} tokens kept local (cloud cost: $0)"
+    tokens = int(snap["compression_net_tokens_saved"] or 0) + int(snap["compression_legacy_tokens"] or 0)
+    return f"{runs} run(s) · {tokens:,} tokens kept local (cloud cost: $0)"
 
 
 # --- Runtime state + Phase 3: global quota windows, cooldowns, request log ---
@@ -404,6 +489,17 @@ def set_runtime_state(root: Path, key: str, value: str) -> None:
         )
 
 
+def _resolve_local_flag(provider: str, is_local: bool | None, local_providers: set[str] | None) -> bool:
+    if is_local is not None:
+        return bool(is_local)
+    if local_providers is not None:
+        return provider in local_providers
+    try:
+        return provider in local_provider_names(load_global_config())
+    except ConfigError:
+        return provider == "local"
+
+
 def record_request(
     root: Path,
     *,
@@ -421,10 +517,11 @@ def record_request(
     subscription: str = "",
     client_tag: str = "",
     est_cost_usd: float = 0.0,
+    local_providers: set[str] | None = None,
 ) -> None:
-    """Log one upstream attempt and charge global rolling quota on HTTP 200."""
+    """Log one upstream attempt and charge global rolling quota on cloud HTTP 200."""
     now_iso = datetime.now(UTC).isoformat()
-    local_flag = (provider == "local") if is_local is None else is_local
+    local_flag = _resolve_local_flag(provider, is_local, local_providers)
     with connect(root) as conn:
         conn.execute(
             "INSERT INTO request_log (ts, provider, model, tier, route_reason, status, failover_from,"
@@ -451,7 +548,7 @@ def record_request(
                 local_tokens=total_tok if local_flag else 0,
                 cloud_tokens=0 if local_flag else total_tok,
             )
-    if status == 200:
+    if status == 200 and not local_flag:
         with connect_global() as gconn:
             gconn.execute(
                 "INSERT INTO quota_events"
@@ -489,7 +586,9 @@ def window_usage(root: Path, provider: str, minutes: int = 60) -> tuple[int, int
 
 
 def usage_ratio(root: Path, provider: str, cfg: ProviderConfig) -> float:
-    """Max of request/token utilization vs. caps; 0.0 when uncapped."""
+    """Max of request/token utilization vs. caps; 0.0 when local or uncapped."""
+    if provider == "local" or is_local_adapter(cfg.adapter):
+        return 0.0
     requests, tokens = window_usage(root, provider)
     ratios = []
     if cfg.hourly_request_cap > 0:

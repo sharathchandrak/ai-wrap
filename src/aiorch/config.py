@@ -14,19 +14,28 @@ global default.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import tempfile
+import threading
 import time
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlparse, urlunparse
 
 from pydantic import BaseModel, Field, ValidationError
 
 CONTEXT_DIR = ".ai-context"
 GLOBAL_ENV_VAR = "AI_WRAP_HOME"
+
+_PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
+_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,127}$")
+_GLOBAL_CFG_THREAD_LOCK = threading.Lock()
+_DEFAULT_OLLAMA_URL = "http://localhost:11434"
+_WILDCARD_HOSTS = {"", "0.0.0.0", "::"}
 
 
 class ConfigError(ValueError):
@@ -80,16 +89,26 @@ def atomic_write_text(path: Path, text: str) -> None:
 
 
 @contextmanager
-def file_lock(lock_path: Path) -> Iterator[None]:
-    """Cross-process exclusive file lock using msvcrt on Windows and fcntl on POSIX."""
+def file_lock(lock_path: Path, *, timeout_s: float = 10.0) -> Iterator[None]:
+    """Cross-process exclusive file lock using non-blocking msvcrt retries on Windows and fcntl on POSIX."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with open(lock_path, "a+b") as fh:
         fd = fh.fileno()
         if os.name == "nt":
             import msvcrt
 
-            fh.seek(0)
-            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            deadline = time.monotonic() + timeout_s
+            delay = 0.005
+            while True:
+                try:
+                    fh.seek(0)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Timed out acquiring file lock: {lock_path}") from exc
+                    time.sleep(delay)
+                    delay = min(0.02, delay * 2)
             try:
                 yield
             finally:
@@ -103,6 +122,75 @@ def file_lock(lock_path: Path) -> Iterator[None]:
                 yield
             finally:
                 fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+@contextmanager
+def _global_config_lock() -> Iterator[None]:
+    with _GLOBAL_CFG_THREAD_LOCK, file_lock(global_home() / ".config.lock"):
+        yield
+
+
+def is_local_adapter(adapter: str) -> bool:
+    """Return True when a configured provider adapter targets a zero-cost local runtime."""
+    return adapter == "ollama"
+
+
+def local_provider_names(cfg: GlobalConfig) -> set[str]:
+    """Return all provider names treated as local (always includes 'local')."""
+    return {"local"} | {name for name, p in cfg.providers.items() if is_local_adapter(p.adapter)}
+
+
+def _prepare_ollama_candidate(raw: str) -> tuple[str, bool] | None:
+    if not raw or any(ord(c) < 0x20 or c == "\x7f" or c.isspace() for c in raw):
+        return None
+    if "://" in raw:
+        return (raw, True) if raw.startswith(("http://", "https://")) else None
+    if raw == "::":
+        return "http://[::]", False
+    if raw.startswith("::") and not raw.startswith("["):
+        return f"http://[{raw}]", False
+    return f"http://{raw}", False
+
+
+def resolve_ollama_url(cfg: GlobalConfig | None = None, env: Mapping[str, str] | None = None) -> str:
+    """Resolve the active Ollama endpoint URL with probe.py precedence and wildcard normalization."""
+    cfg_url = (cfg.ollama.base_url if cfg is not None else _DEFAULT_OLLAMA_URL).strip()
+    env_map = env if env is not None else os.environ
+    env_host = str(env_map.get("OLLAMA_HOST", "")).strip()
+    raw = env_host if (env_host and (cfg is None or cfg_url.rstrip("/") == _DEFAULT_OLLAMA_URL)) else cfg_url
+    prepared = _prepare_ollama_candidate(raw)
+    if prepared is None:
+        return _DEFAULT_OLLAMA_URL
+    candidate, had_scheme = prepared
+    try:
+        parsed = urlparse(candidate)
+        port = parsed.port
+    except ValueError:
+        return _DEFAULT_OLLAMA_URL
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return _DEFAULT_OLLAMA_URL
+    hostname = (parsed.hostname or "").lower()
+    mapped = "localhost" if hostname in _WILDCARD_HOSTS else hostname
+    host_part = f"[{mapped}]" if ":" in mapped else mapped
+    if port is None and not had_scheme:
+        port = 11434
+    netloc = f"{host_part}:{port}" if port is not None else host_part
+    clean_path = parsed.path.rstrip("/")
+    return urlunparse((parsed.scheme, netloc, clean_path, "", "", ""))
+
+
+def _validate_base_url(url: str) -> str:
+    clean = url.strip()
+    if not clean or any(ord(c) < 0x20 or c == "\x7f" or c.isspace() for c in clean):
+        raise ConfigError(f"Invalid Ollama base_url: {url!r}")
+    try:
+        parsed = urlparse(clean)
+        _ = parsed.port
+    except ValueError as exc:
+        raise ConfigError(f"Invalid Ollama base_url: {url!r}") from exc
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ConfigError(f"Ollama base_url must be a valid http(s) URL: {url!r}")
+    return clean.rstrip("/")
 
 
 class OllamaConfig(BaseModel):
@@ -339,8 +427,7 @@ def load_global_config() -> GlobalConfig:
         raise ConfigError(f"Invalid global config in {path}: {exc}") from exc
 
 
-def write_global_config(*, overwrite: bool = False) -> tuple[Path, bool]:
-    """Write the default global config. Returns (path, created)."""
+def _write_global_config_unlocked(*, overwrite: bool = False) -> tuple[Path, bool]:
     path = global_config_path()
     if path.exists() and not overwrite:
         return path, False
@@ -348,18 +435,31 @@ def write_global_config(*, overwrite: bool = False) -> tuple[Path, bool]:
     return path, True
 
 
+def write_global_config(*, overwrite: bool = False) -> tuple[Path, bool]:
+    """Write the default global config. Returns (path, created)."""
+    with _global_config_lock():
+        return _write_global_config_unlocked(overwrite=overwrite)
+
+
 VALID_PRESETS = ("max_quality", "balanced", "quota_saver")
 _ANY_HDR_RE = re.compile(r"^\s*\[[^\]]+\]")
 
 
 def _format_toml_value(value: object) -> str:
+    if value is None:
+        raise ConfigError("TOML value cannot be None.")
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ConfigError(f"TOML float must be finite: {value!r}")
         return str(value)
-    escaped = str(value).replace("\\", "\\\\").replace('"', '\\"')
+    s = str(value)
+    if any(ord(c) < 0x20 or c == "\x7f" for c in s):
+        raise ConfigError(f"TOML string contains invalid control characters: {s!r}")
+    escaped = s.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
 
 
@@ -410,12 +510,15 @@ def _patch_toml_section(text: str, section: str, updates: dict[str, object]) -> 
     return "".join(lines)
 
 
-def _write_validated_global_toml(path: Path, new_text: str) -> Path:
+def _write_validated_global_toml(path: Path, new_text: str, *, required_profile: str | None = None) -> Path:
     try:
         parsed = tomllib.loads(new_text)
-        GlobalConfig.model_validate(parsed)
+        cfg = GlobalConfig.model_validate(parsed)
     except (tomllib.TOMLDecodeError, ValidationError) as exc:
         raise ConfigError(f"Refusing to write invalid TOML to {path}: {exc}") from exc
+    if required_profile is not None and required_profile not in cfg.profiles:
+        known = ", ".join(sorted(cfg.profiles))
+        raise ConfigError(f"Unknown model profile '{required_profile}'. Available: {known}")
     atomic_write_text(path, new_text)
     return path
 
@@ -425,10 +528,39 @@ def set_global_preset(preset: str) -> Path:
     if preset not in VALID_PRESETS:
         raise ConfigError(f"Unknown preset '{preset}'. Choose from {', '.join(VALID_PRESETS)}")
     path = global_config_path()
-    if not path.exists():
-        write_global_config()
-    new_text = _patch_toml_section(path.read_text(encoding="utf-8"), "routing", {"preset": preset})
-    return _write_validated_global_toml(path, new_text)
+    with _global_config_lock():
+        if not path.exists():
+            _write_global_config_unlocked()
+        new_text = _patch_toml_section(path.read_text(encoding="utf-8"), "routing", {"preset": preset})
+        return _write_validated_global_toml(path, new_text)
+
+
+def _validate_model_arg(role: str, value: str) -> str:
+    clean = value.strip()
+    if not _MODEL_NAME_RE.match(clean):
+        raise ConfigError(f"Invalid {role} model identifier: {value!r}")
+    return clean
+
+
+def _materialize_default_profiles(text: str) -> str:
+    for prof_name, prof_obj in default_profiles().items():
+        dumped: dict[str, object] = dict(prof_obj.model_dump(exclude_none=True))
+        text = _patch_toml_section(text, f"profiles.{prof_name}", dumped)
+    return text
+
+
+def _collect_profile_updates(
+    *,
+    router: str | None,
+    coder: str | None,
+    heavy: str | None,
+    embed_model: str | None,
+) -> dict[str, object]:
+    updates: dict[str, object] = {}
+    for role, val in (("router", router), ("coder", coder), ("heavy", heavy), ("embed_model", embed_model)):
+        if val is not None:
+            updates[role] = _validate_model_arg(role, val)
+    return updates
 
 
 def save_profile_selection(
@@ -439,29 +571,32 @@ def save_profile_selection(
     heavy: str | None = None,
     embed_model: str | None = None,
     ollama_base_url: str | None = None,
+    set_default: bool = True,
 ) -> Path:
-    """Persist selected hardware profile + model choices atomically in global config.toml."""
+    """Persist selected hardware profile + model choices atomically under lock in global config.toml."""
     clean_name = profile_name.strip()
-    if not clean_name:
-        raise ConfigError("Profile name cannot be empty.")
+    if not _PROFILE_NAME_RE.match(clean_name):
+        raise ConfigError(f"Invalid profile name: {profile_name!r}")
+    clean_url = _validate_base_url(ollama_base_url) if ollama_base_url is not None else None
+    updates = _collect_profile_updates(router=router, coder=coder, heavy=heavy, embed_model=embed_model)
     path = global_config_path()
-    if not path.exists():
-        write_global_config()
-    text = _patch_toml_top_level(path.read_text(encoding="utf-8"), "default_profile", clean_name)
-    if ollama_base_url:
-        text = _patch_toml_section(text, "ollama", {"base_url": ollama_base_url.strip()})
-    updates: dict[str, object] = {}
-    if router:
-        updates["router"] = router.strip()
-    if coder:
-        updates["coder"] = coder.strip()
-    if heavy:
-        updates["heavy"] = heavy.strip()
-    if embed_model:
-        updates["embed_model"] = embed_model.strip()
-    if updates:
-        text = _patch_toml_section(text, f"profiles.{clean_name}", updates)
-    return _write_validated_global_toml(path, text)
+    with _global_config_lock():
+        if not path.exists():
+            _write_global_config_unlocked()
+        try:
+            text = path.read_text(encoding="utf-8")
+            existing = tomllib.loads(text)
+        except (OSError, tomllib.TOMLDecodeError) as exc:
+            raise ConfigError(f"Invalid global config in {path}: {exc}") from exc
+        if "profiles" not in existing:
+            text = _materialize_default_profiles(text)
+        if set_default:
+            text = _patch_toml_top_level(text, "default_profile", clean_name)
+        if clean_url is not None:
+            text = _patch_toml_section(text, "ollama", {"base_url": clean_url})
+        if updates:
+            text = _patch_toml_section(text, f"profiles.{clean_name}", updates)
+        return _write_validated_global_toml(path, text, required_profile=clean_name if set_default else None)
 
 
 def repo_config_path(repo_root: Path) -> Path:

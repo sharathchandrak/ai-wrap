@@ -28,18 +28,30 @@ export function renderDashboardHtml(nonce: string): string {
   .card { border: 1px solid var(--vscode-panel-border); border-radius: 6px; padding: 10px 14px; margin: 12px 0; }
   .card h2 { font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.06em; margin: 0 0 8px;
     color: var(--vscode-descriptionForeground); }
+  details.preset-details > summary { cursor: pointer; font-size: 0.85em; font-weight: 600; text-transform: uppercase;
+    letter-spacing: 0.05em; color: var(--vscode-descriptionForeground); }
+  details.preset-details[open] > div { margin-top: 8px; }
+  .scope-title { font-size: 0.8em; font-weight: 600; color: var(--vscode-descriptionForeground); margin: 6px 0 4px; }
+  .sub-panel { border-top: 1px solid var(--vscode-panel-border); padding-top: 8px; margin-top: 8px; }
+  .sub-panel:first-of-type { border-top: none; padding-top: 0; margin-top: 0; }
+  .sub-title { font-weight: 600; font-size: 0.9em; margin-bottom: 4px; }
   button { font: inherit; cursor: pointer; border: 1px solid var(--vscode-button-border, transparent);
     background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);
     padding: 3px 10px; border-radius: 4px; margin: 2px 4px 2px 0; }
   button:hover:not(:disabled) { background: var(--vscode-button-secondaryHoverBackground); }
   button.active, button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
   button:disabled { opacity: 0.5; cursor: not-allowed; }
+  select { font: inherit; color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground));
+    background: var(--vscode-dropdown-background, var(--vscode-input-background));
+    border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border));
+    border-radius: 4px; padding: 3px 6px; min-width: 220px; }
+  select:disabled, input:disabled { opacity: 0.55; cursor: not-allowed; }
   .pill { display: inline-block; padding: 0 8px; border-radius: 10px; border: 1px solid var(--vscode-panel-border);
     font-size: 0.85em; margin-right: 6px; }
   .pill.ok { color: var(--vscode-testing-iconPassed, #3fb950); }
   .pill.warn { color: var(--vscode-editorWarning-foreground, #d29922); }
   .pill.err { color: var(--vscode-errorForeground, #f85149); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
   .kpi { border: 1px solid var(--vscode-panel-border); border-radius: 6px; padding: 6px 10px; }
   .kpi .label { font-size: 0.8em; color: var(--vscode-descriptionForeground); }
   .kpi .value { font-size: 1.15em; font-weight: 600; font-family: var(--vscode-editor-font-family); }
@@ -47,6 +59,8 @@ export function renderDashboardHtml(nonce: string): string {
   .row { display: flex; align-items: center; gap: 8px; padding: 4px 0; flex-wrap: wrap;
     border-top: 1px solid var(--vscode-panel-border); }
   .row:first-of-type { border-top: none; }
+  .model-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+  .model-row label { min-width: 120px; font-weight: 600; font-size: 0.9em; }
   input { font: inherit; color: var(--vscode-input-foreground); background: var(--vscode-input-background);
     border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); border-radius: 4px; padding: 3px 8px;
     width: 200px; }
@@ -62,9 +76,15 @@ export function renderDashboardHtml(nonce: string): string {
   <button id="proxy-btn" type="button" style="display:none">Open Proxy URL</button>
   <button id="refresh-btn" type="button">Refresh</button>
 </header>
-<div id="presets" class="card"></div>
+<div id="presets" class="card">
+  <details id="preset-details" class="preset-details" open>
+    <summary id="preset-summary">Proxy Routing Preset</summary>
+    <div id="preset-buttons"></div>
+  </details>
+</div>
 <div id="handoff" class="card"></div>
 <div id="roi" class="card"></div>
+<div id="models" class="card"></div>
 <div id="providers" class="card"></div>
 <div id="resume" class="card"></div>
 <script nonce="${nonce}">
@@ -74,7 +94,22 @@ export function renderDashboardHtml(nonce: string): string {
   var PRESETS = ["max_quality", "balanced", "quota_saver"];
   var SUBS = ["cline", "antigravity", "claude", "cursor", "copilot", "local"];
   var DURATIONS = ["1h", "5h", "24h"];
-  var state = { report: null, source: "cli", busy: false, provider: "", duration: "5h" };
+  var PICKER_ROLES = [
+    ["router", "Router / Fast"],
+    ["coder", "Coder / Compress"],
+    ["embed_model", "Embedding Model"]
+  ];
+  var state = {
+    report: null,
+    source: "cli",
+    busy: false,
+    provider: "",
+    duration: "5h",
+    modelsInventory: null,
+    draftModels: null,
+    userToggledPreset: false,
+    lastAutoPresetOpen: null
+  };
 
   function byId(id) { return document.getElementById(id); }
   function el(tag, cls, text) {
@@ -91,12 +126,28 @@ export function renderDashboardHtml(nonce: string): string {
     return b;
   }
   function hasHandoff() { return !!(state.report && state.report.handoff); }
+  function hasPendingModelChanges() {
+    if (!state.draftModels) return false;
+    var base = (state.report && state.report.models) || (state.modelsInventory && state.modelsInventory.configured);
+    if (!base) return false;
+    return (
+      state.draftModels.router !== base.router ||
+      state.draftModels.coder !== base.coder ||
+      state.draftModels.embed_model !== base.embed_model
+    );
+  }
   function applyDisabled() {
-    var all = document.querySelectorAll("button");
+    var all = document.querySelectorAll("button, input, select");
     for (var i = 0; i < all.length; i++) {
-      var b = all[i];
-      b.disabled = state.busy || (b.dataset.needsHandoff === "1" && !hasHandoff());
-      if (b.dataset.needsHandoff === "1" && !hasHandoff()) b.title = "Run ai-wrap init in this workspace first";
+      var c = all[i];
+      if (c.id === "save-models-btn") {
+        c.disabled = state.busy || !hasPendingModelChanges();
+        continue;
+      }
+      c.disabled = state.busy || (c.dataset && c.dataset.needsHandoff === "1" && !hasHandoff());
+      if (c.dataset && c.dataset.needsHandoff === "1" && !hasHandoff()) {
+        c.title = "Run ai-wrap init in this workspace first";
+      }
     }
   }
   function send(message) {
@@ -109,6 +160,18 @@ export function renderDashboardHtml(nonce: string): string {
     var b = byId("banner");
     b.textContent = text || "";
     b.className = text ? (isError ? "banner visible error" : "banner visible") : "banner";
+  }
+  function fmtAge(tsIso) {
+    if (!tsIso || typeof tsIso !== "string") return null;
+    var tsMs = Date.parse(tsIso);
+    if (!isFinite(tsMs)) return null;
+    var secs = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+    if (secs < 60) return secs + "s ago";
+    var mins = Math.floor(secs / 60);
+    if (mins < 60) return mins + "m ago";
+    var hours = Math.floor(mins / 60);
+    if (hours < 24) return hours + "h ago";
+    return Math.floor(hours / 24) + "d ago";
   }
   function fmtRemaining(untilIso) {
     var mins = Math.max(0, Math.round((Date.parse(untilIso) - Date.now()) / 60000));
@@ -137,11 +200,27 @@ export function renderDashboardHtml(nonce: string): string {
   }
 
   function renderPresets(report) {
-    var card = byId("presets");
-    card.replaceChildren();
-    title(card, "Routing preset");
+    var details = byId("preset-details");
+    var summary = byId("preset-summary");
+    var container = byId("preset-buttons");
+    var repo = (report.offload && report.offload.repo) || null;
+    var roi = report.roi || {};
+    var localProxy = repo ? (repo.local_proxy_tokens || 0) : (roi.local_tokens || 0);
+    var cloudProxy = repo ? (repo.cloud_proxy_tokens || 0) : (roi.cloud_tokens || 0);
+    var hasCloud = !!(report.proxy && report.proxy.has_cloud_providers);
+    var proxyActive = hasCloud || localProxy > 0 || cloudProxy > 0 || state.source === "proxy";
+    summary.textContent = proxyActive
+      ? "Proxy Routing Preset (" + report.preset + ")"
+      : "Proxy Routing Preset (" + report.preset + " — inactive when ai-wrap serve is off)";
+    if (!state.userToggledPreset && details.open !== proxyActive) {
+      state.lastAutoPresetOpen = proxyActive;
+      details.open = proxyActive;
+    }
+    container.replaceChildren();
     PRESETS.forEach(function (p) {
-      card.appendChild(button(p, function () { send({ type: "setPreset", preset: p }); }, p === report.preset ? "active" : ""));
+      container.appendChild(
+        button(p, function () { send({ type: "setPreset", preset: p }); }, p === report.preset ? "active" : "")
+      );
     });
   }
 
@@ -160,6 +239,17 @@ export function renderDashboardHtml(nonce: string): string {
     line.appendChild(el("span", h.stale_commits > 0 ? "pill warn" : "pill ok", fresh));
     line.appendChild(el("span", "muted", "active: " + h.active_provider));
     card.appendChild(line);
+    var ss = h.hook_receipt && h.hook_receipt.session_start;
+    var ageLabel = ss ? fmtAge(ss.ts) : null;
+    if (ss && ageLabel) {
+      var chars = typeof ss.injected_chars === "number" ? ss.injected_chars : 0;
+      var trunc = ss.truncated === true ? " · truncated" : "";
+      var hline = el("div");
+      hline.appendChild(
+        el("span", "pill", "Startup hook: " + (ss.format || "hook") + " (" + chars + " chars · " + ageLabel + trunc + ")")
+      );
+      card.appendChild(hline);
+    }
     var v = h.last_verification;
     if (v) {
       var vline = el("div");
@@ -178,22 +268,176 @@ export function renderDashboardHtml(nonce: string): string {
     card.appendChild(button("Update Handoff", function () { send({ type: "handoffUpdate" }); }));
   }
 
-  function renderRoi(report) {
+  function renderSavings(report) {
     var card = byId("roi");
     card.replaceChildren();
-    title(card, "ROI & local savings");
+    title(card, "Savings & local work");
     var roi = report.roi || {};
+    var repo = (report.offload && report.offload.repo) || null;
+    var globalUsage = (report.offload && report.offload.global) || null;
+
+    var kept = repo
+      ? (repo.tokens_kept_out_of_cloud || 0)
+      : (roi.local_tokens || 0) + (roi.compression_tokens || 0) + (roi.cache_tokens_saved || 0);
+    var tier0Runs = repo ? (repo.tier0_runs || 0) : 0;
+    var cacheHits = repo ? (repo.cache_hits || 0) : (roi.cache_hits || 0);
+    var cacheSaved = repo ? (repo.cache_tokens_saved || 0) : (roi.cache_tokens_saved || 0);
+    var localCompute = repo ? (repo.compression_local_compute_tokens || 0) : (roi.compression_tokens || 0);
+    var proxyRatio = repo ? repo.proxy_offload_ratio : null;
+
+    card.appendChild(el("div", "scope-title", "This Repo · All-Time"));
     var grid = el("div", "grid");
-    grid.appendChild(kpi("Offload", Math.round((roi.offload_ratio || 0) * 100) + "%"));
-    grid.appendChild(kpi("Local tok", (roi.local_tokens || 0).toLocaleString()));
-    grid.appendChild(kpi("Compress tok", (roi.compression_tokens || 0).toLocaleString()));
-    grid.appendChild(kpi("Cache hits", roi.cache_hits || 0, (roi.cache_tokens_saved || 0).toLocaleString() + "t saved"));
-    grid.appendChild(kpi("Est. saved", "$" + (roi.est_cost_saved_usd || 0).toFixed(4)));
-    var usage = report.usage_summary && report.usage_summary.totals_24h;
-    if (usage) grid.appendChild(kpi("24h usage", (usage.total_tokens || 0).toLocaleString() + "t", "$" + (usage.est_cost_usd || 0).toFixed(3)));
+    grid.appendChild(kpi("Tokens Kept Out of Cloud", kept.toLocaleString()));
+    grid.appendChild(kpi("Local Checks Run", String(tier0Runs)));
+    grid.appendChild(kpi("Q&A Cache Hits", String(cacheHits), cacheSaved.toLocaleString() + "t saved"));
+    if (proxyRatio !== null && proxyRatio !== undefined) {
+      grid.appendChild(kpi("Proxy Local Ratio", Math.round(proxyRatio * 100) + "%"));
+    }
     var ctx = report.context_budget;
     if (ctx) grid.appendChild(kpi("Context", (ctx.total_tokens || 0).toLocaleString() + "t", (ctx.utilization_pct || 0) + "%"));
     card.appendChild(grid);
+    card.appendChild(el("div", "muted", "Local model compute: " + localCompute.toLocaleString() + " tok (on-device, $0)"));
+
+    var totals24 = (report.usage_summary && report.usage_summary.totals_24h) || {};
+    var cloudTracked = globalUsage ? !!globalUsage.cloud_tracked : !!((totals24.total_tokens || 0) > 0);
+    var cloudTokens = globalUsage ? (globalUsage.cloud_24h_tokens || 0) : (totals24.total_tokens || 0);
+    var cloudCost = globalUsage ? (globalUsage.cloud_24h_cost_usd || 0) : (totals24.est_cost_usd || 0);
+    var cloudSources = (globalUsage && globalUsage.cloud_sources) || totals24.sources || [];
+    var cloudSuffix = cloudSources.length ? " (" + cloudSources.join(", ") + ")" : "";
+    var cloudText = cloudTracked
+      ? cloudTokens.toLocaleString() + " tok | $" + cloudCost.toFixed(4) + cloudSuffix
+      : "Not tracked (IDE subscription)";
+    card.appendChild(el("div", "scope-title", "All Repos · 24h"));
+    card.appendChild(kpi("Tracked Cloud Usage", cloudText));
+  }
+
+  function buildChoices(role, inv, selectedTag) {
+    var seen = {};
+    var out = [];
+    function push(tag) {
+      var clean = tag ? String(tag).trim() : "";
+      if (!clean || seen[clean]) return;
+      seen[clean] = true;
+      out.push(clean);
+    }
+    push(selectedTag);
+    if (inv && inv.configured) push(inv.configured[role]);
+    var pool = role === "embed_model" ? (inv && inv.embed_models) || [] : (inv && inv.chat_models) || [];
+    for (var i = 0; i < pool.length; i++) push(pool[i]);
+    var sugs = (inv && inv.suggestions && inv.suggestions[role]) || [];
+    for (var j = 0; j < sugs.length; j++) {
+      if (sugs[j].installed) push(sugs[j].tag);
+    }
+    return out;
+  }
+
+  function renderModels() {
+    var card = byId("models");
+    card.replaceChildren();
+    title(card, "Local models");
+    var reportModels = state.report && state.report.models;
+    var inv = state.modelsInventory;
+    var active = reportModels || (inv && inv.configured ? {
+      active_profile: inv.active_profile,
+      profile_source: inv.profile_source,
+      ollama_base_url: inv.ollama_base_url,
+      router: inv.configured.router,
+      coder: inv.configured.coder,
+      heavy: inv.configured.heavy,
+      embed_model: inv.configured.embed_model
+    } : null);
+
+    if (!active) {
+      card.appendChild(el("div", "muted", "Model configuration unavailable."));
+    } else {
+      card.appendChild(el("div", "", "Profile: " + active.active_profile + " (" + active.profile_source + ") · " + active.ollama_base_url));
+      card.appendChild(el("div", "mono", "router=" + active.router + "  coder=" + active.coder + "  embed=" + active.embed_model));
+      if (active.heavy) {
+        card.appendChild(el("div", "muted mono", "heavy=" + active.heavy + " (CLI/TOML only)"));
+      }
+    }
+
+    var actions = el("div");
+    actions.appendChild(button("Scan Installed Models", function () { send({ type: "probeModels" }); }));
+    if (inv) {
+      var saveBtn = button("Save Models", function () {
+        if (!state.draftModels || !active) return;
+        var payload = { type: "setModels", profile: active.active_profile };
+        var count = 0;
+        PICKER_ROLES.forEach(function (pair) {
+          var role = pair[0];
+          if (state.draftModels[role] && state.draftModels[role] !== active[role]) {
+            payload[role] = state.draftModels[role];
+            count += 1;
+          }
+        });
+        if (count > 0) send(payload);
+      }, "primary");
+      saveBtn.id = "save-models-btn";
+      actions.appendChild(saveBtn);
+    }
+    card.appendChild(actions);
+
+    if (!inv) {
+      applyDisabled();
+      return;
+    }
+
+    if (!state.draftModels && active) {
+      state.draftModels = {
+        router: active.router,
+        coder: active.coder,
+        embed_model: active.embed_model
+      };
+    }
+    var loadedNote = inv.loaded && inv.loaded.length ? " · loaded: " + inv.loaded.join(", ") : "";
+    card.appendChild(el(
+      "div",
+      "muted",
+      inv.reachable
+        ? "Ollama reachable (" + (inv.installed ? inv.installed.length : 0) + " installed" + loadedNote + ")"
+        : "Ollama offline (" + (inv.error || "unreachable") + ") — showing configured & pull hints"
+    ));
+
+    PICKER_ROLES.forEach(function (pair) {
+      var role = pair[0];
+      var label = pair[1];
+      var row = el("div", "model-row");
+      row.appendChild(el("label", "", label));
+      var sel = el("select");
+      var currentVal = state.draftModels ? state.draftModels[role] : (active ? active[role] : "");
+      var choices = buildChoices(role, inv, currentVal);
+      choices.forEach(function (tag) {
+        var opt = el("option", "", tag);
+        opt.value = tag;
+        if (tag === currentVal) opt.selected = true;
+        sel.appendChild(opt);
+      });
+      sel.addEventListener("change", function () {
+        if (state.draftModels) state.draftModels[role] = sel.value;
+        applyDisabled();
+      });
+      row.appendChild(sel);
+      card.appendChild(row);
+
+      var sugs = (inv.suggestions && inv.suggestions[role]) || [];
+      var missing = [];
+      for (var k = 0; k < sugs.length; k++) {
+        if (!sugs[k].installed) missing.push(sugs[k]);
+      }
+      if (missing.length) {
+        var pulls = el("div");
+        missing.slice(0, 2).forEach(function (s) {
+          pulls.appendChild(
+            button("Copy pull: " + s.pull_command, function () {
+              vscode.postMessage({ type: "copyText", text: s.pull_command });
+            })
+          );
+        });
+        card.appendChild(pulls);
+      }
+    });
+    applyDisabled();
   }
 
   function renderProviders(report) {
@@ -231,43 +475,51 @@ export function renderDashboardHtml(nonce: string): string {
 
   function buildResume() {
     var card = byId("resume");
-    title(card, "Switch & resume");
+    title(card, "Switch & cooldown controls");
+
+    var switchSub = el("div", "sub-panel");
+    switchSub.appendChild(el("div", "sub-title", "Switch IDE"));
+    switchSub.appendChild(button("Sync Shims & Copy Resume Brief", function () {
+      send({ type: "prepareResume" });
+    }, "primary", true));
+    var status = el("div", "muted");
+    status.id = "resume-status";
+    switchSub.appendChild(status);
+    card.appendChild(switchSub);
+
+    var cdSub = el("div", "sub-panel");
+    cdSub.appendChild(el("div", "sub-title", "Mark Rate-Limited Tool (Cooldown)"));
     var chips = el("div");
     chips.id = "sub-chips";
     SUBS.forEach(function (s) {
       chips.appendChild(button(s, function () { state.provider = s; byId("provider-input").value = s; syncChips(); }));
     });
-    card.appendChild(chips);
+    cdSub.appendChild(chips);
     var input = el("input");
     input.id = "provider-input";
     input.placeholder = "subscription / provider";
     input.addEventListener("input", function () { state.provider = input.value.trim().toLowerCase(); syncChips(); });
-    card.appendChild(input);
+    cdSub.appendChild(input);
     var durs = el("span");
     durs.id = "dur-buttons";
     DURATIONS.forEach(function (d) {
       durs.appendChild(button(d, function () { state.duration = d; syncChips(); }));
     });
-    card.appendChild(durs);
-    var actions = el("div");
-    actions.appendChild(button("Mark Cooldown", function () {
+    cdSub.appendChild(durs);
+    cdSub.appendChild(button("Mark Cooldown", function () {
       if (!state.provider) { setStatus("Pick a subscription chip or enter a provider name first.", true); return; }
       send({ type: "markCooldown", provider: state.provider, duration: state.duration });
     }));
-    actions.appendChild(button("Sync Shims & Copy Resume Brief", function () {
-      send({ type: "prepareResume", provider: state.provider, duration: state.duration });
-    }, "primary", true));
-    card.appendChild(actions);
-    var status = el("div", "muted");
-    status.id = "resume-status";
-    card.appendChild(status);
+    card.appendChild(cdSub);
     syncChips();
   }
 
   function setStatus(text, isError) {
     var s = byId("resume-status");
-    s.textContent = text;
-    s.style.color = isError ? "var(--vscode-errorForeground)" : "";
+    if (s) {
+      s.textContent = text;
+      s.style.color = isError ? "var(--vscode-errorForeground)" : "";
+    }
     banner(text, isError);
   }
 
@@ -277,20 +529,51 @@ export function renderDashboardHtml(nonce: string): string {
     renderTop(payload.report);
     renderPresets(payload.report);
     renderHandoff(payload.report);
-    renderRoi(payload.report);
+    renderSavings(payload.report);
+    renderModels();
     renderProviders(payload.report);
-    state.busy = false;
     applyDisabled();
   }
+
+  byId("preset-details").addEventListener("toggle", function () {
+    var details = byId("preset-details");
+    if (state.lastAutoPresetOpen !== null && details.open === state.lastAutoPresetOpen) {
+      state.lastAutoPresetOpen = null;
+      return;
+    }
+    state.lastAutoPresetOpen = null;
+    state.userToggledPreset = true;
+  });
 
   window.addEventListener("message", function (event) {
     var msg = event.data || {};
     if (msg.type === "status") {
       renderAll(msg.payload);
-    } else if (msg.type === "notice") {
+    } else if (msg.type === "modelsInventory") {
+      state.modelsInventory = msg.payload;
+      var activeModels = (state.report && state.report.models) || (msg.payload && msg.payload.configured);
+      if (activeModels) {
+        state.draftModels = {
+          router: activeModels.router,
+          coder: activeModels.coder,
+          embed_model: activeModels.embed_model
+        };
+      }
       state.busy = false;
-      if (msg.message) setStatus(msg.message, !!msg.error);
+      renderModels();
+      banner(
+        msg.payload && msg.payload.reachable
+          ? "Scanned Ollama (" + ((msg.payload.installed && msg.payload.installed.length) || 0) + " installed models)."
+          : "Ollama offline — showing configured models and pull hints.",
+        false
+      );
       applyDisabled();
+    } else if (msg.type === "notice") {
+      if (msg.source !== "poll") {
+        state.busy = false;
+        applyDisabled();
+      }
+      if (msg.message) setStatus(msg.message, !!msg.error);
     }
   });
 

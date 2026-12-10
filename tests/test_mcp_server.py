@@ -47,6 +47,8 @@ def test_initialize_tools_list_and_notifications(tmp_path: Path) -> None:
         "app_clear_cooldown",
         "app_set_cooldown",
         "app_prepare_resume",
+        "app_probe_models",
+        "app_set_models",
         "get_repo_map",
         "sync_ide",
         "doctor",
@@ -287,7 +289,13 @@ def test_mcp_app_dashboard_and_app_only_tools(tmp_path: Path, monkeypatch: pytes
     entrypoints = {e["type"]: e["title"] for e in dash_meta["com.google.antigravity/ui"]["entrypoints"]}
     assert entrypoints == {"aux_pane": "ai-wrap", "global": "ai-wrap"}
 
-    for app_tool in ("app_refresh_status", "app_set_preset", "app_clear_cooldown"):
+    for app_tool in (
+        "app_refresh_status",
+        "app_set_preset",
+        "app_clear_cooldown",
+        "app_probe_models",
+        "app_set_models",
+    ):
         assert tools[app_tool]["_meta"]["ui"]["visibility"] == ["app"]
 
     res = server.handle_message(_rpc("resources/read", params={"uri": "ui://ai-wrap/status.html"}))
@@ -312,6 +320,8 @@ def test_mcp_app_dashboard_and_app_only_tools(tmp_path: Path, monkeypatch: pytes
     assert dash["result"]["isError"] is False
     assert dash["result"]["structuredContent"]["preset"] == "balanced"
     assert "preset=balanced" in dash["result"]["content"][0]["text"]
+    assert "kept_local=" in dash["result"]["content"][0]["text"]
+    assert "cloud=not_tracked" in dash["result"]["content"][0]["text"]
 
     refreshed = _call(server, "app_refresh_status", {})
     assert refreshed["result"]["structuredContent"]["preset"] == "balanced"
@@ -433,3 +443,73 @@ def test_app_prepare_resume_bootstraps_cline_shim(git_repo: Path) -> None:
     assert prep["result"]["isError"] is False
     assert ".clinerules/ai-wrap.md" in prep["result"]["structuredContent"]["refreshed_shims"]
     assert (git_repo / ".clinerules" / "ai-wrap.md").is_file()
+
+
+def test_mcp_app_probe_and_set_models_validation(tmp_path: Path, monkeypatch) -> None:
+    from aiorch.compress.ollama_client import OllamaClient
+
+    def fake_tags(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/tags":
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {"name": "llama3.2:latest"},
+                        {"name": "qwen2.5-coder:7b"},
+                        {"name": "nomic-embed-text:latest"},
+                    ]
+                },
+            )
+        if req.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": []})
+        raise AssertionError(req.url.path)
+
+    monkeypatch.setattr(
+        "aiorch.system.models._make_probe_client",
+        lambda _cfg: OllamaClient(transport=httpx.MockTransport(fake_tags)),
+    )
+    server = build_server(tmp_path)
+
+    probed = _call(server, "app_probe_models", {})
+    assert probed["result"]["isError"] is False
+    inv = probed["result"]["structuredContent"]["models_inventory"]
+    assert inv["reachable"] is True and "qwen2.5-coder:7b" in inv["chat_models"]
+
+    # Reject forbidden/unknown keys, heavy, non-string values, and uninstalled tags
+    for bad_args in (
+        {"ollama_base_url": "http://169.254.169.254", "coder": "qwen2.5-coder:7b"},
+        {"heavy": "qwen2.5-coder:7b"},
+        {"verify_installed": False, "coder": "qwen2.5-coder:7b"},
+        {"coder": 123},
+        {"coder": "missing:latest"},
+    ):
+        bad = _call(server, "app_set_models", bad_args)
+        assert bad["result"]["isError"] is True
+
+    ok = _call(server, "app_set_models", {"coder": "qwen2.5-coder:7b"})
+    assert ok["result"]["isError"] is False
+    assert ok["result"]["structuredContent"]["models"]["coder"] == "qwen2.5-coder:7b"
+    assert ok["result"]["structuredContent"]["model_switch"]["verified_installed"] is True
+
+
+def test_mcp_cache_lookup_includes_match_type_and_model(tmp_path: Path, monkeypatch) -> None:
+    from aiorch.cache.semantic import CacheMatch
+
+    monkeypatch.setattr(
+        "aiorch.mcp.tools.lookup_qa",
+        lambda *_args, **_kwargs: CacheMatch(
+            id=1,
+            question="Q",
+            answer="A",
+            score=1.0,
+            head_sha="",
+            hits=2,
+            match_type="exact",
+            model="nomic-embed-text:latest",
+        ),
+    )
+    server = build_server(tmp_path)
+    res = _call(server, "cache_lookup", {"question": "Q"})
+    assert res["result"]["isError"] is False
+    payload = json.loads(res["result"]["content"][0]["text"])
+    assert payload["match_type"] == "exact" and payload["model"] == "nomic-embed-text:latest"

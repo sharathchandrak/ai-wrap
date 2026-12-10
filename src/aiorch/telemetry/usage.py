@@ -8,7 +8,14 @@ import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from aiorch.config import GlobalConfig, ProviderConfig, SubscriptionConfig, load_global_config
+from aiorch.config import (
+    GlobalConfig,
+    ProviderConfig,
+    SubscriptionConfig,
+    is_local_adapter,
+    load_global_config,
+    local_provider_names,
+)
 from aiorch.telemetry.db import connect_global, get_rate_limit_snapshots, global_db_path
 
 # Approximate USD per 1M tokens (input, output). Local/Ollama models price at $0.
@@ -74,7 +81,7 @@ def estimate_cost_usd(
         return 0.0
     in_rate, out_rate = _pricing_for_model(model)
     if provider_cfg is not None:
-        if provider_cfg.adapter == "ollama":
+        if is_local_adapter(provider_cfg.adapter):
             return 0.0
         if provider_cfg.input_cost_per_mtok > 0:
             in_rate = provider_cfg.input_cost_per_mtok
@@ -216,26 +223,35 @@ def sync_claude_code_usage(claude_dir: Path | None = None) -> dict:
     return {"files_scanned": len(files), "events_imported": total_events, "tokens_imported": total_tokens}
 
 
+def _local_provider_filter(cfg: GlobalConfig) -> tuple[str, list[object]]:
+    excluded = sorted(local_provider_names(cfg))
+    placeholders = ",".join("?" for _ in excluded)
+    return f"provider NOT IN ({placeholders})", list(excluded)
+
+
 def detect_runaway_loops(
     *,
     window_minutes: int = 5,
     req_threshold: int = 30,
     token_threshold: int = 150_000,
+    cfg: GlobalConfig | None = None,
 ) -> list[dict]:
     """Flag rapid-fire request/token bursts that indicate an agent/subagent retry loop."""
     if not global_db_path().exists():
         return []
+    active_cfg = cfg or load_global_config()
+    filt_sql, filt_params = _local_provider_filter(active_cfg)
     cutoff = (datetime.now(UTC) - timedelta(minutes=window_minutes)).isoformat()
     with connect_global() as gconn:
         rows = gconn.execute(
             "SELECT project, provider, client_tag, COUNT(*) AS requests,"
             " COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total_tokens,"
             " COALESCE(SUM(est_cost_usd), 0.0) AS est_cost_usd"
-            " FROM quota_events WHERE ts >= ?"
+            f" FROM quota_events WHERE ts >= ? AND {filt_sql}"
             " GROUP BY project, provider, client_tag"
             " HAVING requests >= ? OR total_tokens >= ?"
             " ORDER BY total_tokens DESC",
-            (cutoff, req_threshold, token_threshold),
+            (cutoff, *filt_params, req_threshold, token_threshold),
         ).fetchall()
     return [
         {
@@ -299,12 +315,13 @@ def _append_window(
 
 
 def _subscription_windows(
-    gconn, sub_name: str, sub: SubscriptionConfig, now: datetime
+    gconn, sub_name: str, sub: SubscriptionConfig, now: datetime, cfg: GlobalConfig
 ) -> list[dict]:
     providers = sorted({*sub.providers, sub_name})
     placeholders = ",".join("?" for _ in providers)
-    clause = f"subscription = ? OR provider IN ({placeholders})"
-    params: list[object] = [sub_name, *providers]
+    filt_sql, filt_params = _local_provider_filter(cfg)
+    clause = f"(subscription = ? OR provider IN ({placeholders})) AND {filt_sql}"
+    params: list[object] = [sub_name, *providers, *filt_params]
     out: list[dict] = []
 
     if sub.window_1h_tokens > 0 or sub.window_1h_requests > 0:
@@ -367,7 +384,7 @@ def _provider_1h_windows(gconn, cfg: GlobalConfig, now: datetime) -> list[dict]:
     out: list[dict] = []
     cutoff = (now - timedelta(hours=1)).isoformat()
     for name, p in cfg.providers.items():
-        if p.hourly_token_cap <= 0 and p.hourly_request_cap <= 0:
+        if is_local_adapter(p.adapter) or (p.hourly_token_cap <= 0 and p.hourly_request_cap <= 0):
             continue
         reqs, toks, _ = _query_window_sum(gconn, "provider = ?", [name], cutoff)
         _append_window(
@@ -402,34 +419,41 @@ def usage_report(
             "group_by": group_by,
             "totals": empty_totals,
             "breakdown": [],
+            "sources": [],
             "windows": [],
             "rate_limits": {},
             "runaway_alerts": [],
         }
 
     group_expr = _GROUP_COLUMNS[group_by]
+    filt_sql, filt_params = _local_provider_filter(active_cfg)
     with connect_global() as gconn:
         tot_row = gconn.execute(
             "SELECT COUNT(*) AS reqs,"
             " COALESCE(SUM(prompt_tokens), 0) AS p,"
             " COALESCE(SUM(completion_tokens), 0) AS c,"
             " COALESCE(SUM(est_cost_usd), 0.0) AS usd"
-            " FROM quota_events WHERE ts >= ?",
-            (cutoff,),
+            f" FROM quota_events WHERE ts >= ? AND {filt_sql}",
+            (cutoff, *filt_params),
         ).fetchone()
         rows = gconn.execute(
             f"SELECT {group_expr} AS grp, COUNT(*) AS reqs,"
             " COALESCE(SUM(prompt_tokens), 0) AS p,"
             " COALESCE(SUM(completion_tokens), 0) AS c,"
             " COALESCE(SUM(est_cost_usd), 0.0) AS usd"
-            f" FROM quota_events WHERE ts >= ? GROUP BY {group_expr}"
+            f" FROM quota_events WHERE ts >= ? AND {filt_sql} GROUP BY {group_expr}"
             " ORDER BY (p + c) DESC, reqs DESC",
-            (cutoff,),
+            (cutoff, *filt_params),
+        ).fetchall()
+        source_rows = gconn.execute(
+            "SELECT DISTINCT COALESCE(NULLIF(source, ''), 'proxy') AS src"
+            f" FROM quota_events WHERE ts >= ? AND {filt_sql} ORDER BY src",
+            (cutoff, *filt_params),
         ).fetchall()
 
         windows = _provider_1h_windows(gconn, active_cfg, now)
         for sub_name, sub in active_cfg.subscriptions.items():
-            windows.extend(_subscription_windows(gconn, sub_name, sub, now))
+            windows.extend(_subscription_windows(gconn, sub_name, sub, now, active_cfg))
 
     totals = {
         "requests": int(tot_row["reqs"]),
@@ -454,7 +478,8 @@ def usage_report(
         "group_by": group_by,
         "totals": totals,
         "breakdown": breakdown,
+        "sources": [str(r["src"]) for r in source_rows],
         "windows": windows,
         "rate_limits": get_rate_limit_snapshots(),
-        "runaway_alerts": detect_runaway_loops(),
+        "runaway_alerts": detect_runaway_loops(cfg=active_cfg),
     }

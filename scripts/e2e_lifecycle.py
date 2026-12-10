@@ -693,6 +693,83 @@ def phase5_receipts_and_prune(ctx: Ctx, captures: Path) -> None:
     rec.check(p, "history prune --older-than all clears captures", pruned.rc == 0 and cleared, short(pruned.out, 90))
     rec.check(p, "history prune keeps hooks.log", hooks_log.is_file())
     (ctx.home / "config.toml").unlink(missing_ok=True)  # restore the default (reachable-Ollama) global config
+    phase5_a2_contracts(ctx)
+
+
+def phase5_a2_contracts(ctx: Ctx) -> None:
+    """Phase A2: scope-separated status, 0-network models probe, MCP UI contract, cooldown-free resume."""
+    p, rec, repo = "P5 edge cases", ctx.rec, ctx.repo
+    status_obj = run(ctx, ["status", "--json", "--path", str(repo)]).json()
+    roi = status_obj.get("roi") if isinstance(status_obj, dict) else None
+    roi_keys = (
+        "local_tokens",
+        "cloud_tokens",
+        "offload_ratio",
+        "compression_tokens",
+        "cache_hits",
+        "cache_tokens_saved",
+        "est_cost_saved_usd",
+    )
+    legacy_ok = isinstance(roi, dict) and all(
+        isinstance(roi.get(k), (int, float)) and not isinstance(roi.get(k), bool) for k in roi_keys
+    )
+    a2_ok = (
+        isinstance(status_obj, dict)
+        and isinstance(status_obj.get("offload"), dict)
+        and isinstance(status_obj.get("models"), dict)
+        and bool((status_obj.get("models") or {}).get("active_profile"))
+        and isinstance(status_obj.get("proxy"), dict)
+        and isinstance((status_obj.get("handoff") or {}).get("hook_receipt"), dict)
+    )
+    rec.check(p, "status --json includes Phase A2 offload/models/hook_receipt + 7 roi keys", legacy_ok and a2_ok)
+
+    models_out = run(ctx, ["models", "--no-ollama", "--json", "--path", str(repo)]).json()
+    configured = models_out.get("configured") if isinstance(models_out, dict) else None
+    models_ok = (
+        isinstance(models_out, dict)
+        and models_out.get("reachable") is False
+        and isinstance(configured, dict)
+        and all(k in configured for k in ("router", "coder", "embed_model"))
+    )
+    rec.check(p, "models --no-ollama --json returns configured roles cleanly", models_ok)
+
+    before_cd = {
+        c.get("provider")
+        for c in ((status_obj or {}).get("active_cooldowns") or [])
+        if isinstance(c, dict) and c.get("provider")
+    }
+    with McpClient(ctx, repo) as mcp:
+        probe_res = mcp.tool("app_probe_models", {})
+        inv = (probe_res.structured or {}).get("models_inventory") if isinstance(probe_res.structured, dict) else None
+        rec.check(
+            p,
+            "MCP app_probe_models returns models_inventory",
+            not probe_res.is_error and isinstance(inv, dict) and isinstance(inv.get("configured"), dict),
+        )
+        prep_res = mcp.tool("app_prepare_resume", {})
+        after_cd = {
+            c.get("provider")
+            for c in (((prep_res.structured or {}).get("active_cooldowns")) or [])
+            if isinstance(c, dict) and c.get("provider")
+        }
+        rec.check(
+            p,
+            "MCP app_prepare_resume({}) creates zero unintended cooldowns",
+            not prep_res.is_error and after_cd == before_cd and bool((prep_res.structured or {}).get("resume_brief")),
+        )
+
+    asset_path = Path(__file__).resolve().parents[1] / "src" / "aiorch" / "mcp" / "assets" / "status_app.html"
+    if asset_path.is_file():
+        html = asset_path.read_text(encoding="utf-8")
+        low = html.lower()
+        asset_ok = (
+            asset_path.stat().st_size < 1_000_000
+            and low.startswith("<!doctype html>")
+            and "app_set_preset" in html
+            and "<select" not in low
+            and "<datalist" not in low
+        )
+        rec.check(p, "status_app.html respects MCP App bundle invariants", asset_ok, f"{asset_path.stat().st_size}B")
 
 
 def edge_degradation(ctx: Ctx, name: str, *, git_init: bool, commit: bool) -> None:

@@ -161,3 +161,46 @@ def test_rate_limit_header_extraction_and_snapshot(tmp_path: Path) -> None:
     record_rate_limit_snapshot("claude", **parsed)
     rep = usage_report(tmp_path)
     assert rep["rate_limits"]["claude"]["remaining_requests"] == 42
+
+
+def test_usage_report_empty_db_has_sources_and_excludes_local_ollama(tmp_path: Path) -> None:
+    empty_rep = usage_report(tmp_path)
+    assert empty_rep["sources"] == []
+
+    cfg = GlobalConfig(
+        providers={
+            "claude": ProviderConfig(adapter="anthropic", model="claude-sonnet-4-5", subscription="mixed_sub"),
+            "remote_ollama": ProviderConfig(
+                adapter="ollama", base_url="http://10.0.0.2:11434/v1", hourly_token_cap=100
+            ),
+        },
+        subscriptions={
+            "mixed_sub": SubscriptionConfig(providers=["claude", "remote_ollama"], window_1h_tokens=10_000),
+        },
+    )
+    # Seed legacy quota_events rows including local + remote_ollama under mixed_sub and a cloud row
+    with connect_global() as gconn:
+        now_iso = datetime.now(UTC).isoformat()
+        for idx, prov in enumerate(["local", "remote_ollama"]):
+            for _ in range(32):
+                gconn.execute(
+                    "INSERT INTO quota_events"
+                    " (ts, provider, prompt_tokens, completion_tokens, project, subscription, model, client_tag,"
+                    " est_cost_usd, source) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (now_iso, prov, 5000, 1000, f"local-{idx}", "mixed_sub", "qwen", "proxy", 0.0, "proxy"),
+                )
+        gconn.execute(
+            "INSERT INTO quota_events"
+            " (ts, provider, prompt_tokens, completion_tokens, project, subscription, model, client_tag,"
+            " est_cost_usd, source) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (now_iso, "claude", 1000, 500, "cloud-proj", "mixed_sub", "claude-sonnet-4-5", "cli", 0.01, "claude_code"),
+        )
+
+    rep = usage_report(tmp_path, cfg=cfg)
+    assert rep["totals"]["total_tokens"] == 1500
+    assert rep["totals"]["requests"] == 1
+    assert rep["sources"] == ["claude_code"]
+    assert rep["runaway_alerts"] == []
+    assert all(w["name"] != "remote_ollama" for w in rep["windows"])
+    sub_win = [w for w in rep["windows"] if w["name"] == "mixed_sub"]
+    assert len(sub_win) == 1 and sub_win[0]["used"] == 1500

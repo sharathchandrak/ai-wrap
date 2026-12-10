@@ -1,6 +1,6 @@
 # Architecture — ai-wrap
 
-> Stack preset: `python` · Updated for Phase A1 (deterministic-first offload, SQLite v3, pure-stdlib hook receipts).
+> Stack preset: `python` · Updated for Phase A1 & Phase A2 (deterministic offload, SQLite v3, scope-separated telemetry, partitioned cache v2, locked config, model pickers, 3-surface UI controls).
 > Human-owned: ai-wrap never overwrites this file after init. Keep it current —
 > every AI agent (any IDE, any provider) reads this first.
 
@@ -18,7 +18,7 @@ proxy (`ai-wrap[proxy]`) for API-key workloads.
 ai-wrap/
 ├── pyproject.toml                 # uv/hatchling metadata; core (4 deps) + optional [proxy] extra
 ├── docs/adr-001-unified-architecture.md
-├── docs/designs/                  # RFCs: verifiable-local-offload.md (umbrella), phase-a1-deterministic-offload.md
+├── docs/designs/                  # RFCs: verifiable-local-offload.md (umbrella), phase-a1-deterministic-offload.md, phase-a2-telemetry-ui-controls.md
 ├── .github/workflows/             # Cross-platform CI matrix + PyPI Trusted Publishing
 ├── src/aiorch/
 │   ├── cli.py / cli_monitors.py   # Typer CLI entrypoint (`ai-wrap`) + status/history/resume monitor commands
@@ -34,10 +34,10 @@ ai-wrap/
 │   │   ├── fidelity.py            #   deterministic overlay validators (path grounding, error signatures, polarity)
 │   │   ├── schemas.py / service.py#   Pydantic overlay schemas, budget trim, CompressionOutcome + run_hybrid_overlay
 │   │   └── diff_/log_compressor.py#   entrypoints (Ollama client in ollama_client.py)
-│   ├── cache/                     # Zero-dep SQLite cosine Q&A cache (nomic-embed-text, HEAD-scoped)
-│   ├── telemetry/                 # SQLite WAL (schema v3): repo request_log/compression_runs/savings_daily + global quotas; usage.py, history.py
-│   ├── mcp/                       # Zero-dep JSON-RPC 2.0 stdio server (18 tools, 5 resources, 1 prompt) + assets/status_app.html
-│   ├── system/                    # Cross-platform hardware probe, llmfit/builtin recommender, doctor, setup, IDE wiring
+│   ├── cache/                     # Zero-dep SQLite Q&A cache (schema v2: model/dim/prefix partitioned, offline exact match)
+│   ├── telemetry/                 # SQLite WAL (schema v3): repo request_log/compression_runs/savings_daily + cloud-only global quotas; usage.py, history.py
+│   ├── mcp/                       # Zero-dep JSON-RPC 2.0 stdio server (25 tools: 18 model-facing + 7 app-only, 5 resources, 1 prompt) + assets/status_app.html
+│   ├── system/                    # Hardware probe, recommender, doctor, setup, IDE wiring, on-demand 2s models registry (models.py)
 │   ├── router/                    # Heuristic + @tag + resident-aware 6 GB VRAM triage (for [proxy])
 │   └── proxy/                     # Optional FastAPI localhost proxy, OpenAI + Anthropic /v1/messages ingress, dashboard
 ├── scripts/                       # OS bootstrap installers (install.sh, install.ps1) + e2e_lifecycle.py
@@ -78,6 +78,24 @@ ai-wrap/
 Implementation status: **Phase A1 implemented** (see `docs/designs/phase-a1-deterministic-offload.md`). Wired into `compress diff|log` (`--deterministic`), `handoff generate`, `resume --distill`, `ai-wrap check` / MCP `run_tier0` (failure skeleton + single capture + `capture_path`), and MCP `compress_diff|compress_log` (`deterministic` arg). Phases A2 (telemetry UI, cache partitioning, config locking, model pickers), A3 (`llama-server` backend) and Spine B (distribution) are planned in separate design docs.
 
 **Local state added by Phase A1:** `compression_runs` schema v3 (additive `NOT NULL DEFAULT` columns `mode`, `fidelity_status`, `raw_est_tokens`, `emitted_est_tokens`, `net_tokens_saved`, `fidelity_warning`; lock-guarded `BEGIN IMMEDIATE` migration, rollback-safe to v0.8.5); `ai-wrap history prune` also clears `savings_daily` and `.ai-context/local/logs/captures/` (never `hooks.log`); pure-stdlib hooks write a non-clobbering dual-slot receipt `.ai-context/local/last_hook.json` (`session_start`, `stop`).
+
+## Telemetry, Cache & Model Controls (Phase A2)
+
+```text
+  status_report() [0 network / 0 GPU subprocesses]
+    ├── telemetry/db.py:collect_repo_metrics() --> offload.repo (Tokens Kept Out of Cloud, Checks, Cache)
+    ├── telemetry/usage.py (local excluded)    --> offload.global (Tracked Cloud 24h | "Not tracked")
+    ├── legacy projection                      --> roi (all 7 numeric keys preserved)
+    ├── state/last_hook.json                   --> handoff.hook_receipt.session_start
+    └── config.toml + resolve_ollama_url()     --> models (active_profile, router, coder, heavy, embed_model)
+
+  On-Demand Model Control (CLI `ai-wrap models [set]` + MCP `app_probe_models` / `app_set_models`)
+    └── system/models.py (2s timeout, /api/ps short-circuit)
+          ├── config.toml updated via thread lock + bounded file_lock (preserving global default_profile)
+          └── cache/semantic.py (schema v2: partitioned by (namespace, head_sha, model, dim, prefix_scheme))
+```
+
+Implementation status: **Phase A2 implemented** (`docs/designs/phase-a2-telemetry-ui-controls.md`). Three-surface UI updates (Antigravity MCP App in-DOM chip pickers + `#handoff-drawer`, VS Code native `<select>` pickers + non-clobbering poll isolation + `kept local` bar, Proxy `/dashboard` per-request nonced HTTP CSP + `Cache-Control: no-store`). Future phases remain planned/deferred in separate docs: **Phase A3** (`llama-server` / OpenAI-compatible runtime + split `embed_base_url`) and **Spine B** (Marketplace/Open VSX `.vsix` releases, `AGENTS.md`, `README.md`).
 
 ## Conventions
 

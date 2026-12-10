@@ -10,7 +10,9 @@ import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal
 
+from aiorch.compress.ollama_client import canonical_ollama_tag
 from aiorch.system.probe import MachineReport
 
 LlmfitRunner = Callable[[list[str]], str | None]
@@ -137,15 +139,20 @@ def map_hf_to_ollama_tag(name: str, explicit_tag: str = "") -> str | None:
     return None
 
 
+def catalog_suggestions(role: Literal["router", "coder", "embed", "embed_model"]) -> list[dict[str, object]]:
+    """Return curated catalog entries for ``router``, ``coder``, or ``embed`` / ``embed_model``."""
+    key = "embed" if role == "embed_model" else role
+    if key not in _BUILTIN_CATALOG:
+        raise ValueError(f"Unsupported model role: {role!r}")
+    return [
+        {"tag": tag, "est_size_gb": size_gb, "score": score, "note": note}
+        for tag, size_gb, score, note in _BUILTIN_CATALOG[key]
+    ]
+
+
 def _is_installed(tag: str, installed_names: set[str]) -> bool:
-    if tag in installed_names:
-        return True
-    base = tag.split(":", 1)[0]
-    if ":" not in tag and f"{tag}:latest" in installed_names:
-        return True
-    if tag.endswith(":latest") and base in installed_names:
-        return True
-    return False
+    canon = canonical_ollama_tag(tag)
+    return canon in {canonical_ollama_tag(name) for name in installed_names}
 
 
 def query_llmfit(role: str, *, binary: list[str], runner: LlmfitRunner | None = None) -> list[dict]:

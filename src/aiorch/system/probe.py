@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from aiorch.compress.ollama_client import OllamaClient, OllamaError
-from aiorch.config import GlobalConfig, global_home, load_global_config
+from aiorch.config import GlobalConfig, global_home, load_global_config, resolve_ollama_url
 
 CommandRunner = Callable[[list[str]], str | None]
 WhichFn = Callable[[str], str | None]
@@ -206,7 +206,7 @@ def _detect_windows_registry_gpus(run: CommandRunner) -> list[GpuInfo]:
         "{4d36e968-e325-11ce-bfc1-08002be10318}\\0*' -ErrorAction SilentlyContinue | "
         "ForEach-Object { $n = $_.DriverDesc; $q = $_.'HardwareInformation.qwMemorySize'; "
         "$a = $_.'HardwareInformation.MemorySize'; "
-        "if ($n -and $q) { \"$n|$q\" } elseif ($n -and $a) { \"$n|$a\" } }"
+        'if ($n -and $q) { "$n|$q" } elseif ($n -and $a) { "$n|$a" } }'
     )
     out = run(["powershell", "-NoProfile", "-Command", ps])
     gpus: list[GpuInfo] = []
@@ -290,7 +290,7 @@ def _install_commands(sys_name: str) -> dict[str, str]:
         return {
             "ollama": "winget install --exact --id Ollama.Ollama",
             "llmfit": "winget install --exact --id AlexsJones.llmfit",
-            "uv": "powershell -ExecutionPolicy ByPass -c \"irm https://astral.sh/uv/install.ps1 | iex\"",
+            "uv": 'powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"',
         }
     if sys_name == "Darwin":
         return {
@@ -315,10 +315,7 @@ def _cloud_keys_present(env: Mapping[str, str]) -> dict[str, bool]:
                 k, _, v = ln.partition("=")
                 if v.strip():
                     file_keys.add(k.strip())
-    return {
-        key: bool(env.get(key)) or (key in file_keys)
-        for key in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY")
-    }
+    return {key: bool(env.get(key)) or (key in file_keys) for key in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY")}
 
 
 def _cline_settings_path(home: Path, sys_name: str, *, explicit_home: bool = False) -> Path:
@@ -402,13 +399,8 @@ def detect_ides(
     ]
 
 
-def _resolve_ollama_url(cfg: GlobalConfig, env: Mapping[str, str]) -> str:
-    env_host = (env.get("OLLAMA_HOST") or "").strip()
-    if cfg.ollama.base_url == "http://localhost:11434" and env_host:
-        if env_host.startswith(("http://", "https://")):
-            return env_host.rstrip("/")
-        return f"http://{env_host.rstrip('/')}"
-    return cfg.ollama.base_url.rstrip("/")
+def _resolve_ollama_url(cfg: GlobalConfig | None = None, env: Mapping[str, str] | None = None) -> str:
+    return resolve_ollama_url(cfg, env)
 
 
 def probe_ollama(
@@ -460,9 +452,7 @@ def probe_machine(
     git_out = run(["git", "--version"]) if tools["git"] else None
     git_ver = git_out.strip() if git_out else None
 
-    proxy_ok = (
-        importlib.util.find_spec("fastapi") is not None and importlib.util.find_spec("uvicorn") is not None
-    )
+    proxy_ok = importlib.util.find_spec("fastapi") is not None and importlib.util.find_spec("uvicorn") is not None
     ollama_url = _resolve_ollama_url(active_cfg, env_map)
     ollama_status = probe_ollama(
         ollama_url,

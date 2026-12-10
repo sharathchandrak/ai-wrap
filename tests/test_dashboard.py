@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from aiorch.config import load_global_config
@@ -38,3 +39,23 @@ def test_cooldown_clear_endpoint(tmp_path: Path) -> None:
     assert resp.json() == {"ok": True, "provider": "claude", "cleared": True}
     assert get_cooldown(tmp_path, "claude") is None
     assert client.post("/api/cooldowns/claude/clear").json()["cleared"] is False
+
+
+def test_dashboard_emits_per_request_nonced_csp_and_no_store(tmp_path: Path) -> None:
+    client, _ = _client(tmp_path, {"local": _ok_json}, _cfg())
+    first = client.get("/dashboard")
+    second = client.get("/dashboard")
+    assert first.status_code == 200 and second.status_code == 200
+    assert first.headers.get("cache-control") == "no-store"
+    csp1 = first.headers.get("content-security-policy", "")
+    csp2 = second.headers.get("content-security-policy", "")
+    assert "default-src 'none'" in csp1
+    assert "connect-src 'self'" in csp1
+    assert "frame-ancestors 'none'" in csp1
+    m1 = re.search(r"script-src 'nonce-([^']+)'", csp1)
+    m2 = re.search(r"script-src 'nonce-([^']+)'", csp2)
+    assert m1 is not None and m2 is not None
+    nonce1, nonce2 = m1.group(1), m2.group(1)
+    assert nonce1 != nonce2
+    assert f'<script nonce="{nonce1}">' in first.text
+    assert "__CSP_NONCE__" not in first.text

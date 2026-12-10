@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Spine A Phase A1 (deterministic-first verifiable offload) is implemented and verified; plan Phase A2.",
+  "current_objective": "Completed and verified Spine A Phase A2 (Stages 1-3: scope-separated telemetry, partitioned semantic cache v2, locked config, on-demand model registry/CLI/MCP controls, and 3-surface UI clarity/CSP updates).",
   "guardrails": [],
   "completed_steps": [
     {
@@ -106,21 +106,38 @@
   ],
   "active_working_set": [
     {
-      "path": "docs/designs/verifiable-local-offload.md",
-      "purpose": "Umbrella RFC: Phase A2/A3/Spine B roadmap"
+      "path": "docs/designs/phase-a2-telemetry-ui-controls.md",
+      "purpose": "Phase A2 technical design doc — Stages 1-2 Complete, moving to Stage 3"
     },
     {
-      "path": "docs/designs/phase-a1-deterministic-offload.md",
-      "purpose": "Implemented Phase A1 design + progress tracker"
+      "path": "src/aiorch/system/models.py",
+      "purpose": "Stage 2 Complete (100% branch coverage): fast 2s fail-open probe_local_models & switch_profile_models"
+    },
+    {
+      "path": "src/aiorch/cli_monitors.py",
+      "purpose": "Stage 2 Complete: ai-wrap models & models set CLI with JSON error envelopes"
+    },
+    {
+      "path": "src/aiorch/mcp/tools.py",
+      "purpose": "Stage 2 Complete: app_probe_models & allowlisted app_set_models + offload text summary"
+    },
+    {
+      "path": "ui/mcp-app/src/app.ts",
+      "purpose": "Stage 3 target: in-DOM 3-role chip pickers, #handoff-drawer, scope taxonomy & poll isolation"
     }
   ],
   "known_issues": [],
-  "next_action": "Kick off the Phase A2 design doc (additive offload telemetry in status_report, UI overhaul across MCP App/VS Code/proxy dashboard, embedding-model-partitioned semantic cache, global config locking, model pickers). Phase A3 (llama-server) and Spine B follow as separate docs. Phase A1 is committed locally as 87540cd (not pushed).",
+  "next_action": "Confirm with user whether to commit and push Phase A2 (keeping .vscode/ untracked) before drafting Phase A3 (llama-server / OpenAI-compatible runtime + split embed_base_url) and Spine B.",
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "87540cde4b65f99bac88b76b518acfa351365246",
+  "head_sha": "7da674c0f1003fd3d295994c013484a17dbe54dc",
   "recent_commits": [
+    {
+      "sha": "7da674c",
+      "subject": "docs(context): refresh handoff after Phase A1 commit",
+      "date": "2026-12-10"
+    },
     {
       "sha": "87540cd",
       "subject": "feat: implement Phase A1 deterministic-first verifiable offload",
@@ -140,18 +157,165 @@
       "sha": "cc02e51",
       "subject": "chore: release v0.8.4 — rename MCP App aux pane title to ai-wrap",
       "date": "2026-12-10"
-    },
-    {
-      "sha": "9fea123",
-      "subject": "chore: rename MCP App aux pane title to ai-wrap",
-      "date": "2026-12-10"
     }
   ],
   "working_tree_changes": [
     {
+      "status": " M",
+      "path": ".ai-context/ARCHITECTURE.md"
+    },
+    {
+      "status": " M",
+      "path": ".ai-context/DECISIONS.md"
+    },
+    {
+      "status": " M",
+      "path": "docs/designs/verifiable-local-offload.md"
+    },
+    {
+      "status": " M",
+      "path": "extensions/vscode/src/dashboard.ts"
+    },
+    {
+      "status": " M",
+      "path": "extensions/vscode/src/extension.ts"
+    },
+    {
+      "status": " M",
+      "path": "scripts/e2e_lifecycle.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/cache/semantic.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/cli.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/cli_monitors.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/compress/ollama_client.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/compress/service.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/config.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/mcp/assets/status_app.html"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/mcp/tools.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/proxy/app.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/proxy/dashboard.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/proxy/engine.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/status.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/system/probe.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/system/recommender.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/system/wizard.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/telemetry/db.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/telemetry/usage.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/conftest.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_cache.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_cli.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_config.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_dashboard.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_mcp_server.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_proxy_app.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_telemetry.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_usage_monitor.py"
+    },
+    {
+      "status": " M",
+      "path": "ui/mcp-app/src/app.ts"
+    },
+    {
+      "status": " M",
+      "path": "ui/mcp-app/src/template.html"
+    },
+    {
       "status": "??",
       "path": ".vscode/"
+    },
+    {
+      "status": "??",
+      "path": "docs/designs/phase-a2-telemetry-ui-controls.md"
+    },
+    {
+      "status": "??",
+      "path": "src/aiorch/system/models.py"
+    },
+    {
+      "status": "??",
+      "path": "tests/test_models.py"
+    },
+    {
+      "status": "??",
+      "path": "tests/test_status.py"
     }
   ],
-  "updated_at": "2026-12-10T15:07:07.735546Z"
+  "updated_at": "2026-12-10T17:21:57.293171Z"
 }

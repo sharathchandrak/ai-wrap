@@ -4,9 +4,11 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from aiorch.config import ProviderConfig
 from aiorch.status import roi_metrics, status_report
 from aiorch.telemetry.db import (
     RunMetrics,
+    collect_repo_metrics,
     connect,
     connect_global,
     daily_savings,
@@ -18,6 +20,7 @@ from aiorch.telemetry.db import (
     record_tier0_run,
     roi_summary,
     set_runtime_state,
+    usage_ratio,
     window_usage,
 )
 
@@ -239,3 +242,40 @@ def test_reopening_an_up_to_date_db_in_a_fresh_process_cache_skips_migration(tmp
     with connect(tmp_path) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
         assert conn.execute("SELECT COUNT(*) FROM compression_runs").fetchone()[0] == 1
+
+
+def test_local_requests_excluded_from_quota_events_and_usage_ratio(tmp_path: Path) -> None:
+    record_request(tmp_path, provider="local", status=200, prompt_tokens=200, completion_tokens=50)
+    record_request(
+        tmp_path,
+        provider="remote_ollama",
+        status=200,
+        prompt_tokens=300,
+        completion_tokens=100,
+        local_providers={"local", "remote_ollama"},
+    )
+    assert window_usage(tmp_path, "local") == (0, 0)
+    assert window_usage(tmp_path, "remote_ollama") == (0, 0)
+    assert usage_ratio(tmp_path, "local", ProviderConfig(adapter="ollama", hourly_request_cap=5)) == 0.0
+    assert usage_ratio(tmp_path, "remote_ollama", ProviderConfig(adapter="ollama", hourly_token_cap=10)) == 0.0
+
+    snap = collect_repo_metrics(tmp_path, {"local", "remote_ollama"})
+    assert snap["local_proxy_tokens"] == 650
+    assert snap["cloud_proxy_tokens"] == 0
+    assert snap["proxy_offload_ratio"] == 1.0
+
+
+def test_record_run_credits_net_tokens_saved_into_savings_daily(tmp_path: Path) -> None:
+    record_run(
+        tmp_path,
+        RunMetrics(
+            kind="diff",
+            model="m",
+            prompt_tokens=500,
+            eval_tokens=200,
+            raw_est_tokens=1000,
+            net_tokens_saved=800,
+        ),
+    )
+    assert daily_savings(tmp_path)[0]["compression_tokens"] == 800
+    assert collect_repo_metrics(tmp_path)["compression_local_compute_tokens"] == 700

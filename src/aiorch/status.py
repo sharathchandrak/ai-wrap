@@ -1,20 +1,32 @@
-"""Shared local status/ROI aggregation.
+"""Shared local status/offload/ROI aggregation.
 
 Single source for MCP ``get_status``, the dashboard ``/api/status`` endpoint,
-and (later) a status-bar extension. Local data only; no cloud calls.
+CLI ``status``, and IDE extensions. Local data only; zero network or subprocess calls.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from aiorch import __version__
-from aiorch.config import GlobalConfig, load_global_config
+from aiorch.cache.semantic import prefix_scheme_for_model
+from aiorch.compress.ollama_client import canonical_ollama_tag
+from aiorch.compress.service import resolve_active_profile
+from aiorch.config import (
+    GlobalConfig,
+    ModelProfile,
+    is_local_adapter,
+    load_global_config,
+    local_provider_names,
+    resolve_ollama_url,
+)
 from aiorch.state import gitinfo
 from aiorch.state.brief import load_last_verification
 from aiorch.state.context_budget import analyze_context_budget
-from aiorch.state.store import StateError, load_state
+from aiorch.state.store import LOCAL_DIR, StateError, context_dir, load_state
 from aiorch.telemetry.db import (
+    collect_repo_metrics,
     connect,
     daily_savings,
     db_path,
@@ -27,55 +39,62 @@ from aiorch.telemetry.db import (
 from aiorch.telemetry.usage import usage_report
 
 
-def roi_metrics(
-    root: Path, cost_per_mtok: float = 3.0, *, local_providers: set[str] | None = None
-) -> dict:
-    """Offload ratio + token/cost savings.
-
-    ``est_cost_saved_usd`` treats locally-handled tokens as cloud tokens not
-    spent, priced at ``cost_per_mtok`` per million (heuristic, configurable).
-    """
-    empty = {
-        "local_tokens": 0,
-        "cloud_tokens": 0,
-        "offload_ratio": 0.0,
-        "compression_tokens": 0,
-        "cache_hits": 0,
-        "cache_tokens_saved": 0,
-        "est_cost_saved_usd": 0.0,
-    }
-    if not db_path(root).exists():
-        return empty
-    providers = sorted({"local"} | (local_providers or set()))
-    placeholders = ",".join("?" for _ in providers)
-    with connect(root) as conn:
-        row = conn.execute(
-            f"SELECT COALESCE(SUM(CASE WHEN provider IN ({placeholders})"
-            " THEN prompt_tokens + completion_tokens ELSE 0 END), 0) AS local,"
-            " COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total"
-            " FROM request_log WHERE status = 200",
-            providers,
-        ).fetchone()
-        crow = conn.execute(
-            "SELECT COALESCE(SUM(prompt_tokens + eval_tokens), 0) AS t FROM compression_runs WHERE status = 'ok'"
-        ).fetchone()
-        drow = conn.execute(
-            "SELECT COALESCE(SUM(cache_hits), 0) AS hits, COALESCE(SUM(cache_tokens_saved), 0) AS saved"
-            " FROM savings_daily"
-        ).fetchone()
-    local = int(row["local"])
-    total = int(row["total"])
-    compression = int(crow["t"])
-    cache_hits = int(drow["hits"])
-    cache_saved = int(drow["saved"])
+def _project_roi(snap: dict[str, int | float | None], cost_per_mtok: float) -> dict:
+    local = int(snap["local_proxy_tokens"] or 0)
+    cloud = int(snap["cloud_proxy_tokens"] or 0)
+    comp_net = int(snap["compression_net_tokens_saved"] or 0)
+    comp_legacy = int(snap["compression_legacy_tokens"] or 0)
+    cache_hits = int(snap["cache_hits"] or 0)
+    cache_saved = int(snap["cache_tokens_saved"] or 0)
+    ratio = snap["proxy_offload_ratio"]
+    kept_out = comp_net + cache_saved + local
     return {
         "local_tokens": local,
-        "cloud_tokens": total - local,
-        "offload_ratio": round(local / total, 3) if total else 0.0,
-        "compression_tokens": compression,
+        "cloud_tokens": cloud,
+        "offload_ratio": float(ratio) if ratio is not None else 0.0,
+        "compression_tokens": comp_net + comp_legacy,
         "cache_hits": cache_hits,
         "cache_tokens_saved": cache_saved,
-        "est_cost_saved_usd": round((local + compression + cache_saved) / 1_000_000 * cost_per_mtok, 4),
+        "est_cost_saved_usd": round((kept_out + comp_legacy) / 1_000_000 * cost_per_mtok, 4),
+    }
+
+
+def roi_metrics(root: Path, cost_per_mtok: float = 3.0, *, local_providers: set[str] | None = None) -> dict:
+    """Offload ratio + token/cost savings (canonical projection compatible with legacy clients)."""
+    snap = collect_repo_metrics(root, local_providers=local_providers)
+    return _project_roi(snap, cost_per_mtok)
+
+
+def _build_offload_block(snap: dict[str, int | float | None], usage_24h: dict) -> dict[str, object]:
+    comp_net = int(snap["compression_net_tokens_saved"] or 0)
+    cache_saved = int(snap["cache_tokens_saved"] or 0)
+    local_proxy = int(snap["local_proxy_tokens"] or 0)
+    totals = usage_24h["totals"]
+    cloud_tracked = bool(
+        int(totals.get("requests") or 0) > 0
+        or int(totals.get("total_tokens") or 0) > 0
+        or float(totals.get("est_cost_usd") or 0.0) > 0.0
+    )
+    return {
+        "repo": {
+            "tokens_kept_out_of_cloud": comp_net + cache_saved + local_proxy,
+            "compression_runs": int(snap["compression_runs"] or 0),
+            "compression_net_tokens_saved": comp_net,
+            "compression_local_compute_tokens": int(snap["compression_local_compute_tokens"] or 0),
+            "tier0_runs": int(snap["tier0_runs"] or 0),
+            "cache_hits": int(snap["cache_hits"] or 0),
+            "cache_tokens_saved": cache_saved,
+            "local_proxy_tokens": local_proxy,
+            "cloud_proxy_tokens": int(snap["cloud_proxy_tokens"] or 0),
+            "proxy_offload_ratio": snap["proxy_offload_ratio"],
+        },
+        "global": {
+            "cloud_tracked": cloud_tracked,
+            "cloud_24h_tokens": int(totals.get("total_tokens") or 0),
+            "cloud_24h_requests": int(totals.get("requests") or 0),
+            "cloud_24h_cost_usd": float(totals.get("est_cost_usd") or 0.0),
+            "cloud_sources": list(usage_24h.get("sources") or []),
+        },
     }
 
 
@@ -94,35 +113,46 @@ def recent_activity(root: Path, limit: int = 10) -> dict:
         compressions = [
             dict(r)
             for r in conn.execute(
-                "SELECT ts, kind, model, status, prompt_tokens, eval_tokens, ttft_ms, total_ms"
+                "SELECT ts, kind, model, status, prompt_tokens, eval_tokens, ttft_ms, total_ms,"
+                " mode, fidelity_status, raw_est_tokens, emitted_est_tokens, net_tokens_saved"
                 " FROM compression_runs ORDER BY id DESC LIMIT 5"
             )
         ]
     return {"requests": requests, "compressions": compressions}
 
 
-def status_report(root: Path, cfg: GlobalConfig | None = None) -> dict:
-    cfg = cfg or load_global_config()
+def _read_hook_receipt(root: Path) -> dict | None:
+    path = context_dir(root) / LOCAL_DIR / "last_hook.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _build_providers(root: Path, cfg: GlobalConfig, coder_model: str, active_cooldowns: list[dict]) -> dict[str, dict]:
     providers: dict[str, dict] = {}
-    local_providers: set[str] = {"local"}
     for name, p in cfg.providers.items():
-        if p.adapter == "ollama":
-            local_providers.add(name)
-        requests, tokens = window_usage(root, name)
+        if is_local_adapter(p.adapter):
+            ratio, requests, tokens = 0.0, 0, 0
+        else:
+            requests, tokens = window_usage(root, name)
+            ratio = round(usage_ratio(root, name, p), 3)
         providers[name] = {
             "model": p.model,
             "cooldown_until": get_cooldown(root, name),
-            "usage_ratio": round(usage_ratio(root, name, p), 3),
+            "usage_ratio": ratio,
             "caps": {"hourly_requests": p.hourly_request_cap, "hourly_tokens": p.hourly_token_cap},
             "window": {"requests": requests, "tokens": tokens},
         }
     providers["local"] = {
-        "model": cfg.profile().coder,
+        "model": coder_model,
         "cooldown_until": get_cooldown(root, "local"),
         "usage_ratio": 0.0,
         "caps": {"hourly_requests": 0, "hourly_tokens": 0},
     }
-    active_cooldowns = list_active_cooldowns()
     for item in active_cooldowns:
         pname = item["provider"]
         if pname in providers:
@@ -137,19 +167,57 @@ def status_report(root: Path, cfg: GlobalConfig | None = None) -> dict:
                 "usage_ratio": 0.0,
                 "caps": {"hourly_requests": 0, "hourly_tokens": 0},
             }
+    return providers
+
+
+def _build_handoff(root: Path) -> dict | None:
     try:
         state = load_state(root)
         commits = gitinfo.commits_since(root, state.head_sha) if gitinfo.is_git_repo(root) else []
         active_provider = get_runtime_state(root, "active_provider") or state.active_provider
-        handoff = {
+        return {
             "objective": state.current_objective,
             "next_action": state.next_action,
             "active_provider": active_provider,
             "stale_commits": len(commits),
             "last_verification": load_last_verification(root),
+            "hook_receipt": _read_hook_receipt(root),
         }
     except StateError:
-        handoff = None
+        return None
+
+
+def _models_summary(cfg: GlobalConfig, profile_name: str, profile: ModelProfile, profile_source: str) -> dict:
+    canon_embed = canonical_ollama_tag(profile.embed_model)
+    return {
+        "active_profile": profile_name,
+        "profile_source": profile_source,
+        "router": profile.router,
+        "coder": profile.coder,
+        "heavy": profile.heavy,
+        "embed_model": profile.embed_model,
+        "ollama_base_url": resolve_ollama_url(cfg),
+        "cache_partition": {
+            "model": canon_embed,
+            "prefix_scheme": prefix_scheme_for_model(canon_embed),
+        },
+    }
+
+
+def status_report(
+    root: Path,
+    cfg: GlobalConfig | None = None,
+    *,
+    profile_override: str | None = None,
+) -> dict:
+    cfg = cfg or load_global_config()
+    local_providers = local_provider_names(cfg)
+    profile_name, profile, profile_source = resolve_active_profile(
+        root, global_cfg=cfg, profile_override=profile_override
+    )
+    active_cooldowns = list_active_cooldowns()
+    providers = _build_providers(root, cfg, profile.coder, active_cooldowns)
+    snap = collect_repo_metrics(root, local_providers=local_providers)
     usage_24h = usage_report(root, cfg=cfg, since="24h")
     ctx_budget = analyze_context_budget(root)
     return {
@@ -158,10 +226,15 @@ def status_report(root: Path, cfg: GlobalConfig | None = None) -> dict:
         "failover_threshold": cfg.routing.failover_threshold,
         "providers": providers,
         "active_cooldowns": active_cooldowns,
-        "roi": roi_metrics(root, cfg.dashboard.cost_per_mtok, local_providers=local_providers),
+        "roi": _project_roi(snap, cfg.dashboard.cost_per_mtok),
+        "offload": _build_offload_block(snap, usage_24h),
+        "models": _models_summary(cfg, profile_name, profile, profile_source),
+        "proxy": {
+            "has_cloud_providers": any(not is_local_adapter(p.adapter) for p in cfg.providers.values()),
+        },
         "daily_savings": daily_savings(root),
         "recent": recent_activity(root),
-        "handoff": handoff,
+        "handoff": _build_handoff(root),
         "usage_summary": {
             "totals_24h": usage_24h["totals"],
             "windows": usage_24h["windows"],

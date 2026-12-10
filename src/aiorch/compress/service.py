@@ -20,7 +20,16 @@ from aiorch.compress.schemas import (
     render_diff_brief,
     render_log_brief,
 )
-from aiorch.config import CompressionConfig, ModelProfile, RepoConfig, load_global_config, load_repo_config
+from aiorch.config import (
+    CompressionConfig,
+    ConfigError,
+    GlobalConfig,
+    ModelProfile,
+    RepoConfig,
+    load_global_config,
+    load_repo_config,
+    resolve_ollama_url,
+)
 from aiorch.state.store import context_dir
 from aiorch.telemetry.db import RunMetrics, record_run
 
@@ -54,12 +63,34 @@ class CompressionOutcome:
 
 
 def make_client() -> OllamaClient:
-    cfg = load_global_config().ollama
+    cfg = load_global_config()
     return OllamaClient(
-        cfg.base_url,
-        connect_timeout=cfg.connect_timeout_s,
-        read_timeout=cfg.read_timeout_s,
+        resolve_ollama_url(cfg),
+        connect_timeout=cfg.ollama.connect_timeout_s,
+        read_timeout=cfg.ollama.read_timeout_s,
     )
+
+
+def resolve_active_profile(
+    root: Path,
+    *,
+    global_cfg: GlobalConfig | None = None,
+    profile_override: str | None = None,
+) -> tuple[str, ModelProfile, Literal["repo", "global"]]:
+    """Fail-open profile resolution: override > repo config > global default."""
+    cfg = global_cfg or load_global_config()
+    if profile_override:
+        try:
+            return profile_override, cfg.profile(profile_override), "global"
+        except ConfigError:
+            return cfg.default_profile, cfg.profile(), "global"
+    try:
+        repo_cfg = load_repo_config(root)
+        if repo_cfg.profile:
+            return repo_cfg.profile, cfg.profile(repo_cfg.profile), "repo"
+    except ConfigError:
+        pass
+    return cfg.default_profile, cfg.profile(), "global"
 
 
 def active_profile(root: Path, *, profile_override: str | None = None) -> tuple[ModelProfile, RepoConfig]:

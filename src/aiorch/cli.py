@@ -501,7 +501,7 @@ def serve(
             f"[yellow]Warning:[/yellow] no .ai-context/ in {repo_root};"
             " handoff injection inactive until `ai-wrap init`."
         )
-    application = create_app(repo_root, global_cfg=cfg)
+    application = create_app(repo_root, profile_override=profile)
     console.print(f"[green]ai-wrap proxy[/green] listening on http://{bind_host}:{bind_port} (Ctrl+C to stop)")
     uvicorn.run(application, host=bind_host, port=bind_port, log_level="warning")
 
@@ -552,17 +552,23 @@ app.add_typer(cache_app, name="cache")
 def cache_stats_cmd(path: Path = typer.Option(Path("."), help="Repository root.")) -> None:
     """Show semantic cache entry count, hits, and active HEAD SHA."""
     s = cache_stats(path.resolve())
-    sha = s["current_head_sha"][:7] if s["current_head_sha"] else "n/a"
+    sha = str(s["current_head_sha"])[:7] if s["current_head_sha"] else "n/a"
     console.print(f"Entries: {s['entries']} | Total hits: {s['total_hits']} | HEAD: {sha}")
+    console.print(
+        f"Active partition: {s['active_model']} ({s['prefix_scheme']})"
+        f" — {s['active_partition_entries']} entries | Stale: {s['stale_entries']}"
+    )
 
 
 @cache_app.command("clear")
 def cache_clear_cmd(
     path: Path = typer.Option(Path("."), help="Repository root."),
     namespace: str | None = typer.Option(None, help="Only clear entries in this namespace."),
+    stale: bool = typer.Option(False, "--stale", help="Only delete entries from older commits."),
+    model: str | None = typer.Option(None, "--model", help="Only delete entries for this embedding model tag."),
 ) -> None:
     """Delete cached semantic Q&A entries for this repository."""
-    removed = clear_cache(path.resolve(), namespace=namespace)
+    removed = clear_cache(path.resolve(), namespace=namespace, stale_only=stale, model=model)
     console.print(f"[green]Cleared[/green] {removed} cache entr(ies).")
 
 

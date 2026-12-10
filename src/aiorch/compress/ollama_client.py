@@ -11,6 +11,7 @@ No cloud calls, ever. Local (or LAN/VPN) Ollama only.
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from collections.abc import Callable
@@ -46,6 +47,17 @@ class RunStats:
     prompt_tokens: int = 0
     eval_tokens: int = 0
     load_ms: int = 0
+
+
+def canonical_ollama_tag(model: str) -> str:
+    """Canonicalize bare Ollama model tags to ':latest' without mutating digests or .gguf filenames."""
+    clean = model.strip()
+    if not clean:
+        return ""
+    last = clean.rsplit("/", 1)[-1]
+    if last and ":" not in last and "@" not in last and not last.lower().endswith(".gguf"):
+        return f"{clean}:latest"
+    return clean
 
 
 @dataclass
@@ -120,17 +132,25 @@ class OllamaClient:
             raise self._offline("cannot connect") from exc
         except httpx.TimeoutException as exc:
             raise self._offline("connection timed out") from exc
+        except httpx.HTTPError as exc:
+            raise self._offline(f"HTTP error calling /api/tags: {exc}") from exc
         if resp.status_code != 200:
             raise self._offline(f"/api/tags returned HTTP {resp.status_code}")
         try:
             data = resp.json()
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:
             raise OllamaError(f"Unexpected non-JSON /api/tags response from {self.base_url}: {exc}") from exc
-        return sorted({str(m.get("name", "")) for m in data.get("models", []) if m.get("name")})
+        models = data.get("models") if isinstance(data, dict) else None
+        if not isinstance(models, list):
+            raise OllamaError(f"Unexpected /api/tags payload from {self.base_url}.")
+        return sorted(
+            {str(m["name"]) for m in models if isinstance(m, dict) and isinstance(m.get("name"), str) and m.get("name")}
+        )
 
     def ensure_model(self, model: str) -> None:
-        names = set(self.list_models())
-        if model not in names and f"{model}:latest" not in names:
+        canon = canonical_ollama_tag(model)
+        names = {canonical_ollama_tag(name) for name in self.list_models()}
+        if canon not in names:
             raise ModelNotFoundError(f"Model '{model}' is not pulled on {self.base_url}. Run: ollama pull {model}")
 
     def pull_model(
@@ -177,13 +197,18 @@ class OllamaClient:
             raise self._offline("cannot connect") from exc
         except httpx.TimeoutException as exc:
             raise self._offline("connection timed out") from exc
+        except httpx.HTTPError as exc:
+            raise self._offline(f"HTTP error calling /api/ps: {exc}") from exc
         if resp.status_code != 200:
             return set()
         try:
             data = resp.json()
-        except ValueError:
+        except (ValueError, TypeError):
             return set()
-        return {m.get("name", "") for m in data.get("models", []) if m.get("name")}
+        models = data.get("models") if isinstance(data, dict) else None
+        if not isinstance(models, list):
+            return set()
+        return {str(m["name"]) for m in models if isinstance(m, dict) and isinstance(m.get("name"), str) and m["name"]}
 
     def _read_stream_chunks(
         self, resp: httpx.Response, model: str, start: float
@@ -332,15 +357,31 @@ class OllamaClient:
             raise self._offline("cannot connect") from exc
         except httpx.TimeoutException as exc:
             raise self._offline("embedding request timed out") from exc
+        except httpx.HTTPError as exc:
+            raise self._offline(f"HTTP error calling /api/embed: {exc}") from exc
         if resp.status_code == 404:
             raise ModelNotFoundError(f"Model '{model}' not found on {self.base_url}. Run: ollama pull {model}")
         if resp.status_code != 200:
             raise OllamaError(f"Ollama /api/embed returned HTTP {resp.status_code}: {resp.text[:300]}")
         try:
             data = resp.json()
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:
             raise OllamaError(f"Invalid JSON from Ollama /api/embed: {exc}") from exc
-        embeddings = data.get("embeddings")
+        embeddings = data.get("embeddings") if isinstance(data, dict) else None
         if not isinstance(embeddings, list) or not embeddings:
             raise OllamaError("Ollama /api/embed response missing 'embeddings' list.")
-        return [[float(x) for x in vec] for vec in embeddings]
+        return [_validate_float_vec(vec) for vec in embeddings]
+
+
+def _validate_float_vec(vec: object) -> list[float]:
+    if not isinstance(vec, list) or not vec:
+        raise OllamaError("Ollama /api/embed returned an invalid or empty vector.")
+    out: list[float] = []
+    for item in vec:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            raise OllamaError("Ollama /api/embed returned a non-numeric vector element.")
+        val = float(item)
+        if not math.isfinite(val):
+            raise OllamaError("Ollama /api/embed returned a non-finite vector element.")
+        out.append(val)
+    return out

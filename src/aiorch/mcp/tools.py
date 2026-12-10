@@ -34,6 +34,7 @@ from aiorch.state.store import (
 )
 from aiorch.state.tier0 import available_checks, run_check
 from aiorch.status import status_report
+from aiorch.system.models import probe_local_models, switch_profile_models
 from aiorch.system.probe import probe_machine
 from aiorch.system.wizard import build_doctor_checks
 from aiorch.telemetry.db import clear_cooldown, set_cooldown
@@ -241,6 +242,8 @@ def _cache_lookup(root: Path, args: dict) -> str:
             "score": match.score,
             "head_sha": match.head_sha,
             "hits": match.hits,
+            "match_type": match.match_type,
+            "model": match.model,
         },
         indent=2,
     )
@@ -264,14 +267,21 @@ def _read_app_html() -> str:
 def _status_tool_result(root: Path, note: str = "") -> ToolResult:
     report = status_report(root)
     handoff = report.get("handoff") or {}
-    roi = report.get("roi") or {}
-    offload_pct = round(float(roi.get("offload_ratio", 0.0)) * 100, 1)
-    saved = float(roi.get("est_cost_saved_usd", 0.0))
+    offload = report.get("offload") or {}
+    repo_off = offload.get("repo") or {}
+    glob_off = offload.get("global") or {}
+    kept = int(repo_off.get("tokens_kept_out_of_cloud") or 0)
+    if glob_off.get("cloud_tracked"):
+        cloud_tok = int(glob_off.get("cloud_24h_tokens") or 0)
+        cloud_cost = float(glob_off.get("cloud_24h_cost_usd") or 0.0)
+        cloud_status = f"{cloud_tok:,}t (${cloud_cost:.4f})"
+    else:
+        cloud_status = "not_tracked"
     parts = [
         f"ai-wrap v{report.get('version', '?')}",
         f"preset={report.get('preset', '?')}",
-        f"offload={offload_pct}%",
-        f"saved=${saved:.4f}",
+        f"kept_local={kept:,}t",
+        f"cloud={cloud_status}",
     ]
     if handoff:
         parts.append(f"stale_commits={handoff.get('stale_commits', 0)}")
@@ -281,6 +291,46 @@ def _status_tool_result(root: Path, note: str = "") -> ToolResult:
     if note:
         summary = f"{note}\n{summary}"
     return ToolResult(text=summary, structured_content=report)
+
+
+_MODEL_SET_KEYS = {"path", "profile", "router", "coder", "embed_model"}
+
+
+def _app_probe_models(root: Path) -> ToolResult:
+    inventory = probe_local_models(root)
+    summary = (
+        f"Profile={inventory['active_profile']} | Ollama={inventory['ollama_base_url']}"
+        f" ({'reachable' if inventory['reachable'] else 'offline'})"
+    )
+    return ToolResult(text=summary, structured_content={"models_inventory": inventory})
+
+
+def _app_set_models(root: Path, args: dict) -> ToolResult:
+    unknown = sorted(set(args) - _MODEL_SET_KEYS)
+    if unknown:
+        raise ValueError(f"Unsupported argument(s) for app_set_models: {', '.join(unknown)}")
+    parsed: dict[str, str | None] = {}
+    for key in ("profile", "router", "coder", "embed_model"):
+        val = args.get(key)
+        if val is not None and not isinstance(val, str):
+            raise ValueError(f"Argument '{key}' must be a string.")
+        parsed[key] = val
+    switch_res = switch_profile_models(
+        root,
+        profile_name=parsed["profile"],
+        router=parsed["router"],
+        coder=parsed["coder"],
+        embed_model=parsed["embed_model"],
+        verify_installed=True,
+        set_default=False,
+    )
+    note_parts = [f"Updated profile {switch_res['profile']} models."]
+    if switch_res.get("cache_notice"):
+        note_parts.append(str(switch_res["cache_notice"]))
+    res = _status_tool_result(root, note=" ".join(note_parts))
+    if res.structured_content is not None:
+        res.structured_content["model_switch"] = switch_res
+    return res
 
 
 def _open_dashboard(root: Path) -> ToolResult:
@@ -656,6 +706,32 @@ def build_server(root: Path) -> McpServer:
                 }
             ),
             lambda args: _app_prepare_resume(_tool_root(root, args), args),
+            annotations=_WRITE_ANNOTATIONS,
+            meta=_APP_ONLY_META,
+        ),
+        "app_probe_models": ToolDef(
+            "app_probe_models",
+            "App-only: probe installed/loaded Ollama models and curated 3-role suggestions.",
+            _with_path_schema(_EMPTY_SCHEMA),
+            lambda args: _app_probe_models(_tool_root(root, args)),
+            annotations=_READONLY_ANNOTATIONS,
+            meta=_APP_ONLY_META,
+        ),
+        "app_set_models": ToolDef(
+            "app_set_models",
+            "App-only: switch installed router/coder/embed_model in ~/.ai-wrap/config.toml (heavy CLI-only).",
+            _with_path_schema(
+                {
+                    "type": "object",
+                    "properties": {
+                        "profile": {"type": "string"},
+                        "router": {"type": "string"},
+                        "coder": {"type": "string"},
+                        "embed_model": {"type": "string"},
+                    },
+                }
+            ),
+            lambda args: _app_set_models(_tool_root(root, args), args),
             annotations=_WRITE_ANNOTATIONS,
             meta=_APP_ONLY_META,
         ),

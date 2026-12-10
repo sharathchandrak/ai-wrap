@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import functools
+import secrets
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlparse
@@ -13,7 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from aiorch import __version__
-from aiorch.config import GlobalConfig, load_global_config, set_global_preset
+from aiorch.config import ConfigError, GlobalConfig, global_config_path, load_global_config, set_global_preset
 from aiorch.proxy.adapters.factory import build_adapters
 from aiorch.proxy.anthropic_ingress import (
     anthropic_to_openai_request,
@@ -227,10 +229,70 @@ def _register_anthropic_routes(app: FastAPI, root: Path, adapter_map: dict, cfg:
         return {"input_tokens": estimate_messages_tokens(payload)}
 
 
-def _register_dashboard_routes(app: FastAPI, root: Path, cfg: GlobalConfig) -> None:
+def _read_config_stat() -> tuple[int, int] | None:
+    try:
+        st = global_config_path().stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _maybe_reload_config(
+    cfg: GlobalConfig,
+    adapter_map: dict,
+    *,
+    watch_config: bool,
+    profile_override: str | None,
+    reload_lock: threading.Lock,
+    stat_box: list[tuple[int, int] | None],
+) -> None:
+    if not watch_config:
+        return
+    with reload_lock:
+        cur_stat = _read_config_stat()
+        if cur_stat is None or cur_stat == stat_box[0]:
+            return
+        try:
+            disk_cfg = load_global_config()
+            target = profile_override or disk_cfg.default_profile
+            new_coder = disk_cfg.profile(target).coder
+        except (OSError, ConfigError):
+            return
+        cfg.profiles = disk_cfg.profiles
+        cfg.ollama = disk_cfg.ollama
+        cfg.routing.preset = disk_cfg.routing.preset
+        if profile_override is None:
+            cfg.default_profile = disk_cfg.default_profile
+        local_adapter = adapter_map.get("local")
+        if local_adapter is not None and hasattr(local_adapter, "model"):
+            local_adapter.model = new_coder
+        stat_box[0] = cur_stat
+
+
+def _register_dashboard_routes(
+    app: FastAPI,
+    root: Path,
+    cfg: GlobalConfig,
+    *,
+    adapter_map: dict,
+    watch_config: bool,
+    profile_override: str | None,
+    last_stat: tuple[int, int] | None,
+) -> None:
+    reload_lock = threading.Lock()
+    stat_box: list[tuple[int, int] | None] = [last_stat]
+
     @app.get("/api/status")
     def api_status() -> dict:
-        return status_report(root, cfg)
+        _maybe_reload_config(
+            cfg,
+            adapter_map,
+            watch_config=watch_config,
+            profile_override=profile_override,
+            reload_lock=reload_lock,
+            stat_box=stat_box,
+        )
+        return status_report(root, cfg, profile_override=profile_override)
 
     @app.post("/api/preset")
     async def api_preset(request: Request):
@@ -257,14 +319,34 @@ def _register_dashboard_routes(app: FastAPI, root: Path, cfg: GlobalConfig) -> N
 
     @app.get("/dashboard", response_class=HTMLResponse)
     def dashboard() -> HTMLResponse:
-        return HTMLResponse(DASHBOARD_HTML)
+        nonce = secrets.token_urlsafe(16)
+        html = DASHBOARD_HTML.replace("__CSP_NONCE__", nonce)
+        return HTMLResponse(
+            html,
+            headers={
+                "Content-Security-Policy": (
+                    f"default-src 'none'; style-src 'unsafe-inline'; "
+                    f"script-src 'nonce-{nonce}'; connect-src 'self'; frame-ancestors 'none'"
+                ),
+                "Cache-Control": "no-store",
+            },
+        )
 
 
 def create_app(
-    root: Path | None = None, *, adapters: dict | None = None, global_cfg: GlobalConfig | None = None
+    root: Path | None = None,
+    *,
+    adapters: dict | None = None,
+    global_cfg: GlobalConfig | None = None,
+    profile_override: str | None = None,
 ) -> FastAPI:
     root = (root or Path.cwd()).resolve()
     cfg = global_cfg or load_global_config()
+    if profile_override is not None:
+        cfg.profile(profile_override)
+        cfg.default_profile = profile_override
+    watch_config = global_cfg is None
+    last_stat = _read_config_stat() if watch_config else None
     adapter_map = adapters if adapters is not None else build_adapters(cfg)
 
     @asynccontextmanager
@@ -294,5 +376,13 @@ def create_app(
 
     _register_proxy_routes(app, root, adapter_map, cfg)
     _register_anthropic_routes(app, root, adapter_map, cfg)
-    _register_dashboard_routes(app, root, cfg)
+    _register_dashboard_routes(
+        app,
+        root,
+        cfg,
+        adapter_map=adapter_map,
+        watch_config=watch_config,
+        profile_override=profile_override,
+        last_stat=last_stat,
+    )
     return app

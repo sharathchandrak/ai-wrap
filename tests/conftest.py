@@ -43,6 +43,7 @@ def git_repo(tmp_path: Path) -> Path:
 def isolated_global_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep tests away from the real ~/.ai-wrap directory."""
     monkeypatch.setenv("AI_WRAP_HOME", str(tmp_path / "global-home"))
+    monkeypatch.delenv("OLLAMA_HOST", raising=False)
 
 
 # --- Phase 2: offline Ollama mocks (httpx.MockTransport; no server, no network) ---

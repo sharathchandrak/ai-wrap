@@ -6,6 +6,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 import typer
 from rich.console import Console
@@ -13,11 +14,14 @@ from rich.markup import escape as rich_escape
 from rich.panel import Panel
 from rich.table import Table
 
+from aiorch.compress.ollama_client import OllamaError
+from aiorch.config import ConfigError
 from aiorch.state.brief import build_handoff_prompt
 from aiorch.state.context_budget import DEFAULT_CONTEXT_WINDOW, analyze_context_budget
 from aiorch.state.ide_sync import ensure_default_shims
 from aiorch.state.store import StateError, context_dir, load_state, refresh_git_facts, save_state
 from aiorch.system.clipboard import copy_to_clipboard
+from aiorch.system.models import probe_local_models, switch_profile_models
 from aiorch.telemetry.db import clear_cooldown, list_active_cooldowns, set_cooldown
 from aiorch.telemetry.history import (
     diff_checkpoint,
@@ -398,10 +402,99 @@ def resume_cmd(
     _render_resume_cli(brief, refreshed_shims, active_cd, clip_status)
 
 
+models_app = typer.Typer(
+    help="Inspect and switch local Ollama models.",
+    no_args_is_help=False,
+)
+
+
+def _emit_models_error(exc: Exception, *, as_json: bool) -> NoReturn:
+    if as_json:
+        print(json.dumps({"ok": False, "error": str(exc)}))
+    else:
+        Console(stderr=True).print(f"[red]{exc}[/red]")
+    raise typer.Exit(1) from None
+
+
+def _render_models_inventory(inv: dict[str, object]) -> None:
+    cfg = dict(inv.get("configured") or {})  # type: ignore[arg-type]
+    status_line = "reachable" if inv.get("reachable") else f"offline ({inv.get('error') or 'skipped'})"
+    console.print(
+        f"[bold]Profile:[/bold] {inv['active_profile']} ({inv['profile_source']})"
+        f" | [bold]Ollama:[/bold] {inv['ollama_base_url']} ({status_line})"
+    )
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("Role")
+    table.add_column("Configured")
+    table.add_row("router", str(cfg.get("router", "")))
+    table.add_row("coder", str(cfg.get("coder", "")))
+    table.add_row("heavy", str(cfg.get("heavy", "")))
+    table.add_row("embed_model", str(cfg.get("embed_model", "")))
+    console.print(table)
+    installed = list(inv.get("installed") or [])  # type: ignore[arg-type]
+    loaded = list(inv.get("loaded") or [])  # type: ignore[arg-type]
+    console.print(f"Installed: {', '.join(installed) or '(none)'} | Loaded: {', '.join(loaded) or '(none)'}")
+
+
+@models_app.callback(invoke_without_command=True)
+def models_cmd(
+    ctx: typer.Context,
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON for scripting."),
+    no_ollama: bool = typer.Option(False, "--no-ollama", help="Skip live Ollama check."),
+) -> None:
+    """Show configured profile model slots and optionally probe installed Ollama tags."""
+    if ctx.invoked_subcommand is not None:
+        return
+    try:
+        inv = probe_local_models(path.resolve(), check_ollama=not no_ollama)
+    except ConfigError as exc:
+        _emit_models_error(exc, as_json=as_json)
+    if as_json:
+        print(json.dumps(inv, indent=2))
+        return
+    _render_models_inventory(inv)
+
+
+@models_app.command("set")
+def models_set_cmd(
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    profile: str | None = typer.Option(None, "--profile", help="Target hardware profile to update."),
+    router: str | None = typer.Option(None, "--router", help="Model tag for router slot."),
+    coder: str | None = typer.Option(None, "--coder", help="Model tag for coder slot."),
+    heavy: str | None = typer.Option(None, "--heavy", help="Model tag for heavy slot (CLI/TOML-only)."),
+    embed: str | None = typer.Option(None, "--embed", help="Model tag for embed_model slot."),
+    force: bool = typer.Option(False, "--force", help="Skip Ollama installed-tag check."),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON for scripting."),
+) -> None:
+    """Update one or more model slots in global config without changing default_profile."""
+    try:
+        res = switch_profile_models(
+            path.resolve(),
+            router=router,
+            coder=coder,
+            heavy=heavy,
+            embed_model=embed,
+            profile_name=profile,
+            verify_installed=not force,
+            set_default=False,
+        )
+    except (ConfigError, OllamaError) as exc:
+        _emit_models_error(exc, as_json=as_json)
+    if as_json:
+        print(json.dumps(res, indent=2))
+        return
+    updated_items = ", ".join(f"{k}={v}" for k, v in dict(res["updated"]).items())  # type: ignore[arg-type]
+    console.print(f"[green]Updated profile {res['profile']}:[/green] {updated_items}")
+    if res.get("cache_notice"):
+        console.print(f"[yellow]{res['cache_notice']}[/yellow]")
+
+
 def register_monitor_commands(app: typer.Typer, _console: Console) -> None:
-    """Attach `usage`, `context`, `history`, and `resume` commands to the root Typer app."""
+    """Attach `usage`, `context`, `history`, `resume`, and `models` commands to the root Typer app."""
     del _console
     app.command("context")(context_cmd)
     app.command("resume")(resume_cmd)
     app.add_typer(usage_app, name="usage")
     app.add_typer(history_app, name="history")
+    app.add_typer(models_app, name="models")

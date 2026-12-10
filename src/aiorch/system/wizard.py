@@ -15,7 +15,7 @@ from rich.markup import escape as rich_escape
 from rich.panel import Panel
 from rich.table import Table
 
-from aiorch.compress.ollama_client import OllamaClient, OllamaError
+from aiorch.compress.ollama_client import OllamaClient, OllamaError, canonical_ollama_tag
 from aiorch.config import ConfigError, GlobalConfig, load_global_config, save_profile_selection
 from aiorch.state.ide_sync import sync_ide_shims
 from aiorch.state.store import context_dir, init_context, install_post_commit_hook, validate_context
@@ -67,8 +67,8 @@ def _check_ollama_item(report: MachineReport, cfg: GlobalConfig) -> dict:
         }
     profile = cfg.profile()
     needed = [profile.router, profile.coder]
-    installed = set(ol.models)
-    missing = [m for m in needed if m not in installed and (":" in m or f"{m}:latest" not in installed)]
+    installed = {canonical_ollama_tag(name) for name in ol.models}
+    missing = [m for m in needed if canonical_ollama_tag(m) not in installed]
     if missing:
         return {
             "name": "Ollama (local LLM)",
@@ -244,12 +244,18 @@ def _pull_missing_models(
 ) -> list[str]:
     if not report.ollama.reachable:
         return []
-    installed = set(report.ollama.models)
-    missing = [t for t in dict.fromkeys(chosen_tags) if t not in installed and f"{t}:latest" not in installed]
+    installed = {canonical_ollama_tag(name) for name in report.ollama.models}
+    missing = [t for t in dict.fromkeys(chosen_tags) if canonical_ollama_tag(t) not in installed]
     if not missing:
         return []
-    should_pull = pull_models if pull_models is not None else (
-        True if not interactive else typer.confirm(f"Pull missing Ollama model(s): {', '.join(missing)}?", default=True)
+    should_pull = (
+        pull_models
+        if pull_models is not None
+        else (
+            True
+            if not interactive
+            else typer.confirm(f"Pull missing Ollama model(s): {', '.join(missing)}?", default=True)
+        )
     )
     if not should_pull or dry_run:
         return []

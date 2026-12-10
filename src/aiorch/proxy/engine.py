@@ -18,7 +18,7 @@ from pathlib import Path
 
 import httpx
 
-from aiorch.config import GlobalConfig, ProviderConfig
+from aiorch.config import GlobalConfig, ProviderConfig, is_local_adapter
 from aiorch.proxy.injection import maybe_inject, note_provider
 from aiorch.router.rules import RoutingError, build_chain, classify, resolve_forced, strip_tags
 from aiorch.router.triage import triage
@@ -164,9 +164,7 @@ def _metered_stream(
         )
 
 
-def _resolve_model_pin(
-    requested_model: str, adapters: dict, providers: dict[str, ProviderConfig]
-) -> str | None:
+def _resolve_model_pin(requested_model: str, adapters: dict, providers: dict[str, ProviderConfig]) -> str | None:
     if not requested_model:
         return None
     if requested_model in adapters:
@@ -243,7 +241,11 @@ def _finalize_success(
             client_tag=client_tag,
         )
         return EngineResult(
-            status=200, provider=candidate, route_reason=reason, byte_stream=metered, closer=result.closer  # type: ignore[attr-defined]
+            status=200,
+            provider=candidate,
+            route_reason=reason,
+            byte_stream=metered,
+            closer=result.closer,  # type: ignore[attr-defined]
         )
     json_body = result.json_body or {}  # type: ignore[attr-defined]
     effective_model = str(json_body.get("model") or model_name)
@@ -268,7 +270,11 @@ def _finalize_success(
         est_cost_usd=est_cost,
     )
     return EngineResult(
-        status=200, provider=candidate, route_reason=reason, json_body=result.json_body, closer=result.closer  # type: ignore[attr-defined]
+        status=200,
+        provider=candidate,
+        route_reason=reason,
+        json_body=result.json_body,
+        closer=result.closer,  # type: ignore[attr-defined]
     )
 
 
@@ -322,7 +328,7 @@ def handle_chat(
 
         if result.status == 200:
             provider_cfg = global_cfg.providers.get(candidate)
-            is_local = candidate == "local" or (provider_cfg is not None and provider_cfg.adapter == "ollama")
+            is_local = candidate == "local" or (provider_cfg is not None and is_local_adapter(provider_cfg.adapter))
             return _finalize_success(
                 root,
                 candidate,

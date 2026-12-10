@@ -17,6 +17,46 @@ interface LastVerification {
   ts: string;
 }
 
+interface HookSessionStartReceipt {
+  ts?: string;
+  format?: string;
+  injected_chars?: number;
+  truncated?: boolean;
+}
+
+interface OffloadInfo {
+  repo: {
+    tokens_kept_out_of_cloud: number;
+    compression_runs: number;
+    compression_net_tokens_saved: number;
+    compression_local_compute_tokens: number;
+    tier0_runs: number;
+    cache_hits: number;
+    cache_tokens_saved: number;
+    local_proxy_tokens: number;
+    cloud_proxy_tokens: number;
+    proxy_offload_ratio: number | null;
+  };
+  global: {
+    cloud_tracked: boolean;
+    cloud_24h_tokens: number;
+    cloud_24h_requests: number;
+    cloud_24h_cost_usd: number;
+    cloud_sources: string[];
+  };
+}
+
+interface ModelsSummary {
+  active_profile: string;
+  profile_source: string;
+  router: string;
+  coder: string;
+  heavy: string;
+  embed_model: string;
+  ollama_base_url: string;
+  cache_partition?: { model: string; prefix_scheme: string };
+}
+
 interface StatusReport {
   version: string;
   preset: string;
@@ -30,14 +70,18 @@ interface StatusReport {
     cache_tokens_saved: number;
     est_cost_saved_usd: number;
   };
+  offload?: OffloadInfo;
+  models?: ModelsSummary;
+  proxy?: { has_cloud_providers?: boolean };
   handoff: {
     objective: string;
     next_action: string;
     active_provider: string;
     stale_commits: number;
     last_verification?: LastVerification | null;
+    hook_receipt?: { session_start?: HookSessionStartReceipt | null } | null;
   } | null;
-  usage_summary?: { totals_24h?: { total_tokens: number; est_cost_usd: number } };
+  usage_summary?: { totals_24h?: { total_tokens: number; est_cost_usd: number; sources?: string[] } };
   context_budget?: { total_tokens: number; utilization_pct: number };
 }
 
@@ -55,6 +99,11 @@ interface DashboardMessage {
   preset?: string;
   provider?: string;
   duration?: string;
+  profile?: string;
+  router?: string;
+  coder?: string;
+  embed_model?: string;
+  text?: string;
 }
 
 type StatusSource = "proxy" | "cli";
@@ -68,6 +117,8 @@ const PRESETS = ["max_quality", "balanced", "quota_saver"] as const;
 const SUB_PRESETS = ["cline", "antigravity", "claude", "cursor", "copilot", "local"] as const;
 const DURATIONS = ["1h", "5h", "24h"] as const;
 const PROVIDER_NAME_RE = /^[A-Za-z0-9_.-]{1,40}$/;
+const PROFILE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
+const MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,127}$/;
 
 let statusBarItem: vscode.StatusBarItem | undefined;
 let refreshTimer: ReturnType<typeof setInterval> | undefined;
@@ -94,7 +145,18 @@ function execCli(cliPath: string, args: string[], cwd: string, timeoutMs = 15000
   return new Promise((resolve, reject) => {
     execFile(cliPath, args, { cwd, timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
       if (err) {
-        const msg = stderr?.trim() || err.message;
+        let parsedError: string | undefined;
+        if (stdout && stdout.trim()) {
+          try {
+            const parsed = JSON.parse(stdout) as { error?: unknown };
+            if (parsed && typeof parsed.error === "string" && parsed.error.trim()) {
+              parsedError = parsed.error.trim();
+            }
+          } catch {
+            // Non-JSON stdout falls back to stderr/stdout/err.message below.
+          }
+        }
+        const msg = parsedError || stderr?.trim() || stdout?.trim() || err.message;
         reject(new Error(msg));
         return;
       }
@@ -133,15 +195,39 @@ function activeCooldownProviders(report: StatusReport): string[] {
     .map(([name]) => name);
 }
 
+function fmtTok(n: number): string {
+  if (!n || n <= 0) return "0";
+  if (n < 1000) return String(Math.round(n));
+  if (n < 1_000_000) return `${(n / 1000).toFixed(1)}k`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}
+
+function formatAgeLabel(tsIso: string | undefined): string | null {
+  if (!tsIso) return null;
+  const tsMs = Date.parse(tsIso);
+  if (!Number.isFinite(tsMs)) return null;
+  const secs = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+  if (secs < 60) return `${secs}s ago`;
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+
 function renderStatusBar(data: FetchedStatus): void {
   if (!statusBarItem) return;
   const { report, source } = data;
   const stale = report.handoff?.stale_commits ?? 0;
   const freshLabel = report.handoff ? (stale > 0 ? `stale ${stale}` : "fresh") : "uninit";
-  const offloadPct = Math.round((report.roi?.offload_ratio ?? 0) * 100);
+  const roi = report.roi;
+  const repoOffload = report.offload?.repo;
+  const kept = repoOffload
+    ? repoOffload.tokens_kept_out_of_cloud
+    : (roi?.local_tokens ?? 0) + (roi?.compression_tokens ?? 0) + (roi?.cache_tokens_saved ?? 0);
   const cooldowns = activeCooldownProviders(report);
 
-  let text = `$(pulse) ai-wrap: ${report.preset} | ${freshLabel} | ${offloadPct}%`;
+  let text = `$(pulse) ai-wrap: ${freshLabel} | ${fmtTok(kept)} kept local`;
   if (cooldowns.length > 0) {
     text += ` | $(clock) ${cooldowns.length}`;
   }
@@ -151,7 +237,7 @@ function renderStatusBar(data: FetchedStatus): void {
 
   const md = new vscode.MarkdownString(undefined, true);
   md.isTrusted = false;
-  md.appendMarkdown(`**ai-wrap** \`v${report.version}\` *(source: ${source})*\n\n`);
+  md.appendMarkdown(`**ai-wrap** \`v${report.version}\` *(source: ${source} · preset: ${report.preset})*\n\n`);
   if (report.handoff) {
     md.appendMarkdown(`- **Objective:** ${report.handoff.objective || "_not set_"}\n`);
     md.appendMarkdown(`- **Next action:** ${report.handoff.next_action || "_not set_"}\n`);
@@ -161,15 +247,54 @@ function renderStatusBar(data: FetchedStatus): void {
       const v = report.handoff.last_verification;
       md.appendMarkdown(`- **Last Tier 0:** ${v.check} ${v.ok ? "PASS" : "FAIL"} (${v.duration_ms}ms)\n`);
     }
+    const ss = report.handoff.hook_receipt?.session_start;
+    const hookAge = formatAgeLabel(ss?.ts);
+    if (ss && hookAge) {
+      const chars = typeof ss.injected_chars === "number" ? ss.injected_chars : 0;
+      md.appendMarkdown(
+        `- **Startup hook:** ${ss.format || "hook"} (${chars} chars · ${hookAge}${ss.truncated ? " · truncated" : ""})\n`,
+      );
+    }
   } else {
     md.appendMarkdown("- `.ai-context/` not initialized in this workspace.\n");
   }
-  const roi = report.roi;
+
+  const tier0Runs = repoOffload?.tier0_runs ?? 0;
+  const cacheHits = repoOffload?.cache_hits ?? roi.cache_hits;
+  const cacheSaved = repoOffload?.cache_tokens_saved ?? roi.cache_tokens_saved;
+  const localCompute = repoOffload?.compression_local_compute_tokens ?? roi.compression_tokens;
+  md.appendMarkdown("\n**This Repo · All-Time**\n");
   md.appendMarkdown(
-    `- **ROI:** ${offloadPct}% offload · ${roi.local_tokens.toLocaleString()} local · ` +
-      `${roi.compression_tokens.toLocaleString()} compress · ${roi.cache_hits} cache hits · ` +
-      `$${roi.est_cost_saved_usd.toFixed(4)} saved\n`,
+    `- Tokens kept out of cloud: **${kept.toLocaleString()}**\n` +
+      `- Local checks run: **${tier0Runs}** · Q&A cache hits: **${cacheHits}** (${cacheSaved.toLocaleString()}t saved)\n` +
+      `- Local model compute: ${localCompute.toLocaleString()} tok (on-device, $0)\n`,
   );
+
+  const globalOffload = report.offload?.global;
+  const cloudTracked = globalOffload
+    ? globalOffload.cloud_tracked
+    : Boolean((report.usage_summary?.totals_24h?.total_tokens ?? 0) > 0);
+  const cloudTokens = globalOffload
+    ? globalOffload.cloud_24h_tokens
+    : (report.usage_summary?.totals_24h?.total_tokens ?? 0);
+  const cloudCost = globalOffload
+    ? globalOffload.cloud_24h_cost_usd
+    : (report.usage_summary?.totals_24h?.est_cost_usd ?? 0);
+  const cloudSources = globalOffload?.cloud_sources ?? report.usage_summary?.totals_24h?.sources ?? [];
+  md.appendMarkdown("\n**All Repos · 24h**\n");
+  md.appendMarkdown(
+    cloudTracked
+      ? `- Tracked cloud usage: ${cloudTokens.toLocaleString()} tok | $${cloudCost.toFixed(4)}` +
+          (cloudSources.length ? ` (${cloudSources.join(", ")})\n` : "\n")
+      : "- Tracked cloud usage: Not tracked (IDE subscription)\n",
+  );
+
+  if (report.models) {
+    const m = report.models;
+    md.appendMarkdown(
+      `\n**Local Models** (\`${m.active_profile}\`): router \`${m.router}\` · coder \`${m.coder}\` · embed \`${m.embed_model}\`\n`,
+    );
+  }
   if (cooldowns.length > 0) {
     md.appendMarkdown(`- **Cooldowns:** ${cooldowns.join(", ")}\n`);
   }
@@ -189,7 +314,7 @@ async function refreshStatus(showError = false): Promise<void> {
     statusBarItem.text = "$(warning) ai-wrap: offline";
     statusBarItem.backgroundColor = undefined;
     statusBarItem.tooltip = message;
-    postToDashboard({ type: "notice", message: `ai-wrap status failed: ${message}`, error: true });
+    postToDashboard({ type: "notice", message: `ai-wrap status failed: ${message}`, error: true, source: "poll" });
     if (showError) {
       void vscode.window.showErrorMessage(`ai-wrap status failed: ${message}`);
     }
@@ -379,6 +504,20 @@ async function clearCooldown(): Promise<void> {
   void vscode.window.showInformationMessage(`Cleared cooldown for '${provider}' (${clearedVia}).`);
 }
 
+function assertProfileName(profile: string | undefined): string {
+  if (!profile || !PROFILE_NAME_RE.test(profile)) {
+    throw new Error("Invalid profile name (letters, digits, '_', '-' only).");
+  }
+  return profile;
+}
+
+function assertModelName(model: string | undefined, role: string): string {
+  if (!model || !MODEL_NAME_RE.test(model)) {
+    throw new Error(`Invalid ${role} model identifier.`);
+  }
+  return model;
+}
+
 async function dispatchDashboardAction(msg: DashboardMessage): Promise<string> {
   const root = getWorkspaceRoot();
   const { cliPath, proxyUrl } = getConfig();
@@ -401,10 +540,36 @@ async function dispatchDashboardAction(msg: DashboardMessage): Promise<string> {
       return `Marked ${provider} in cooldown for ${duration}.`;
     }
     case "prepareResume": {
-      const payload = await runPrepareResume(msg.provider || undefined, msg.duration);
+      const payload = await runPrepareResume(undefined, undefined);
       if (!payload.has_context) return "No .ai-context/ in this workspace - initialize it first.";
       const shims = payload.refreshed_shims.length > 0 ? ` (synced ${payload.refreshed_shims.join(", ")})` : "";
       return `Copied cross-IDE resume brief${shims}.`;
+    }
+    case "setModels": {
+      const args = ["models", "set", "--json", "--path", root];
+      if (msg.profile !== undefined && msg.profile !== "") {
+        args.push("--profile", assertProfileName(msg.profile.trim()));
+      }
+      let roleCount = 0;
+      if (msg.router !== undefined && msg.router !== "") {
+        args.push("--router", assertModelName(msg.router.trim(), "router"));
+        roleCount += 1;
+      }
+      if (msg.coder !== undefined && msg.coder !== "") {
+        args.push("--coder", assertModelName(msg.coder.trim(), "coder"));
+        roleCount += 1;
+      }
+      if (msg.embed_model !== undefined && msg.embed_model !== "") {
+        args.push("--embed", assertModelName(msg.embed_model.trim(), "embed_model"));
+        roleCount += 1;
+      }
+      if (roleCount === 0) {
+        throw new Error("At least one model selection change is required.");
+      }
+      const stdout = await execCli(cliPath, args, root);
+      const parsed = JSON.parse(stdout) as { profile?: string; cache_notice?: string | null };
+      const baseMsg = `Updated local models for profile ${parsed.profile ?? msg.profile ?? "active"}.`;
+      return parsed.cache_notice ? `${baseMsg} ${parsed.cache_notice}` : baseMsg;
     }
     case "handoffUpdate":
       await execCli(cliPath, ["handoff", "update", "--yes", "--path", root], root);
@@ -430,6 +595,24 @@ async function onDashboardMessage(msg: DashboardMessage): Promise<void> {
     }
     return;
   }
+  if (msg.type === "copyText") {
+    await vscode.env.clipboard.writeText(String(msg.text ?? ""));
+    postToDashboard({ type: "notice", message: "Copied to clipboard.", error: false, source: "action" });
+    return;
+  }
+  if (msg.type === "probeModels") {
+    const { cliPath } = getConfig();
+    const root = getWorkspaceRoot();
+    try {
+      const stdout = await execCli(cliPath, ["models", "--json", "--path", root], root);
+      const payload = JSON.parse(stdout) as unknown;
+      postToDashboard({ type: "modelsInventory", payload });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      postToDashboard({ type: "notice", message: errMsg, error: true, source: "action" });
+    }
+    return;
+  }
   let message = "";
   let isError = false;
   try {
@@ -438,7 +621,7 @@ async function onDashboardMessage(msg: DashboardMessage): Promise<void> {
     message = err instanceof Error ? err.message : String(err);
     isError = true;
   }
-  postToDashboard({ type: "notice", message, error: isError });
+  postToDashboard({ type: "notice", message, error: isError, source: "action" });
   await refreshStatus(false);
 }
 

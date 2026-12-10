@@ -185,3 +185,24 @@ def test_status_json_rich_escape_check_and_cache_cli(git_repo: Path) -> None:
 
     p_bad = runner.invoke(app, ["preset", "invalid_preset"])
     assert p_bad.exit_code == 1 and "Unknown preset" in p_bad.output
+
+    m_probe = runner.invoke(app, ["models", "--path", str(git_repo), "--no-ollama", "--json"])
+    assert m_probe.exit_code == 0, m_probe.output
+    m_data = json.loads(m_probe.output)
+    assert m_data["active_profile"] == "6gb" and m_data["reachable"] is False
+
+    m_set = runner.invoke(
+        app, ["models", "set", "--path", str(git_repo), "--coder", "qwen2.5-coder:3b", "--force", "--json"]
+    )
+    assert m_set.exit_code == 0, m_set.output
+    assert json.loads(m_set.output)["models"]["coder"] == "qwen2.5-coder:3b"
+
+    m_err = runner.invoke(
+        app, ["models", "set", "--path", str(git_repo), "--profile", "nonexistent", "--force", "--json"]
+    )
+    assert m_err.exit_code == 1
+    m_err_data = json.loads(m_err.output)
+    assert m_err_data["ok"] is False and "Unknown model profile" in m_err_data["error"]
+
+    c_stale = runner.invoke(app, ["cache", "clear", "--path", str(git_repo), "--stale", "--model", "nomic-embed-text"])
+    assert c_stale.exit_code == 0 and "Cleared 0" in c_stale.output

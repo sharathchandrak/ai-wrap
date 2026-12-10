@@ -10,6 +10,7 @@ DASHBOARD_HTML = """<!doctype html>
   :root { color-scheme: dark; }
   body { font-family: system-ui, sans-serif; background: #0d1117; color: #e6edf3; margin: 0; padding: 24px; }
   h1 { font-size: 20px; } h2 { font-size: 14px; color: #8b949e; text-transform: uppercase; letter-spacing: .06em; }
+  h3 { font-size: 12px; color: #8b949e; margin: 8px 0 4px; text-transform: uppercase; letter-spacing: .04em; }
   .row { display: flex; gap: 16px; flex-wrap: wrap; }
   .card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 16px; margin-bottom: 16px; flex: 1; min-width: 240px; }
   .metric { font-size: 26px; font-weight: 600; }
@@ -32,9 +33,16 @@ DASHBOARD_HTML = """<!doctype html>
 <div id="err-banner" class="banner" role="status" aria-live="polite"></div>
 <div class="row">
   <div class="card"><h2>Routing preset</h2><div id="presets"></div>
-    <p class="muted" id="handoff"></p></div>
-  <div class="card"><h2>Local offload</h2><div class="metric" id="offload">-</div>
-    <p class="muted" id="roi"></p>
+    <p class="muted" id="handoff"></p>
+    <p class="muted" id="hook-receipt"></p>
+    <p class="muted mono" id="models-info"></p></div>
+  <div class="card"><h2>Savings &amp; local work</h2>
+    <h3>This Repo · All-Time</h3>
+    <div class="metric" id="kept-local">-</div>
+    <p class="muted" id="repo-breakdown"></p>
+    <p class="muted" id="local-compute"></p>
+    <h3>All Repos · 24h</h3>
+    <p class="muted" id="global-cloud"></p>
     <p class="muted" id="budget"></p></div>
 </div>
 <div class="card"><h2>Providers</h2><table id="providers"></table></div>
@@ -43,10 +51,22 @@ DASHBOARD_HTML = """<!doctype html>
   <div class="card"><h2>Local compression</h2><table id="compressions"></table></div>
 </div>
 </main>
-<script>
+<script nonce="__CSP_NONCE__">
 const PRESETS = ["max_quality", "balanced", "quota_saver"];
 const el = id => document.getElementById(id);
 const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function formatAge(tsIso) {
+  if (!tsIso || typeof tsIso !== "string") return null;
+  const tsMs = Date.parse(tsIso);
+  if (!Number.isFinite(tsMs)) return null;
+  const secs = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+  if (secs < 60) return `${secs}s ago`;
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
 async function post(url, body) {
   const opts = {method: "POST"};
   if (body !== undefined) {
@@ -80,16 +100,57 @@ async function refresh() {
     el("handoff").textContent = s.handoff
       ? `objective: ${s.handoff.objective || "(not set)"} | provider: ${s.handoff.active_provider} | stale commits: ${s.handoff.stale_commits}`
       : "no .ai-context/ in this repo";
-    el("offload").textContent = Math.round(s.roi.offload_ratio * 100) + "%";
-    el("roi").textContent = `${s.roi.local_tokens.toLocaleString()} local + ${s.roi.compression_tokens.toLocaleString()} compression tokens | est. $${s.roi.est_cost_saved_usd} saved`;
+    const ss = s.handoff?.hook_receipt?.session_start;
+    const hookAge = formatAge(ss?.ts);
+    el("hook-receipt").textContent = (ss && hookAge)
+      ? `Startup hook: ${ss.format || "hook"} (${Number(ss.injected_chars || 0)} chars · ${hookAge}${ss.truncated ? " · truncated" : ""})`
+      : "";
+    const m = s.models;
+    el("models-info").textContent = m
+      ? `Active models (${m.active_profile} · ${m.profile_source}): router=${m.router} coder=${m.coder} embed=${m.embed_model} | ${m.ollama_base_url}`
+      : "";
+
+    const roi = s.roi || {};
+    const repo = s.offload?.repo;
+    const kept = repo
+      ? Number(repo.tokens_kept_out_of_cloud || 0)
+      : Number(roi.local_tokens || 0) + Number(roi.compression_tokens || 0) + Number(roi.cache_tokens_saved || 0);
+    const tier0Runs = repo ? Number(repo.tier0_runs || 0) : 0;
+    const cacheHits = repo ? Number(repo.cache_hits || 0) : Number(roi.cache_hits || 0);
+    const cacheSaved = repo ? Number(repo.cache_tokens_saved || 0) : Number(roi.cache_tokens_saved || 0);
+    const localCompute = repo ? Number(repo.compression_local_compute_tokens || 0) : Number(roi.compression_tokens || 0);
+    const proxyRatio = repo ? repo.proxy_offload_ratio : null;
+
+    el("kept-local").textContent = `${kept.toLocaleString()} kept out of cloud`;
+    const parts = [
+      `Local Checks Run: ${tier0Runs}`,
+      `Q&A Cache Hits: ${cacheHits} (${cacheSaved.toLocaleString()}t saved)`
+    ];
+    if (proxyRatio !== null && proxyRatio !== undefined) {
+      parts.push(`Proxy Local Ratio: ${Math.round(proxyRatio * 100)}%`);
+    }
+    el("repo-breakdown").textContent = parts.join(" | ");
+    el("local-compute").textContent = `Local model compute: ${localCompute.toLocaleString()} tok (on-device, $0)`;
+
     const u24 = s.usage_summary?.totals_24h;
+    const globalUsage = s.offload?.global;
+    const cloudTracked = globalUsage ? !!globalUsage.cloud_tracked : !!((u24?.total_tokens || 0) > 0);
+    const cloudTokens = globalUsage ? Number(globalUsage.cloud_24h_tokens || 0) : Number(u24?.total_tokens || 0);
+    const cloudCost = globalUsage ? Number(globalUsage.cloud_24h_cost_usd || 0) : Number(u24?.est_cost_usd || 0);
+    const cloudSources = globalUsage?.cloud_sources || u24?.sources || [];
+    const srcText = cloudSources.length ? ` (${cloudSources.join(", ")})` : "";
+    el("global-cloud").textContent = cloudTracked
+      ? `Tracked Cloud Usage: ${cloudTokens.toLocaleString()} tok | $${cloudCost.toFixed(4)}${srcText}`
+      : "Tracked Cloud Usage: Not tracked (IDE subscription)";
+
     const ctx = s.context_budget;
-    el("budget").textContent = (u24 ? `24h: ${u24.total_tokens.toLocaleString()} tok ($${u24.est_cost_usd.toFixed(4)})` : "") +
-      (ctx ? ` | ctx: ${ctx.total_tokens.toLocaleString()} tok (${ctx.utilization_pct}%)` : "") +
+    el("budget").textContent =
+      (ctx ? `Context budget: ${Number(ctx.total_tokens || 0).toLocaleString()} tok (${ctx.utilization_pct}%)` : "") +
       (s.usage_summary?.runaway_alerts ? ` | alerts: ${s.usage_summary.runaway_alerts}` : "");
+
     el("providers").innerHTML = "<thead><tr><th scope='col'>provider</th><th scope='col'>model</th><th scope='col'>quota (60 min)</th><th scope='col'>cooldown</th><th scope='col'></th></tr></thead><tbody>" +
       Object.entries(s.providers).map(([name, p]) => {
-        const pct = Math.min(100, Math.max(0, Math.round(p.usage_ratio * 100)));
+        const pct = Math.min(100, Math.max(0, Math.round(Number(p.usage_ratio || 0) * 100)));
         const cls = pct >= 85 ? "hot" : pct >= 60 ? "warn" : "";
         return `<tr><td class="mono">${esc(name)}</td><td class="mono">${esc(p.model)}</td>` +
           `<td><div class="bar ${cls}" role="progressbar" aria-label="${esc(name)} quota" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div style="width:${pct}%"></div></div><span class="muted">${pct}%</span></td>` +
@@ -99,11 +160,17 @@ async function refresh() {
     el("requests").innerHTML = "<tbody>" + (s.recent.requests.map(r =>
       `<tr><td class="mono">${esc(r.provider)}</td><td>${esc(r.status)}</td>` +
       `<td class="muted">${esc(r.route_reason)}${r.failover_from ? " (from " + esc(r.failover_from) + ")" : ""}</td>` +
-      `<td class="mono">${r.prompt_tokens + r.completion_tokens} tok</td></tr>`).join("") || "<tr><td class='muted'>none yet</td></tr>") + "</tbody>";
-    el("compressions").innerHTML = "<tbody>" + (s.recent.compressions.map(c =>
-      `<tr><td class="mono">${esc(c.kind)}</td><td class="mono">${c.prompt_tokens + c.eval_tokens} tok</td>` +
-      `<td class="muted">ttft ${(c.ttft_ms / 1000).toFixed(1)}s | ${(c.total_ms / 1000).toFixed(1)}s | ${esc(c.status)}</td></tr>`
-    ).join("") || "<tr><td class='muted'>none yet</td></tr>") + "</tbody>";
+      `<td class="mono">${Number(r.prompt_tokens || 0) + Number(r.completion_tokens || 0)} tok</td></tr>`).join("") || "<tr><td class='muted'>none yet</td></tr>") + "</tbody>";
+    el("compressions").innerHTML = "<tbody>" + (s.recent.compressions.map(c => {
+      const rawEst = Number(c.raw_est_tokens || 0);
+      const tokCell = rawEst > 0
+        ? `${rawEst} -> ${Number(c.emitted_est_tokens || 0)}t (saved ${Number(c.net_tokens_saved || 0)}t)`
+        : `${Number(c.prompt_tokens || 0) + Number(c.eval_tokens || 0)} tok`;
+      const detailCell = rawEst > 0 && c.mode
+        ? `${esc(c.mode)} · ${esc(c.fidelity_status || "")} | ${(Number(c.total_ms || 0) / 1000).toFixed(1)}s`
+        : `ttft ${(Number(c.ttft_ms || 0) / 1000).toFixed(1)}s | ${(Number(c.total_ms || 0) / 1000).toFixed(1)}s | ${esc(c.status)}`;
+      return `<tr><td class="mono">${esc(c.kind)}</td><td class="mono">${esc(tokCell)}</td><td class="muted">${detailCell}</td></tr>`;
+    }).join("") || "<tr><td class='muted'>none yet</td></tr>") + "</tbody>";
   } catch (err) {
     banner.textContent = `Dashboard poll error: ${err.message || err}`;
     banner.style.display = "block";

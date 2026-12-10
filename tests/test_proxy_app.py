@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 from fastapi.testclient import TestClient
 
-from aiorch.config import GlobalConfig, ProviderConfig
+from aiorch.config import GlobalConfig, ProviderConfig, save_profile_selection, write_global_config
 from aiorch.proxy.adapters.factory import build_adapters
 from aiorch.proxy.app import create_app
 from aiorch.state.store import init_context, load_state, save_state
@@ -76,9 +76,7 @@ def test_health_and_models(tmp_path: Path) -> None:
 
 def test_malformed_json_returns_clean_400(tmp_path: Path) -> None:
     client, _ = _client(tmp_path, {"local": _ok_json}, _cfg())
-    resp = client.post(
-        "/v1/chat/completions", content="{model: not-json", headers={"content-type": "application/json"}
-    )
+    resp = client.post("/v1/chat/completions", content="{model: not-json", headers={"content-type": "application/json"})
     assert resp.status_code == 400
     assert resp.json()["error"]["type"] == "invalid_json"
 
@@ -207,15 +205,11 @@ def test_loopback_host_origin_and_bad_payload_guards(tmp_path: Path) -> None:
         client.post("/api/preset", json={"preset": "balanced"}, headers={"origin": "https://evil.example"}).status_code
         == 403
     )
-    assert (
-        client.post("/api/preset", content="{bad", headers={"content-type": "application/json"}).status_code == 400
-    )
+    assert client.post("/api/preset", content="{bad", headers={"content-type": "application/json"}).status_code == 400
     assert client.post("/v1/chat/completions", json=[1, 2]).status_code == 400
 
 
-def test_model_id_pinning_missing_key_skip_and_transport_failover(
-    tmp_path: Path, capsys
-) -> None:
+def test_model_id_pinning_missing_key_skip_and_transport_failover(tmp_path: Path, capsys) -> None:
     # Missing API keys without mock transport/base_url skip cloud adapters cleanly.
     adapters = build_adapters(_cfg())
     assert set(adapters) == {"local"}
@@ -312,3 +306,40 @@ def test_anthropic_messages_ingress_and_count_tokens(tmp_path: Path) -> None:
     assert "event: content_block_delta" in body
     assert "Hel" in body
     assert "event: message_stop" in body
+
+
+def test_api_status_mtime_reload_and_profile_override(tmp_path: Path) -> None:
+    write_global_config()
+    app = create_app(tmp_path, profile_override="12gb")
+    assert app.state.cfg.default_profile == "12gb"
+    assert app.state.adapters["local"].model == "qwen2.5-coder:latest"
+
+    client = TestClient(app, base_url="http://127.0.0.1:8787")
+    first = client.get("/api/status").json()
+    assert first["models"]["active_profile"] == "12gb"
+    assert first["providers"]["local"]["model"] == "qwen2.5-coder:latest"
+
+    # Mutate disk global config: change preset and 12gb coder model while keeping default_profile=6gb
+    save_profile_selection("12gb", coder="qwen2.5-coder:3b", set_default=False)
+    updated = client.get("/api/status").json()
+    assert updated["models"]["active_profile"] == "12gb"
+    assert updated["models"]["coder"] == "qwen2.5-coder:3b"
+    assert updated["providers"]["local"]["model"] == "qwen2.5-coder:3b"
+    assert app.state.adapters["local"].model == "qwen2.5-coder:3b"
+
+    # Corrupt TOML mid-edit fails open to last valid config without crashing /api/status
+    from aiorch.config import global_config_path
+
+    cfg_path = global_config_path()
+    valid_text = cfg_path.read_text(encoding="utf-8")
+    cfg_path.write_text("broken = [toml", encoding="utf-8")
+    fail_open = client.get("/api/status").json()
+    assert fail_open["models"]["coder"] == "qwen2.5-coder:3b"
+    cfg_path.write_text(valid_text.replace('preset = "balanced"', 'preset = "quota_saver"'), encoding="utf-8")
+
+    # Test-injected global_cfg keeps watch_config=False
+    fixed_app = create_app(tmp_path, global_cfg=_cfg(), adapters={})
+    fixed_client = TestClient(fixed_app, base_url="http://127.0.0.1:8787")
+    res_fixed = fixed_client.get("/api/status").json()
+    assert res_fixed["preset"] == "max_quality"
+    assert set(res_fixed["providers"]) == {"claude", "gemini", "local"}

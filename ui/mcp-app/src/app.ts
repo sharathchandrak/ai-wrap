@@ -44,6 +44,11 @@ interface RecentCompression {
   prompt_tokens: number;
   eval_tokens: number;
   total_ms: number;
+  mode?: string;
+  fidelity_status?: string;
+  raw_est_tokens?: number;
+  emitted_est_tokens?: number;
+  net_tokens_saved?: number;
 }
 
 interface LastVerification {
@@ -54,12 +59,24 @@ interface LastVerification {
   ts: string;
 }
 
+interface HookSessionStartReceipt {
+  ts?: string;
+  format?: string;
+  injected_chars?: number;
+  truncated?: boolean;
+}
+
+interface HookReceipt {
+  session_start?: HookSessionStartReceipt | null;
+}
+
 interface HandoffInfo {
   objective: string;
   next_action: string;
   active_provider: string;
   stale_commits: number;
   last_verification?: LastVerification | null;
+  hook_receipt?: HookReceipt | null;
 }
 
 interface RoiInfo {
@@ -72,8 +89,81 @@ interface RoiInfo {
   est_cost_saved_usd: number;
 }
 
+interface OffloadRepoInfo {
+  tokens_kept_out_of_cloud: number;
+  compression_runs: number;
+  compression_net_tokens_saved: number;
+  compression_local_compute_tokens: number;
+  tier0_runs: number;
+  cache_hits: number;
+  cache_tokens_saved: number;
+  local_proxy_tokens: number;
+  cloud_proxy_tokens: number;
+  proxy_offload_ratio: number | null;
+}
+
+interface OffloadGlobalInfo {
+  cloud_tracked: boolean;
+  cloud_24h_tokens: number;
+  cloud_24h_requests: number;
+  cloud_24h_cost_usd: number;
+  cloud_sources: string[];
+}
+
+interface OffloadInfo {
+  repo: OffloadRepoInfo;
+  global: OffloadGlobalInfo;
+}
+
+interface ModelsSummary {
+  active_profile: string;
+  profile_source: string;
+  router: string;
+  coder: string;
+  heavy: string;
+  embed_model: string;
+  ollama_base_url: string;
+  cache_partition?: { model: string; prefix_scheme: string };
+}
+
+interface ModelSuggestion {
+  tag: string;
+  est_size_gb: number;
+  score: number;
+  note: string;
+  installed: boolean;
+  pull_command: string;
+}
+
+interface ModelsInventory {
+  active_profile: string;
+  profile_source: string;
+  ollama_base_url: string;
+  reachable: boolean;
+  error: string | null;
+  configured: {
+    router: string;
+    coder: string;
+    heavy: string;
+    embed_model: string;
+  };
+  installed: string[];
+  chat_models: string[];
+  embed_models: string[];
+  loaded: string[];
+  suggestions: Record<"router" | "coder" | "embed_model", ModelSuggestion[]>;
+}
+
+interface ModelSwitchResult {
+  profile: string;
+  updated: Record<string, string>;
+  models: { router: string; coder: string; heavy: string; embed_model: string };
+  cache_partition_changed?: boolean;
+  cache_notice?: string | null;
+}
+
 interface UsageSummary {
-  totals_24h: { requests: number; total_tokens: number; est_cost_usd: number };
+  totals_24h: { requests: number; total_tokens: number; est_cost_usd: number; sources?: string[] };
   runaway_alerts: number;
 }
 
@@ -90,6 +180,9 @@ interface StatusReport {
   failover_threshold: number;
   providers: Record<string, ProviderStatus>;
   roi: RoiInfo;
+  offload?: OffloadInfo;
+  models?: ModelsSummary;
+  proxy?: { has_cloud_providers?: boolean };
   daily_savings: DailyRow[];
   recent: { requests: RecentRequest[]; compressions: RecentCompression[] };
   handoff: HandoffInfo | null;
@@ -97,6 +190,13 @@ interface StatusReport {
   context_budget?: ContextBudgetSummary;
   resume_brief?: string;
   refreshed_shims?: string[];
+  model_switch?: ModelSwitchResult;
+}
+
+interface DirtyModelsDraft {
+  router: string;
+  coder: string;
+  embed_model: string;
 }
 
 const PRESETS = ["max_quality", "balanced", "quota_saver"] as const;
@@ -106,13 +206,25 @@ const DURATIONS: ReadonlyArray<readonly [number, string]> = [
   [300, "5h"],
   [1440, "24h"],
 ];
+const PICKER_ROLES: ReadonlyArray<readonly ["router" | "coder" | "embed_model", string]> = [
+  ["router", "Router / Fast"],
+  ["coder", "Coder / Compress"],
+  ["embed_model", "Embedding Model"],
+];
 
 const app = new App({ name: "ai-wrap-status", version: "0.8.5" });
 
 let currentReport: StatusReport | null = null;
+let modelsInventory: ModelsInventory | null = null;
+let dirtyModelsDraft: DirtyModelsDraft | null = null;
+let userToggledPreset = false;
+let lastAutoPresetOpen: boolean | null = null;
 let busy = false;
+let busyActionToken = 0;
 let receivedInitialResult = false;
 let selectedDurationMins = 300;
+let currentHookFresh = false;
+let pendingHandoffSummary = "";
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -140,12 +252,30 @@ function setBanner(message: string, isError = false): void {
   banner.className = isError ? "banner visible error" : "banner visible";
 }
 
+function setResumeStatus(message: string, isError = false): void {
+  const elNode = document.getElementById("resume-status");
+  if (!elNode) return;
+  elNode.textContent = message;
+  elNode.style.color = isError ? "var(--err)" : "";
+}
+
+function hasPendingModelChanges(): boolean {
+  if (!dirtyModelsDraft) return false;
+  const base = currentReport?.models ?? modelsInventory?.configured;
+  if (!base) return false;
+  return (
+    dirtyModelsDraft.router !== base.router ||
+    dirtyModelsDraft.coder !== base.coder ||
+    dirtyModelsDraft.embed_model !== base.embed_model
+  );
+}
+
 function syncWorkspaceButtons(): void {
   const hasHandoff = Boolean(currentReport?.handoff);
   const sendBtn = document.getElementById("send-handoff-btn") as HTMLButtonElement | null;
   if (sendBtn) {
     sendBtn.disabled = busy || !hasHandoff;
-    sendBtn.title = hasHandoff ? "Send compact handoff summary to chat" : "Run ai-wrap init in this workspace first";
+    sendBtn.title = hasHandoff ? "Preview handoff summary before sending to chat" : "Run ai-wrap init in this workspace first";
   }
   const prepBtn = document.getElementById("prepare-resume-btn") as HTMLButtonElement | null;
   if (prepBtn) {
@@ -154,13 +284,10 @@ function syncWorkspaceButtons(): void {
       ? "Refresh handoff & active IDE shims and copy resume brief"
       : "Run ai-wrap init in this workspace first";
   }
-}
-
-function setResumeStatus(message: string, isError = false): void {
-  const elNode = document.getElementById("resume-status");
-  if (!elNode) return;
-  elNode.textContent = message;
-  elNode.style.color = isError ? "var(--err)" : "";
+  const saveModelsBtn = document.getElementById("save-models-btn") as HTMLButtonElement | null;
+  if (saveModelsBtn) {
+    saveModelsBtn.disabled = busy || !hasPendingModelChanges();
+  }
 }
 
 function setBusy(nextBusy: boolean): void {
@@ -171,16 +298,37 @@ function setBusy(nextBusy: boolean): void {
   syncWorkspaceButtons();
 }
 
-function extractReport(result: { structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }): StatusReport | null {
-  if (result.structuredContent && typeof result.structuredContent === "object") {
-    return result.structuredContent as StatusReport;
+function beginBusy(): number {
+  busyActionToken += 1;
+  setBusy(true);
+  return busyActionToken;
+}
+
+function endBusy(token: number): void {
+  if (token === busyActionToken) {
+    setBusy(false);
+  }
+}
+
+function isStatusReportLike(obj: unknown): obj is StatusReport {
+  if (!obj || typeof obj !== "object") return false;
+  const rec = obj as Record<string, unknown>;
+  return typeof rec.preset === "string" && ("offload" in rec || "roi" in rec || "handoff" in rec);
+}
+
+function extractReport(
+  result: { structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> } | null | undefined,
+): StatusReport | null {
+  if (!result || typeof result !== "object") return null;
+  if (isStatusReportLike(result.structuredContent)) {
+    return result.structuredContent;
   }
   const textBlock = result.content?.find((c) => c.type === "text" && typeof c.text === "string");
   if (!textBlock?.text) return null;
   try {
-    const parsed = JSON.parse(textBlock.text) as Partial<StatusReport>;
-    if (parsed && typeof parsed.preset === "string" && parsed.roi) {
-      return parsed as StatusReport;
+    const parsed = JSON.parse(textBlock.text) as unknown;
+    if (isStatusReportLike(parsed)) {
+      return parsed;
     }
   } catch {
     // Non-JSON text summary is expected when structuredContent is missing
@@ -188,13 +336,39 @@ function extractReport(result: { structuredContent?: unknown; content?: Array<{ 
   return null;
 }
 
-function renderPresets(activePreset: string): void {
+function formatAge(tsMs: number): string {
+  const diffSecs = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+  if (diffSecs < 60) return `${diffSecs}s ago`;
+  const mins = Math.floor(diffSecs / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+
+function renderPresets(report: StatusReport): void {
+  const details = document.getElementById("preset-details") as HTMLDetailsElement | null;
+  const summary = document.getElementById("preset-summary");
+  const localProxy = report.offload?.repo.local_proxy_tokens ?? report.roi?.local_tokens ?? 0;
+  const cloudProxy = report.offload?.repo.cloud_proxy_tokens ?? report.roi?.cloud_tokens ?? 0;
+  const hasCloud = Boolean(report.proxy?.has_cloud_providers);
+  const proxyActive = hasCloud || localProxy > 0 || cloudProxy > 0;
+  if (summary) {
+    summary.textContent = proxyActive
+      ? `Proxy Routing Preset (${report.preset})`
+      : `Proxy Routing Preset (${report.preset} — inactive when ai-wrap serve is off)`;
+  }
+  if (details && !userToggledPreset && details.open !== proxyActive) {
+    lastAutoPresetOpen = proxyActive;
+    details.open = proxyActive;
+  }
+
   const container = document.getElementById("preset-buttons");
   if (!container) return;
   container.replaceChildren();
   for (const preset of PRESETS) {
     const btn = el("button", {
-      className: preset === activePreset ? "active" : "",
+      className: preset === report.preset ? "active" : "",
       text: preset,
     });
     btn.type = "button";
@@ -206,10 +380,38 @@ function renderPresets(activePreset: string): void {
   }
 }
 
+function renderHookReceipt(handoff: HandoffInfo | null): void {
+  const badgeEl = document.getElementById("hook-receipt-badge");
+  if (!badgeEl) return;
+  badgeEl.replaceChildren();
+  currentHookFresh = false;
+  const ss = handoff?.hook_receipt?.session_start;
+  if (!ss || typeof ss.ts !== "string") {
+    return;
+  }
+  const tsMs = Date.parse(ss.ts);
+  if (!Number.isFinite(tsMs)) {
+    return;
+  }
+  const ageText = formatAge(tsMs);
+  const chars = typeof ss.injected_chars === "number" ? ss.injected_chars : 0;
+  const fmt = typeof ss.format === "string" && ss.format ? ss.format : "hook";
+  const trunc = ss.truncated === true ? " · truncated" : "";
+  const ageMs = Date.now() - tsMs;
+  currentHookFresh = ageMs >= 0 && ageMs < 30 * 60 * 1000 && (handoff?.stale_commits ?? 0) === 0;
+  badgeEl.appendChild(
+    el("span", {
+      className: currentHookFresh ? "badge ok" : "badge",
+      text: `Startup hook: ${fmt} (${chars} chars · ${ageText}${trunc})`,
+    }),
+  );
+}
+
 function renderHandoff(handoff: HandoffInfo | null): void {
   const container = document.getElementById("handoff-panel");
   if (!container) return;
   container.replaceChildren();
+  renderHookReceipt(handoff);
   syncWorkspaceButtons();
   if (!handoff) {
     container.className = "muted";
@@ -252,42 +454,216 @@ function renderHandoff(handoff: HandoffInfo | null): void {
   }
 }
 
-function renderRoi(
-  roi: RoiInfo,
-  usageSummary?: UsageSummary,
-  contextBudget?: ContextBudgetSummary,
-): void {
+function renderSavings(report: StatusReport): void {
   const container = document.getElementById("roi-panel");
   if (!container) return;
   container.replaceChildren();
-  const items: Array<[string, string, string?]> = [
-    ["Offload", `${Math.round((roi.offload_ratio || 0) * 100)}%`],
-    ["Local tok", (roi.local_tokens || 0).toLocaleString()],
-    ["Compress tok", (roi.compression_tokens || 0).toLocaleString()],
-    ["Cache hits", `${roi.cache_hits || 0}`, `${(roi.cache_tokens_saved || 0).toLocaleString()}t saved`],
-    ["Est. saved", `$${(roi.est_cost_saved_usd || 0).toFixed(4)}`],
+
+  const repo = report.offload?.repo;
+  const globalUsage = report.offload?.global;
+  const roi = report.roi;
+
+  const keptTokens = repo
+    ? repo.tokens_kept_out_of_cloud
+    : (roi.local_tokens || 0) + (roi.compression_tokens || 0) + (roi.cache_tokens_saved || 0);
+  const tier0Runs = repo ? repo.tier0_runs : 0;
+  const cacheHits = repo ? repo.cache_hits : (roi.cache_hits || 0);
+  const cacheSaved = repo ? repo.cache_tokens_saved : (roi.cache_tokens_saved || 0);
+  const localCompute = repo ? repo.compression_local_compute_tokens : (roi.compression_tokens || 0);
+  const proxyRatio = repo ? repo.proxy_offload_ratio : null;
+
+  const repoItems: Array<[string, string, string?]> = [
+    ["Tokens Kept Out of Cloud", keptTokens.toLocaleString()],
+    ["Local Checks Run", String(tier0Runs)],
+    ["Q&A Cache Hits", String(cacheHits), `${cacheSaved.toLocaleString()}t saved`],
   ];
-  if (usageSummary) {
-    items.push([
-      "24h usage",
-      `${usageSummary.totals_24h.total_tokens.toLocaleString()}t`,
-      `$${usageSummary.totals_24h.est_cost_usd.toFixed(3)}`,
+  if (proxyRatio !== null && proxyRatio !== undefined) {
+    repoItems.push(["Proxy Local Ratio", `${Math.round(proxyRatio * 100)}%`]);
+  }
+  if (report.context_budget) {
+    const warn = report.context_budget.warning_count > 0 ? ` · ${report.context_budget.warning_count}w` : "";
+    repoItems.push([
+      "Context",
+      `${report.context_budget.total_tokens.toLocaleString()}t`,
+      `${report.context_budget.utilization_pct}%${warn}`,
     ]);
   }
-  if (contextBudget) {
-    const warn = contextBudget.warning_count > 0 ? ` · ${contextBudget.warning_count}w` : "";
-    items.push(["Context", `${contextBudget.total_tokens.toLocaleString()}t`, `${contextBudget.utilization_pct}%${warn}`]);
-  }
-  for (const [label, value, sub] of items) {
+
+  const repoGrid = el("div", { className: "kpis" });
+  for (const [label, value, sub] of repoItems) {
     const children = [
       el("div", { className: "kpi-label", text: label }),
       el("div", { className: "kpi-value", text: value }),
     ];
-    if (sub) {
-      children.push(el("div", { className: "kpi-sub", text: sub }));
-    }
-    container.appendChild(el("div", { className: "kpi" }, children));
+    if (sub) children.push(el("div", { className: "kpi-sub", text: sub }));
+    repoGrid.appendChild(el("div", { className: "kpi" }, children));
   }
+
+  const repoBlock = el("div", { className: "scope-block" }, [
+    el("div", { className: "scope-title", text: "This Repo · All-Time" }),
+    repoGrid,
+    el("div", {
+      className: "muted",
+      text: `Local model compute: ${localCompute.toLocaleString()} tok (on-device, $0)`,
+    }),
+  ]);
+  (repoBlock.lastElementChild as HTMLElement).style.marginTop = "6px";
+
+  const cloudTracked = globalUsage
+    ? globalUsage.cloud_tracked
+    : Boolean((report.usage_summary?.totals_24h.total_tokens ?? 0) > 0);
+  const cloudTokens = globalUsage
+    ? globalUsage.cloud_24h_tokens
+    : (report.usage_summary?.totals_24h.total_tokens ?? 0);
+  const cloudCost = globalUsage
+    ? globalUsage.cloud_24h_cost_usd
+    : (report.usage_summary?.totals_24h.est_cost_usd ?? 0);
+  const cloudSources = globalUsage?.cloud_sources ?? report.usage_summary?.totals_24h.sources ?? [];
+  const sourceText = cloudSources.length ? ` (${cloudSources.join(", ")})` : "";
+  const cloudText = cloudTracked
+    ? `${cloudTokens.toLocaleString()} tok | $${cloudCost.toFixed(4)}${sourceText}`
+    : "Not tracked (IDE subscription)";
+
+  const globalBlock = el("div", { className: "scope-block" }, [
+    el("div", { className: "scope-title", text: "All Repos · 24h" }),
+    el("div", { className: "kpi" }, [
+      el("div", { className: "kpi-label", text: "Tracked Cloud Usage" }),
+      el("div", { className: "mono", text: cloudText }),
+    ]),
+  ]);
+
+  container.append(repoBlock, globalBlock);
+}
+
+function buildRoleChoices(
+  role: "router" | "coder" | "embed_model",
+  inventory: ModelsInventory,
+  activeTag: string,
+): string[] {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  const pushTag = (tag: string | undefined): void => {
+    const clean = (tag ?? "").trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    ordered.push(clean);
+  };
+  pushTag(activeTag);
+  pushTag(inventory.configured[role]);
+  const pool = role === "embed_model" ? inventory.embed_models : inventory.chat_models;
+  for (const tag of pool) pushTag(tag);
+  for (const item of inventory.suggestions[role] ?? []) {
+    if (item.installed) pushTag(item.tag);
+  }
+  return ordered;
+}
+
+function renderModels(summary?: ModelsSummary): void {
+  const summaryEl = document.getElementById("models-summary");
+  const scanStatusEl = document.getElementById("models-scan-status");
+  const pickerEl = document.getElementById("models-picker-area");
+  const saveBtn = document.getElementById("save-models-btn");
+  if (!summaryEl || !pickerEl || !scanStatusEl) return;
+
+  summaryEl.replaceChildren();
+  const active = summary ?? (modelsInventory ? { ...modelsInventory.configured, active_profile: modelsInventory.active_profile, profile_source: modelsInventory.profile_source, ollama_base_url: modelsInventory.ollama_base_url } : undefined);
+  if (!active) {
+    summaryEl.className = "muted";
+    summaryEl.textContent = "Model configuration unavailable.";
+  } else {
+    summaryEl.className = "";
+    summaryEl.appendChild(
+      el("div", { className: "kv" }, [
+        el("strong", { text: "Profile: " }),
+        el("span", { className: "mono", text: `${active.active_profile} (${active.profile_source})` }),
+        document.createTextNode("  ·  "),
+        el("span", { className: "mono muted", text: active.ollama_base_url }),
+      ]),
+    );
+    summaryEl.appendChild(
+      el("div", { className: "kv mono" }, [
+        document.createTextNode(`router=${active.router}  coder=${active.coder}  embed=${active.embed_model}`),
+      ]),
+    );
+    if (active.heavy) {
+      summaryEl.appendChild(
+        el("div", {
+          className: "muted mono",
+          text: `heavy=${active.heavy} (CLI/TOML only)`,
+        }),
+      );
+    }
+  }
+
+  scanStatusEl.replaceChildren();
+  pickerEl.replaceChildren();
+  if (!modelsInventory) {
+    saveBtn?.classList.add("hidden");
+    syncWorkspaceButtons();
+    return;
+  }
+
+  saveBtn?.classList.remove("hidden");
+  if (!dirtyModelsDraft) {
+    dirtyModelsDraft = {
+      router: active?.router ?? modelsInventory.configured.router,
+      coder: active?.coder ?? modelsInventory.configured.coder,
+      embed_model: active?.embed_model ?? modelsInventory.configured.embed_model,
+    };
+  }
+
+  const loadedText = modelsInventory.loaded.length ? ` · loaded: ${modelsInventory.loaded.join(", ")}` : "";
+  scanStatusEl.textContent = modelsInventory.reachable
+    ? `Ollama reachable (${modelsInventory.installed.length} installed${loadedText})`
+    : `Ollama offline (${modelsInventory.error ?? "unreachable"}) — showing configured & pull commands`;
+
+  for (const [role, label] of PICKER_ROLES) {
+    const selectedTag = dirtyModelsDraft[role];
+    const choices = buildRoleChoices(role, modelsInventory, selectedTag);
+    const chipsWrap = el("div", { className: "model-chips" });
+    for (const tag of choices) {
+      const chip = el("button", {
+        className: tag === selectedTag ? "model-chip active" : "model-chip",
+        text: tag,
+      });
+      chip.type = "button";
+      chip.disabled = busy;
+      chip.addEventListener("click", () => {
+        if (!dirtyModelsDraft) return;
+        dirtyModelsDraft[role] = tag;
+        renderModels(currentReport?.models);
+      });
+      chipsWrap.appendChild(chip);
+    }
+
+    const roleChildren: (HTMLElement | Text)[] = [
+      el("div", { className: "sub-title", text: label }),
+      chipsWrap,
+    ];
+
+    const missing = (modelsInventory.suggestions[role] ?? []).filter((item) => !item.installed);
+    if (missing.length) {
+      const pullRow = el("div", { className: "pull-row" });
+      for (const sug of missing.slice(0, 2)) {
+        const pullBtn = el("button", {
+          className: "chip mono",
+          text: `Copy: ${sug.pull_command}`,
+        });
+        pullBtn.type = "button";
+        pullBtn.disabled = busy;
+        pullBtn.addEventListener("click", () => {
+          void tryCopyText(sug.pull_command).then((copied) => {
+            setBanner(copied ? `Copied '${sug.pull_command}'.` : `Run in terminal: ${sug.pull_command}`);
+          });
+        });
+        pullRow.appendChild(pullBtn);
+      }
+      roleChildren.push(pullRow);
+    }
+
+    pickerEl.appendChild(el("div", { className: "model-role" }, roleChildren));
+  }
+  syncWorkspaceButtons();
 }
 
 function cooldownRemainingText(untilIso: string | null): string | null {
@@ -387,6 +763,24 @@ function renderDaily(rows: DailyRow[]): void {
   container.appendChild(table);
 }
 
+function formatCompressionTokens(c: RecentCompression): string {
+  const raw = c.raw_est_tokens ?? 0;
+  if (raw > 0) {
+    const emitted = c.emitted_est_tokens ?? 0;
+    const net = c.net_tokens_saved ?? 0;
+    return `${raw} -> ${emitted}t (saved ${net}t)`;
+  }
+  return `${(c.prompt_tokens ?? 0) + (c.eval_tokens ?? 0)}t`;
+}
+
+function formatCompressionStatus(c: RecentCompression): string {
+  if ((c.raw_est_tokens ?? 0) > 0 && c.mode) {
+    const fid = c.fidelity_status ? ` · ${c.fidelity_status}` : "";
+    return `${c.mode}${fid}`;
+  }
+  return c.status;
+}
+
 function renderRecent(recent: StatusReport["recent"]): void {
   const reqEl = document.getElementById("requests-panel");
   if (reqEl) {
@@ -427,8 +821,8 @@ function renderRecent(recent: StatusReport["recent"]): void {
         tbody.appendChild(
           el("tr", {}, [
             el("td", { className: "mono", text: c.kind }),
-            el("td", { className: "mono", text: c.status }),
-            el("td", { className: "right mono", text: `${c.prompt_tokens + c.eval_tokens}t` }),
+            el("td", { className: "mono", text: formatCompressionStatus(c) }),
+            el("td", { className: "right mono", text: formatCompressionTokens(c) }),
             el("td", { className: "right mono", text: `${c.total_ms}ms` }),
           ]),
         );
@@ -443,9 +837,10 @@ function renderReport(report: StatusReport): void {
   currentReport = report;
   const ver = document.getElementById("version-label");
   if (ver) ver.textContent = `v${report.version}`;
-  renderPresets(report.preset);
+  renderPresets(report);
   renderHandoff(report.handoff);
-  renderRoi(report.roi, report.usage_summary, report.context_budget);
+  renderSavings(report);
+  renderModels(report.models);
   renderProviders(report.providers, report.failover_threshold);
   renderDaily(report.daily_savings);
   renderRecent(report.recent);
@@ -464,7 +859,9 @@ function handleToolResult(
   if (report) {
     receivedInitialResult = true;
     renderReport(report);
-    setBanner(successMessage ?? "");
+    const cacheNotice = report.model_switch?.cache_notice;
+    const msg = cacheNotice && successMessage ? `${successMessage} ${cacheNotice}` : (successMessage ?? cacheNotice ?? "");
+    setBanner(msg);
   } else {
     setBanner("Status payload did not include structured data.", true);
   }
@@ -479,20 +876,23 @@ async function tryCopyText(text: string): Promise<boolean> {
   } catch {
     // Sandboxed webviews may block navigator.clipboard; fall back below.
   }
-  const box = document.getElementById("resume-brief-box") as HTMLTextAreaElement | null;
-  if (box) {
-    box.focus();
-    box.select();
-    try {
-      return document.execCommand("copy");
-    } catch {
-      return false;
-    } finally {
-      box.setSelectionRange(0, 0);
-      box.blur();
-    }
+  const tmp = document.createElement("textarea");
+  tmp.value = text;
+  tmp.setAttribute("readonly", "");
+  tmp.style.position = "fixed";
+  tmp.style.left = "-9999px";
+  tmp.style.top = "0";
+  tmp.style.opacity = "0";
+  document.body.appendChild(tmp);
+  tmp.focus();
+  tmp.select();
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(tmp);
   }
-  return false;
 }
 
 async function showResumeBrief(report: StatusReport): Promise<void> {
@@ -517,7 +917,7 @@ async function runMutation(
   successMessage?: string,
 ): Promise<StatusReport | null> {
   if (busy) return null;
-  setBusy(true);
+  const token = beginBusy();
   setBanner(`Running ${name}…`);
   try {
     const result = await app.callServerTool({ name, arguments: args });
@@ -527,20 +927,116 @@ async function runMutation(
     setBanner(err instanceof Error ? err.message : String(err), true);
     return null;
   } finally {
-    setBusy(false);
+    endBusy(token);
   }
 }
 
-async function sendHandoffToChat(): Promise<void> {
+function extractModelsInventory(result: {
+  structuredContent?: unknown;
+  content?: Array<{ type?: string; text?: string }>;
+}): ModelsInventory | null {
+  const sc = result.structuredContent as { models_inventory?: unknown } | undefined;
+  if (sc?.models_inventory && typeof sc.models_inventory === "object") {
+    return sc.models_inventory as ModelsInventory;
+  }
+  return null;
+}
+
+async function probeModels(): Promise<void> {
+  if (busy) return;
+  const token = beginBusy();
+  setBanner("Scanning installed Ollama models…");
+  try {
+    const result = await app.callServerTool({ name: "app_probe_models", arguments: {} });
+    if (result.isError) {
+      const errText = result.content?.find((c) => c.type === "text")?.text ?? "Model scan failed.";
+      setBanner(errText, true);
+      return;
+    }
+    const inv = extractModelsInventory(result);
+    if (!inv) {
+      setBanner("Model inventory response was incomplete.", true);
+      return;
+    }
+    modelsInventory = inv;
+    dirtyModelsDraft = {
+      router: currentReport?.models?.router ?? inv.configured.router,
+      coder: currentReport?.models?.coder ?? inv.configured.coder,
+      embed_model: currentReport?.models?.embed_model ?? inv.configured.embed_model,
+    };
+    renderModels(currentReport?.models);
+    setBanner(
+      inv.reachable
+        ? `Scanned Ollama (${inv.installed.length} installed models).`
+        : `Ollama offline — showing configured models and pull commands.`,
+    );
+  } catch (err) {
+    setBanner(err instanceof Error ? err.message : String(err), true);
+  } finally {
+    endBusy(token);
+  }
+}
+
+async function saveModels(): Promise<void> {
+  if (busy || !dirtyModelsDraft) return;
+  const base = currentReport?.models ?? modelsInventory?.configured;
+  if (!base) return;
+  const args: Record<string, unknown> = {
+    profile: currentReport?.models?.active_profile ?? modelsInventory?.active_profile,
+  };
+  let changed = 0;
+  for (const [role] of PICKER_ROLES) {
+    if (dirtyModelsDraft[role] && dirtyModelsDraft[role] !== base[role]) {
+      args[role] = dirtyModelsDraft[role];
+      changed += 1;
+    }
+  }
+  if (!changed) return;
+  const updated = await runMutation("app_set_models", args, "Updated local model selections.");
+  if (updated) {
+    dirtyModelsDraft = null;
+    if (modelsInventory && updated.model_switch?.models) {
+      modelsInventory.configured = updated.model_switch.models;
+    }
+    renderModels(updated.models);
+  }
+}
+
+function openHandoffDrawer(): void {
   if (!currentReport?.handoff) return;
   const h = currentReport.handoff;
-  const summary = [
+  pendingHandoffSummary = [
     `ai-wrap status (${currentReport.preset}, ${h.stale_commits} stale commits):`,
     `- Objective: ${h.objective || "(not set)"}`,
     `- Next action: ${h.next_action || "(not set)"}`,
   ].join("\n");
+  const drawer = document.getElementById("handoff-drawer");
+  const preview = document.getElementById("handoff-preview-text");
+  const tokEl = document.getElementById("handoff-token-est");
+  const freshNote = document.getElementById("handoff-fresh-note");
+  if (preview) preview.textContent = pendingHandoffSummary;
+  if (tokEl) tokEl.textContent = `~${Math.ceil(pendingHandoffSummary.length / 4)} tok`;
+  if (freshNote) {
+    if (currentHookFresh) {
+      freshNote.textContent = "Startup hook already injected this brief recently; posting again uses a chat turn.";
+      freshNote.classList.remove("hidden");
+    } else {
+      freshNote.textContent = "";
+      freshNote.classList.add("hidden");
+    }
+  }
+  drawer?.classList.remove("hidden");
+}
+
+function closeHandoffDrawer(): void {
+  document.getElementById("handoff-drawer")?.classList.add("hidden");
+}
+
+async function confirmSendHandoffToChat(): Promise<void> {
+  if (!pendingHandoffSummary) return;
   try {
-    await app.sendMessage({ role: "user", content: [{ type: "text", text: summary }] });
+    await app.sendMessage({ role: "user", content: [{ type: "text", text: pendingHandoffSummary }] });
+    closeHandoffDrawer();
     setBanner("Sent handoff summary to chat.");
   } catch (err) {
     setBanner(err instanceof Error ? err.message : String(err), true);
@@ -597,6 +1093,16 @@ function renderResumePickers(providerInput: HTMLInputElement | null): void {
 }
 
 async function main(): Promise<void> {
+  const presetDetails = document.getElementById("preset-details") as HTMLDetailsElement | null;
+  presetDetails?.addEventListener("toggle", () => {
+    if (lastAutoPresetOpen !== null && presetDetails.open === lastAutoPresetOpen) {
+      lastAutoPresetOpen = null;
+      return;
+    }
+    lastAutoPresetOpen = null;
+    userToggledPreset = true;
+  });
+
   const refreshBtn = document.getElementById("refresh-btn");
   refreshBtn?.addEventListener("click", () => {
     void runMutation("app_refresh_status", {}, "Refreshed.");
@@ -604,7 +1110,21 @@ async function main(): Promise<void> {
 
   const sendBtn = document.getElementById("send-handoff-btn");
   sendBtn?.addEventListener("click", () => {
-    void sendHandoffToChat();
+    openHandoffDrawer();
+  });
+
+  document.getElementById("confirm-send-handoff-btn")?.addEventListener("click", () => {
+    void confirmSendHandoffToChat();
+  });
+  document.getElementById("cancel-send-handoff-btn")?.addEventListener("click", () => {
+    closeHandoffDrawer();
+  });
+
+  document.getElementById("scan-models-btn")?.addEventListener("click", () => {
+    void probeModels();
+  });
+  document.getElementById("save-models-btn")?.addEventListener("click", () => {
+    void saveModels();
   });
 
   const providerInput = document.getElementById("cooldown-provider") as HTMLInputElement | null;
@@ -628,10 +1148,7 @@ async function main(): Promise<void> {
   });
 
   document.getElementById("prepare-resume-btn")?.addEventListener("click", () => {
-    const provider = providerInput?.value.trim() ?? "";
-    const mins = selectedDurationMins;
-    const args: Record<string, unknown> = provider ? { cooldown_provider: provider, duration_minutes: mins } : {};
-    void runMutation("app_prepare_resume", args).then((report) => {
+    void runMutation("app_prepare_resume", {}).then((report) => {
       if (report) {
         return showResumeBrief(report);
       }
