@@ -233,7 +233,7 @@ def test_mcp_app_dashboard_and_app_only_tools(tmp_path: Path, monkeypatch: pytes
     dash_meta = tools["open_dashboard"]["_meta"]
     assert dash_meta["ui"]["resourceUri"] == "ui://ai-wrap/status.html"
     entrypoints = {e["type"]: e["title"] for e in dash_meta["com.google.antigravity/ui"]["entrypoints"]}
-    assert entrypoints == {"aux_pane": "ai-wrap Status", "global": "ai-wrap"}
+    assert entrypoints == {"aux_pane": "ai-wrap", "global": "ai-wrap"}
 
     for app_tool in ("app_refresh_status", "app_set_preset", "app_clear_cooldown"):
         assert tools[app_tool]["_meta"]["ui"]["visibility"] == ["app"]

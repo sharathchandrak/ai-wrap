@@ -51,7 +51,7 @@ _DASHBOARD_TOOL_META = {
     "ui": {"resourceUri": APP_RESOURCE_URI},
     "com.google.antigravity/ui": {
         "entrypoints": [
-            {"type": "aux_pane", "title": "ai-wrap Status"},
+            {"type": "aux_pane", "title": "ai-wrap"},
             {"type": "global", "title": "ai-wrap"},
         ]
     },
@@ -773,7 +773,7 @@ def build_server(root: Path) -> McpServer:
         ),
         APP_RESOURCE_URI: ResourceDef(
             APP_RESOURCE_URI,
-            "ai-wrap Status App",
+            "ai-wrap",
             APP_MIME_TYPE,
             _read_app_html,
             meta={"ui": {"prefersBorder": False}},
