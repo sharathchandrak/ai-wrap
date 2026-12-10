@@ -4,11 +4,15 @@ Guardrail G1: excludes .ai-context/, lockfiles (including nested monorepo paths)
 binary files and .min.* assets, then enforces the input token budget by ranking
 files by risk tier (active_working_set -> source -> configs -> tests -> docs)
 and truncating per file with explicit omission notes.
+
+This module MUST stay 100% Python standard library: ``aiorch.hooks`` imports
+``scrub_secrets`` from it on the IDE hook fast path.
 """
 
 from __future__ import annotations
 
 import math
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -57,6 +61,20 @@ def scrub_secrets(text: str) -> str:
         cleaned = pattern.sub(repl, cleaned)
     return cleaned
 
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def strip_ansi(text: str) -> str:
+    """Remove ANSI CSI/OSC escape sequences. Always run BEFORE ``scrub_secrets`` (codes can split a secret)."""
+    return _ANSI_RE.sub("", text)
+
+
+def normalize_newlines(text: str) -> str:
+    """Map CRLF and bare CR to LF so every line-numbering consumer splits identically on ``"\\n"``."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 _CONFIG_SUFFIXES = {".toml", ".json", ".yaml", ".yml", ".ini", ".cfg", ".sql"}
 _DOC_SUFFIXES = {".md", ".txt", ".rst", ".snap"}
 
@@ -76,9 +94,23 @@ class DiffFile:
 @dataclass
 class FilteredDiff:
     text: str
-    kept_paths: list[str] = field(default_factory=list)
+    kept_paths: list[str] = field(default_factory=list)  # paths whose patches survived max_files + budget
     notes: list[str] = field(default_factory=list)
     input_est_tokens: int = 0
+    raw_est_tokens: int = 0  # scrubbed post-exclusion tokens BEFORE max_files capping / truncation
+    kept_files: list[DiffFile] = field(default_factory=list)  # all scrubbed post-exclusion files
+
+
+def truncate_log(text: str, budget_tokens: int) -> tuple[str, list[str]]:
+    """Deterministic head(20%)+tail(80%) truncation â€” stack traces live at the end."""
+    if estimate_tokens(text) <= budget_tokens:
+        return text, []
+    char_budget = budget_tokens * 4
+    head_chars = char_budget // 5
+    tail_chars = char_budget - head_chars
+    omitted = len(text) - head_chars - tail_chars
+    truncated = text[:head_chars] + f"\n... ({omitted} chars omitted by ai-wrap) ...\n" + text[-tail_chars:]
+    return truncated, [f"log truncated: {omitted} middle chars omitted to fit input budget"]
 
 
 def _unquote_git_path(raw: str) -> str:
@@ -134,9 +166,19 @@ def noise_reason(path: str) -> str | None:
     return None
 
 
+def normalize_path(path: str, *, case_fold: bool | None = None, strip_git_prefix: bool = False) -> str:
+    """Normalize separators and leading ``./`` (dotfile-safe); optionally strip one git ``a/``/``b/`` prefix."""
+    p = path.replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    if strip_git_prefix and p[:2] in ("a/", "b/"):
+        p = p[2:]
+    fold = (os.name == "nt") if case_fold is None else case_fold
+    return (p.casefold() if fold else p) or path
+
+
 def _normalize_path(path: str) -> str:
-    norm = path.replace("\\", "/").lstrip("./")
-    return norm or path
+    return normalize_path(path, case_fold=False, strip_git_prefix=False)
 
 
 def _priority_tier(path: str, working_set: set[str]) -> int:
@@ -156,7 +198,7 @@ def _priority_tier(path: str, working_set: set[str]) -> int:
         or ".spec." in name
     ):
         return 3
-    if posix.suffix.lower() in _CONFIG_SUFFIXES or name.startswith("Dockerfile"):
+    if posix.suffix.lower() in _CONFIG_SUFFIXES or name.lower().startswith("dockerfile"):
         return 2
     return 1
 
@@ -178,28 +220,53 @@ def _truncate_patch(patch: str, token_share: int) -> tuple[str, int]:
     return patch, 0
 
 
-def filter_and_truncate(
-    files: list[DiffFile],
-    *,
-    input_budget_tokens: int = 6000,
-    max_files: int = 40,
-    working_set: set[str] | None = None,
-) -> FilteredDiff:
-    ws = {_normalize_path(p) for p in (working_set or set())}
-    notes: list[str] = []
-    kept: list[DiffFile] = []
-    for f in sorted(files, key=lambda f: f.path):
-        reason = "binary file" if f.is_binary else noise_reason(f.path)
+_SECRET_NOISE_REASONS = frozenset({"secret/env file", "private key/cert", "secret/credentials file"})
+_RENAME_SOURCE_RE = re.compile(r"^(?:rename|copy) from (.+)$")
+_HEADER_SOURCE_RE = re.compile(r'^diff --git ("a/.*?"|a/\S+) ')
+
+
+def diff_source_paths(patch: str) -> list[str]:
+    """Pre-image paths of a per-file patch: the ``a/`` header path plus any ``rename/copy from`` source."""
+    paths: list[str] = []
+    for line in patch.splitlines():
+        if line.startswith("@@"):
+            break
+        header = _HEADER_SOURCE_RE.match(line)
+        if header:
+            src = _unquote_git_path(header.group(1))
+            paths.append(src[2:] if src.startswith("a/") else src)
+            continue
+        moved = _RENAME_SOURCE_RE.match(line)
+        if moved:
+            paths.append(_unquote_git_path(moved.group(1)))
+    return paths
+
+
+def _file_noise_reason(f: DiffFile) -> str | None:
+    """Exclusion reason checked against the destination AND any rename/copy source path."""
+    if f.is_binary:
+        return "binary file"
+    for candidate in (f.path, *diff_source_paths(f.patch)):
+        reason = noise_reason(candidate)
         if reason:
-            notes.append(f"excluded {f.path} ({reason})")
-        else:
+            return reason
+    return None
+
+
+def _split_noise(files: list[DiffFile]) -> tuple[list[DiffFile], list[str]]:
+    kept: list[DiffFile] = []
+    notes: list[str] = []
+    for f in sorted(files, key=lambda f: f.path):
+        reason = _file_noise_reason(f)
+        if reason is None:
             kept.append(f)
+            continue
+        label = "<secret file>" if reason in _SECRET_NOISE_REASONS else f.path
+        notes.append(f"excluded {label} ({reason})")
+    return kept, notes
 
-    kept.sort(key=lambda f: (_priority_tier(f.path, ws), f.path))
-    if len(kept) > max_files:
-        notes.extend(f"omitted {f.path} (over max_files={max_files} cap)" for f in kept[max_files:])
-        kept = kept[:max_files]
 
+def _fit_patches(kept: list[DiffFile], input_budget_tokens: int, notes: list[str]) -> list[str]:
     total = sum(estimate_tokens(f.patch) for f in kept)
     patches: list[str] = []
     if total > input_budget_tokens and kept:
@@ -220,11 +287,35 @@ def filter_and_truncate(
         dropped = kept[len(patches) - 1]
         notes.append(f"omitted {dropped.path} (input budget exhausted)")
         patches.pop()
+    return patches
 
-    text = scrub_secrets("\n".join(patches))
+
+def filter_and_truncate(
+    files: list[DiffFile],
+    *,
+    input_budget_tokens: int = 6000,
+    max_files: int = 40,
+    working_set: set[str] | None = None,
+) -> FilteredDiff:
+    ws = {_normalize_path(p) for p in (working_set or set())}
+    kept, notes = _split_noise(files)
+    kept.sort(key=lambda f: (_priority_tier(f.path, ws), f.path))
+    # Scrub BEFORE measuring/truncating so raw_est_tokens, skeletons and captures never see raw secrets.
+    scrubbed = [DiffFile(path=f.path, patch=scrub_secrets(f.patch)) for f in kept]
+    raw_est_tokens = sum(estimate_tokens(f.patch) for f in scrubbed)
+
+    capped = scrubbed
+    if len(capped) > max_files:
+        notes.extend(f"omitted {f.path} (over max_files={max_files} cap)" for f in capped[max_files:])
+        capped = capped[:max_files]
+
+    patches = _fit_patches(capped, input_budget_tokens, notes)
+    text = "\n".join(patches)
     return FilteredDiff(
         text=text,
-        kept_paths=[f.path for f in kept[: len(patches)]],
+        kept_paths=[f.path for f in capped[: len(patches)]],
         notes=notes,
         input_est_tokens=estimate_tokens(text),
+        raw_est_tokens=raw_est_tokens,
+        kept_files=scrubbed,
     )

@@ -165,4 +165,10 @@ Format:
   `.env*`/private keys are excluded and common credential patterns are scrubbed before compression
   or handoff injection.
 
+## D-0010 — Phase A1 deterministic-first reversible offload, fidelity gate, SQLite v3, and pure-stdlib hook receipts
 
+- Date: 2026-12-10
+- Status: accepted
+- Decision: Implement Spine A Phase A1 inside the 4-dependency pure-Python core: deterministic diff/log skeletons with bounded scrubbed captures under .ai-context/local/logs/captures/, dual-coordinate line remapping for >500 KB logs, pre-trim deterministic fidelity gate with shared cfg.budget_tokens (~55% skeleton / ~45% overlay) and overlay-only net-reduction check, additive lock-guarded SQLite v3 migration on compression_runs, uninitialized-repo write isolation, and pure-stdlib bounded-lock dual-slot last_hook.json receipts.
+- Rationale: Removes the hard Ollama requirement on CPU-only/offline machines, prevents unverified small-model hallucinations and ANSI-wrapped secret leakage, preserves v0.8.5 rollback compatibility and status_report()['roi'] JSON stability, and proves IDE startup hook execution without violating D5 or D-0007.
+- Consequences: filtering.py stays 100% stdlib; compress diff/log succeed offline with exit 0; Phase A2 (UI telemetry overhaul, semantic cache partitioning, config locking, interactive model pickers) and Phase A3 (llama-server HTTP backend) remain staged in separate design docs. Design: docs/designs/phase-a1-deterministic-offload.md

@@ -11,13 +11,15 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from aiorch.compress.log_compressor import run_log_compression, truncate_log
-from aiorch.compress.ollama_client import OllamaError
+from aiorch.compress.captures import CaptureSlice, write_capture
+from aiorch.compress.filtering import estimate_tokens, normalize_newlines, scrub_secrets, strip_ansi, truncate_log
+from aiorch.compress.log_compressor import run_log_compression
 from aiorch.compress.schemas import render_log_brief
 from aiorch.compress.service import CompressorInputError
+from aiorch.compress.skeleton import build_log_skeleton
 from aiorch.config import load_repo_config
 from aiorch.state.schema import Stack
-from aiorch.state.store import StateError, context_dir, load_state
+from aiorch.state.store import StateError, context_dir, detect_stack, load_state
 from aiorch.telemetry.db import record_tier0_run, set_runtime_state
 
 _JS_DEFAULTS: dict[str, list[str]] = {
@@ -54,6 +56,7 @@ class Tier0Result:
     output: str
     compressed_digest: str = ""
     notes: list[str] = field(default_factory=list)
+    capture_path: str | None = None
 
 
 def _venv_tool(root: Path, tool: str) -> str | None:
@@ -155,10 +158,13 @@ def available_checks(root: Path) -> dict[str, list[str]]:
     try:
         stack = load_state(root).project.stack
     except StateError:
-        try:
-            stack = Stack(repo_cfg.stack)
-        except ValueError:
-            stack = Stack.GENERIC
+        if (context_dir(root) / "config.toml").is_file():
+            try:
+                stack = Stack(repo_cfg.stack)
+            except ValueError:
+                stack = Stack.GENERIC
+        else:  # uninitialized repo: detect from project files instead of defaulting to "mixed"
+            stack = detect_stack(root)
 
     checks = detect_checks(root, stack)
     for name, argv in repo_cfg.checks.items():
@@ -169,21 +175,71 @@ def available_checks(root: Path) -> dict[str, list[str]]:
     return checks
 
 
-def _compress_failure(root: Path, combined: str, notes: list[str]) -> str:
-    if not combined.strip():
-        return ""
+_OUTPUT_BUDGET_TOKENS = 1500
+
+
+def _merge_notes(notes: list[str], extra: list[str]) -> None:
+    for note in extra:
+        if note not in notes:
+            notes.append(note)
+
+
+def _compress_failure(root: Path, combined: str, returncode: int, capture_path: str | None, notes: list[str]) -> str:
+    """Verified LLM overlay ONLY (the deterministic skeleton is already in ``output``); '' when unavailable."""
     try:
-        outcome = run_log_compression(root, combined)
-        notes.extend(outcome.notes)
-        return render_log_brief(outcome.summary)  # type: ignore[arg-type]
-    except (OllamaError, CompressorInputError) as exc:
-        notes.append(f"log compression skipped: {exc}")
+        outcome = run_log_compression(root, combined, exit_code=returncode, prewritten_capture_path=capture_path)
+    except CompressorInputError as exc:
+        _merge_notes(notes, [f"log compression skipped: {exc}"])
         return ""
+    _merge_notes(notes, [*outcome.notes, *(f"overlay discarded ({w})" for w in outcome.fidelity_warnings)])
+    if outcome.summary is None:
+        return ""
+    digest = render_log_brief(outcome.summary)  # type: ignore[arg-type]
+    if outcome.budget_omissions:
+        digest += "\n\n" + "\n".join(f"- {o}" for o in outcome.budget_omissions)
+    return digest
 
 
-def run_check(
-    root: Path, name: str, *, timeout: float = 120.0, compress_on_fail: bool = False
-) -> Tier0Result:
+def _build_output(root: Path, combined: str, returncode: int) -> tuple[str, list[str], str | None]:
+    """Return ``(output, notes, capture_path)``; writes at most one capture (failing or oversized runs only)."""
+    if not combined:
+        return "", [], None
+    capture_path: str | None = None
+    cap_slice: CaptureSlice | None = None
+    oversized = estimate_tokens(combined) > _OUTPUT_BUDGET_TOKENS
+    if (returncode != 0 or oversized) and context_dir(root).is_dir():
+        capture_path, cap_slice = write_capture(root, kind="tier0", scrubbed_text=combined)
+    if returncode != 0:
+        output, notes = build_log_skeleton(
+            combined, budget_tokens=_OUTPUT_BUDGET_TOKENS, capture_path=capture_path, capture_slice=cap_slice
+        )
+        return output, notes, capture_path
+    output, notes = truncate_log(combined, budget_tokens=_OUTPUT_BUDGET_TOKENS)
+    if capture_path:
+        output += f"\nRaw scrubbed log: {capture_path}"
+    return output, notes, capture_path
+
+
+def _record_verification(root: Path, name: str, returncode: int, duration_ms: int) -> None:
+    if not context_dir(root).is_dir():  # uninitialized repos never get .ai-context/ telemetry
+        return
+    record_tier0_run(root)
+    try:
+        payload = json.dumps(
+            {
+                "check": name,
+                "ok": returncode == 0,
+                "returncode": returncode,
+                "duration_ms": duration_ms,
+                "ts": datetime.now(UTC).isoformat(),
+            }
+        )
+        set_runtime_state(root, "last_verification", payload)
+    except Exception:
+        pass
+
+
+def run_check(root: Path, name: str, *, timeout: float = 120.0, compress_on_fail: bool = False) -> Tier0Result:
     """Execute one allowlisted Tier 0 command without shell interpolation."""
     checks = available_checks(root)
     argv = checks.get(name)
@@ -213,30 +269,20 @@ def run_check(
         combined = f"Check '{name}' timed out after {timeout:.0f}s."
 
     duration_ms = int((time.perf_counter() - started) * 1000)
-    record_tier0_run(root)
-    if context_dir(root).is_dir():
-        try:
-            payload = json.dumps(
-                {
-                    "check": name,
-                    "ok": returncode == 0,
-                    "returncode": returncode,
-                    "duration_ms": duration_ms,
-                    "ts": datetime.now(UTC).isoformat(),
-                }
-            )
-            set_runtime_state(root, "last_verification", payload)
-        except Exception:
-            pass
-    truncated, notes = truncate_log(combined, budget_tokens=1500) if combined else ("", [])
-    digest = _compress_failure(root, combined, notes) if (returncode != 0 and compress_on_fail) else ""
+    combined = normalize_newlines(scrub_secrets(strip_ansi(combined))).strip()
+    _record_verification(root, name, returncode, duration_ms)
+    output, notes, capture_path = _build_output(root, combined, returncode)
+    digest = ""
+    if returncode != 0 and compress_on_fail and combined:
+        digest = _compress_failure(root, combined, returncode, capture_path, notes)
     return Tier0Result(
         name=name,
         command=argv,
         returncode=returncode,
         ok=(returncode == 0),
         duration_ms=duration_ms,
-        output=truncated,
+        output=output,
         compressed_digest=digest,
         notes=notes,
+        capture_path=capture_path,
     )

@@ -13,7 +13,7 @@ from pathlib import Path
 from aiorch.cache.semantic import DEFAULT_CACHE_THRESHOLD, lookup_qa, store_qa
 from aiorch.compress.diff_compressor import run_diff_compression
 from aiorch.compress.log_compressor import run_log_compression
-from aiorch.compress.schemas import LogSummary, render_diff_brief, render_log_brief
+from aiorch.compress.service import render_compression_output
 from aiorch.config import VALID_PRESETS, atomic_write_text, set_global_preset
 from aiorch.mcp.server import McpServer, PromptDef, ResourceDef, ToolDef, ToolResult
 from aiorch.state import gitinfo
@@ -189,17 +189,19 @@ def _record_decision(root: Path, args: dict) -> str:
 
 
 def _compress_diff(root: Path, args: dict) -> str:
-    outcome = run_diff_compression(root, staged=bool(args.get("staged")), ref=args.get("ref") or None)
-    return render_diff_brief(outcome.summary, notes=outcome.notes)  # type: ignore[arg-type]
+    outcome = run_diff_compression(
+        root,
+        staged=bool(args.get("staged")),
+        ref=args.get("ref") or None,
+        deterministic=bool(args.get("deterministic", False)),
+    )
+    return render_compression_output(outcome)
 
 
 def _compress_log(root: Path, args: dict) -> str:
     log_text = str(args.get("log_text", ""))
-    outcome = run_log_compression(root, log_text)
-    rendered = render_log_brief(outcome.summary)  # type: ignore[arg-type]
-    if isinstance(outcome.summary, LogSummary) and outcome.notes:
-        rendered += "\n\n**Input truncation:** " + "; ".join(outcome.notes)
-    return rendered
+    outcome = run_log_compression(root, log_text, deterministic=bool(args.get("deterministic", False)))
+    return render_compression_output(outcome)
 
 
 def _run_tier0(root: Path, args: dict) -> str:
@@ -207,18 +209,18 @@ def _run_tier0(root: Path, args: dict) -> str:
     if not check or check == "list":
         return json.dumps({"available": available_checks(root)}, indent=2)
     res = run_check(root, check, compress_on_fail=bool(args.get("compress_on_fail", False)))
-    return json.dumps(
-        {
-            "name": res.name,
-            "ok": res.ok,
-            "returncode": res.returncode,
-            "duration_ms": res.duration_ms,
-            "output": res.output,
-            "compressed_digest": res.compressed_digest,
-            "notes": res.notes,
-        },
-        indent=2,
-    )
+    payload = {
+        "name": res.name,
+        "ok": res.ok,
+        "returncode": res.returncode,
+        "duration_ms": res.duration_ms,
+        "output": res.output,
+        "compressed_digest": res.compressed_digest,
+        "notes": res.notes,
+    }
+    if res.capture_path is not None:
+        payload["capture_path"] = res.capture_path
+    return json.dumps(payload, indent=2)
 
 
 def _cache_lookup(root: Path, args: dict) -> str:
@@ -483,13 +485,19 @@ def build_server(root: Path) -> McpServer:
         ),
         "compress_diff": ToolDef(
             "compress_diff",
-            "Read-only: compress a git diff with local Ollama into a digest (does not modify HANDOFF.md).",
+            "Compress a git diff into a deterministic skeleton (files, hunks) plus an optional fidelity-verified local"
+            " Ollama overlay. Does not modify HANDOFF.md; may write a scrubbed capture under .ai-context/local/.",
             _with_path_schema(
                 {
                     "type": "object",
                     "properties": {
                         "staged": {"type": "boolean", "default": False},
                         "ref": {"type": "string", "description": "Optional git ref range, e.g. HEAD~1..HEAD"},
+                        "deterministic": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "Skip the local LLM overlay (skeleton only).",
+                        },
                     },
                 }
             ),
@@ -498,12 +506,18 @@ def build_server(root: Path) -> McpServer:
         ),
         "compress_log": ToolDef(
             "compress_log",
-            "Read-only: compress a build/test log with local Ollama into root causes and fix options.",
+            "Compress a build/test log into a deterministic failure skeleton plus an optional fidelity-verified local"
+            " Ollama root-cause overlay. May write a scrubbed capture under .ai-context/local/.",
             _with_path_schema(
                 {
                     "type": "object",
                     "properties": {
-                        "log_text": {"type": "string", "description": "Raw build or test log text to compress."}
+                        "log_text": {"type": "string", "description": "Raw build or test log text to compress."},
+                        "deterministic": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "Skip the local LLM overlay (skeleton only).",
+                        },
                     },
                     "required": ["log_text"],
                 }

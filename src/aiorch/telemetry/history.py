@@ -8,12 +8,14 @@ import io
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from aiorch.compress.captures import prune_captures
 from aiorch.state.schema import SessionState
 from aiorch.state.store import handoff_path, save_state
 from aiorch.telemetry.db import connect, connect_global, db_path, global_db_path
 from aiorch.telemetry.usage import parse_since
 
 VALID_HISTORY_KINDS = ("all", "handoff", "request", "compression")
+_MODE_TAGS = {"deterministic": "det", "hybrid": "hyb", "deterministic_fallback": "fallback"}
 
 
 def _request_rows(conn, cutoff_iso: str, provider: str | None, limit: int) -> list[dict]:
@@ -48,25 +50,43 @@ def _request_rows(conn, cutoff_iso: str, provider: str | None, limit: int) -> li
     ]
 
 
+def _compression_row(r) -> dict:
+    raw = int(r["raw_est_tokens"] or 0)
+    emitted = int(r["emitted_est_tokens"] or 0)
+    saved = int(r["net_tokens_saved"] or 0)
+    mode = str(r["mode"] or "")
+    if raw > 0:
+        tag = _MODE_TAGS.get(mode, mode[:8])
+        tokens = emitted
+        summary = f"{r['kind']} [{tag}] {raw}->{emitted}t saved={saved}t"
+    else:  # legacy v2 row (or a run recorded before offload accounting)
+        tokens = int(r["prompt_tokens"] or 0) + int(r["eval_tokens"] or 0)
+        summary = f"{r['kind']} in~{r['input_est_tokens']} -> out {r['eval_tokens']} ({r['total_ms']}ms)"
+    return {
+        "kind": "compression",
+        "id": int(r["id"]),
+        "ts": str(r["ts"]),
+        "provider": "local",
+        "model": str(r["model"] or ""),
+        "status": str(r["status"]),
+        "tokens": tokens,
+        "summary": summary,
+        "mode": mode,
+        "fidelity_status": str(r["fidelity_status"] or ""),
+        "raw_est_tokens": raw,
+        "emitted_est_tokens": emitted,
+        "net_tokens_saved": saved,
+    }
+
+
 def _compression_rows(conn, cutoff_iso: str, limit: int) -> list[dict]:
     rows = conn.execute(
-        "SELECT id, ts, kind, model, status, prompt_tokens, eval_tokens, input_est_tokens, total_ms"
+        "SELECT id, ts, kind, model, status, prompt_tokens, eval_tokens, input_est_tokens, total_ms,"
+        " mode, fidelity_status, raw_est_tokens, emitted_est_tokens, net_tokens_saved"
         " FROM compression_runs WHERE ts >= ? ORDER BY id DESC LIMIT ?",
         (cutoff_iso, limit),
     ).fetchall()
-    return [
-        {
-            "kind": "compression",
-            "id": int(r["id"]),
-            "ts": str(r["ts"]),
-            "provider": "local",
-            "model": str(r["model"] or ""),
-            "status": str(r["status"]),
-            "tokens": int(r["prompt_tokens"] or 0) + int(r["eval_tokens"] or 0),
-            "summary": f"{r['kind']} in~{r['input_est_tokens']} -> out {r['eval_tokens']} ({r['total_ms']}ms)",
-        }
-        for r in rows
-    ]
+    return [_compression_row(r) for r in rows]
 
 
 def _handoff_rows(conn, cutoff_iso: str, limit: int) -> list[dict]:
@@ -173,17 +193,29 @@ def format_history_csv(rows: list[dict]) -> str:
 
 def prune_history(root: Path, *, older_than: str = "30d", include_global: bool = True) -> dict[str, int]:
     """Delete telemetry/checkpoint rows older than ``older_than``; returns deleted row counts."""
-    if older_than.strip().lower() == "all":
-        cutoff_iso = (datetime.now(UTC) + timedelta(seconds=1)).isoformat()
-    else:
-        cutoff_iso = parse_since(older_than).isoformat()
+    is_all = older_than.strip().lower() == "all"
+    cutoff_dt = (datetime.now(UTC) + timedelta(seconds=1)) if is_all else parse_since(older_than)
+    cutoff_iso = cutoff_dt.isoformat()
 
-    counts = {"request_log": 0, "compression_runs": 0, "handoff_checkpoints": 0, "quota_events": 0}
+    counts = {
+        "request_log": 0,
+        "compression_runs": 0,
+        "handoff_checkpoints": 0,
+        "savings_daily": 0,
+        "quota_events": 0,
+        "captures": 0,
+    }
     if db_path(root).exists():
         with connect(root) as conn:
             for table in ("request_log", "compression_runs", "handoff_checkpoints"):
                 cur = conn.execute(f"DELETE FROM {table} WHERE ts < ?", (cutoff_iso,))
                 counts[table] = int(cur.rowcount or 0)
+            if is_all:
+                cur = conn.execute("DELETE FROM savings_daily")
+            else:
+                cur = conn.execute("DELETE FROM savings_daily WHERE day < ?", (cutoff_dt.strftime("%Y-%m-%d"),))
+            counts["savings_daily"] = int(cur.rowcount or 0)
+    counts["captures"] = prune_captures(root, cutoff_ts=None if is_all else cutoff_dt.timestamp())
     if include_global and global_db_path().exists():
         with connect_global() as gconn:
             cur = gconn.execute("DELETE FROM quota_events WHERE ts < ?", (cutoff_iso,))

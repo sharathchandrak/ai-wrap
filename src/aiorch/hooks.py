@@ -13,8 +13,12 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 from aiorch.compress.filtering import scrub_secrets
 
@@ -69,9 +73,9 @@ def _read_last_verification(root: Path) -> str:
         return ""
     conn: sqlite3.Connection | None = None
     try:
-        conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=0.3)
+        conn = sqlite3.connect(f"{db_file.resolve().as_uri()}?mode=ro", uri=True, timeout=0.3)
         row = conn.execute("SELECT value FROM runtime_state WHERE key = 'last_verification'").fetchone()
-    except sqlite3.Error:
+    except (sqlite3.Error, OSError, ValueError):
         return ""
     finally:
         if conn is not None:
@@ -126,18 +130,20 @@ def _build_brief_parts(root: Path, state: dict) -> list[str]:
     return parts
 
 
-def _format_session_brief(root: Path) -> str:
+def _format_session_brief(root: Path) -> tuple[str, bool]:
+    """Return ``(brief, truncated)``; ``brief`` is empty when no usable state exists."""
     state_file = root / ".ai-context" / "SESSION_STATE.json"
     try:
         state = json.loads(state_file.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
-        return ""
+        return "", False
     if not isinstance(state, dict):
-        return ""
+        return "", False
     body = _sanitize_text("\n\n".join(_build_brief_parts(root, state)))
-    if len(body) > _BRIEF_CHAR_CAP:
+    truncated = len(body) > _BRIEF_CHAR_CAP
+    if truncated:
         body = body[:_BRIEF_CHAR_CAP] + "\n... (handoff truncated by ai-wrap)"
-    return f'<ai-wrap-handoff source="HANDOFF.md" trust="repo-context">\n{body}\n</ai-wrap-handoff>'
+    return f'<ai-wrap-handoff source="HANDOFF.md" trust="repo-context">\n{body}\n</ai-wrap-handoff>', truncated
 
 
 def _detect_format(payload: dict, fmt: str) -> str:
@@ -148,15 +154,125 @@ def _detect_format(payload: dict, fmt: str) -> str:
     return "antigravity"
 
 
+_RECEIPT_FILE = "last_hook.json"
+_RECEIPT_LOCK_BUDGET_S = 0.015
+_RECEIPT_REPLACE_BUDGET_S = 0.010
+
+
+@contextmanager
+def _hook_receipt_lock(lock_path: Path):
+    """Bounded non-blocking cross-process lock (<= ~15 ms); raises TimeoutError so callers fail open."""
+    with open(lock_path, "a+b") as fh:
+        fd = fh.fileno()
+        deadline = time.monotonic() + _RECEIPT_LOCK_BUDGET_S
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    fh.seek(0)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("hook receipt lock busy") from None
+                time.sleep(0.003)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                import msvcrt
+
+                fh.seek(0)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _load_receipt(path: Path) -> dict:
+    try:
+        existing = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return existing if isinstance(existing, dict) else {}
+
+
+def _replace_with_budget(src: str, dst: Path) -> None:
+    deadline = time.monotonic() + _RECEIPT_REPLACE_BUDGET_S
+    while True:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.002)
+
+
+def _write_receipt(path: Path, payload: dict) -> None:
+    tmp_name: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="\n", dir=path.parent, prefix=".last_hook.", suffix=".tmp", delete=False
+        ) as fh:
+            fh.write(json.dumps(payload, indent=2))
+            tmp_name = fh.name
+        _replace_with_budget(tmp_name, path)
+    except BaseException:
+        if tmp_name is not None:
+            try:
+                Path(tmp_name).unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
+def _update_hook_receipt(root: Path, *, slot: Literal["session_start", "stop"], data: dict) -> None:
+    """Non-clobbering ``last_hook.json`` receipt (pure stdlib, zero SQLite writes, always fail-open)."""
+    try:
+        context = root / ".ai-context"
+        if not context.is_dir():
+            return
+        local = context / "local"
+        local.mkdir(parents=True, exist_ok=True)
+        target = local / _RECEIPT_FILE
+        with _hook_receipt_lock(local / ".last_hook.lock"):
+            receipt = _load_receipt(target)
+            receipt["schema_version"] = 1
+            receipt["ts"] = data.get("ts", "")
+            receipt["event"] = slot
+            receipt[slot] = data
+            _write_receipt(target, receipt)
+    except (OSError, TimeoutError, ValueError):
+        pass
+
+
 def handle_session_start(payload: dict, *, fmt: str = "auto") -> dict:
     """Inject compact `.ai-context/` handoff at session startup (0 LLM calls, 0 git calls)."""
     root = find_context_root(_resolve_cwd(payload))
     if root is None:
         return {}
-    brief = _format_session_brief(root)
+    brief, truncated = _format_session_brief(root)
     if not brief:
         return {}
-    if _detect_format(payload, fmt) == "claude":
+    resolved_fmt = _detect_format(payload, fmt)
+    _update_hook_receipt(
+        root,
+        slot="session_start",
+        data={
+            "ts": datetime.now(UTC).isoformat(),
+            "format": resolved_fmt,
+            "injected_chars": len(brief),
+            "truncated": truncated,
+        },
+    )
+    if resolved_fmt == "claude":
         return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": brief}}
     return {"injectSteps": [{"systemMessage": {"systemMessage": brief}}]}
 
@@ -207,28 +323,43 @@ def _git_drifted(root: Path, state: dict) -> bool:
     live_paths = sorted(entry for entry in status.split("\0") if len(entry) >= 4)
     saved = state.get("working_tree_changes")
     saved_entries = [
-        f"{item.get('status', '  ')} {item.get('path', '')}"
-        for item in (saved or [])
-        if isinstance(item, dict)
+        f"{item.get('status', '  ')} {item.get('path', '')}" for item in (saved or []) if isinstance(item, dict)
     ]
     return live_paths != sorted(saved_entries)
 
 
-def handle_stop(payload: dict) -> dict:
-    """Deterministic Stop hook: refresh existing gitignored IDE shims if git state drifted."""
-    if payload.get("stop_hook_active") or payload.get("continuationActive"):
-        return {}
-    root = find_context_root(_resolve_cwd(payload))
-    if root is None or not _managed_shim_paths(root):
-        return {}
+def _maybe_refresh_shims(root: Path) -> bool:
+    """Refresh gitignored IDE shims when git state drifted; True only if shims were actually refreshed."""
+    if not _managed_shim_paths(root):
+        return False
     try:
         state = json.loads((root / ".ai-context" / "SESSION_STATE.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
-        return {}
-    if isinstance(state, dict) and _git_drifted(root, state):
-        from aiorch.state.ide_sync import refresh_existing_shims
+        return False
+    if not isinstance(state, dict) or not _git_drifted(root, state):
+        return False
+    from aiorch.state.ide_sync import refresh_existing_shims
 
-        refresh_existing_shims(root)
+    return bool(refresh_existing_shims(root))
+
+
+def handle_stop(payload: dict, *, fmt: str = "auto") -> dict:
+    """Deterministic Stop hook: refresh existing gitignored IDE shims if git state drifted; record a receipt."""
+    if payload.get("stop_hook_active") or payload.get("continuationActive"):
+        return {}
+    root = find_context_root(_resolve_cwd(payload))
+    if root is None:
+        return {}
+    refreshed = _maybe_refresh_shims(root)
+    _update_hook_receipt(
+        root,
+        slot="stop",
+        data={
+            "ts": datetime.now(UTC).isoformat(),
+            "format": _detect_format(payload, fmt),
+            "shims_refreshed": refreshed,
+        },
+    )
     return {}
 
 
@@ -272,7 +403,10 @@ def run_hook_cli(argv: list[str] | None = None) -> int:
     payload: dict = {}
     try:
         payload = _parse_stdin_json()
-        out = handle_session_start(payload, fmt=args.format) if args.event == "session-start" else handle_stop(payload)
+        if args.event == "session-start":
+            out = handle_session_start(payload, fmt=args.format)
+        else:
+            out = handle_stop(payload, fmt=args.format)
         print(json.dumps(out))
     except Exception as exc:
         _log_hook_error(payload, exc)

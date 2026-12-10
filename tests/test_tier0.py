@@ -5,12 +5,38 @@ from pathlib import Path
 
 import pytest
 
+from aiorch.compress.ollama_client import OllamaOfflineError
 from aiorch.state.store import init_context
 from aiorch.state.tier0 import available_checks, run_check
 from aiorch.telemetry.db import daily_savings
+from tests.conftest import VALID_LOG_JSON, mock_ollama_client
 
 
-def test_tier0_allowlist_pass_fail_and_daily_counter(git_repo: Path) -> None:
+def _captures(repo: Path) -> list[Path]:
+    cap = repo / ".ai-context" / "local" / "logs" / "captures"
+    return sorted(cap.glob("*.log")) if cap.is_dir() else []
+
+
+def _configure(repo: Path, **scripts: str) -> None:
+    """Register allowlisted checks that run small Python scripts with the active interpreter."""
+    body = ""
+    for name, source in scripts.items():
+        script = repo / "check_scripts" / f"{name}.py"
+        script.parent.mkdir(exist_ok=True)
+        script.write_text(source, encoding="utf-8")
+        body += f"{name} = ['{sys.executable}', '{script}']\n"  # TOML literal strings: no escaping needed
+    (repo / ".ai-context" / "config.toml").write_text(f'stack = "python"\n\n[checks]\n{body}', encoding="utf-8")
+
+
+def _offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    def factory() -> object:
+        raise OllamaOfflineError("Ollama is not running")
+
+    monkeypatch.setattr("aiorch.compress.log_compressor.make_client", factory)
+
+
+def test_tier0_allowlist_pass_fail_and_daily_counter(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _offline(monkeypatch)  # never reach a live Ollama on the host
     init_context(git_repo)
     checks = available_checks(git_repo)
     assert {"lint", "format_check", "tests"} <= set(checks)
@@ -18,22 +44,118 @@ def test_tier0_allowlist_pass_fail_and_daily_counter(git_repo: Path) -> None:
     with pytest.raises(ValueError, match="Unknown check"):
         run_check(git_repo, "rm_rf")
 
-    # Configure repo-level allowlisted checks using the active Python interpreter
-    (git_repo / ".ai-context" / "config.toml").write_text(
-        'stack = "python"\n\n[checks]\n'
-        f'ok_check = ["{sys.executable.replace("\\", "\\\\")}", "-c", "print(\'tier0 ok\')"]\n'
-        f'fail_check = ["{sys.executable.replace("\\", "\\\\")}", "-c", "import sys; print(\'boom\'); sys.exit(2)"]\n',
-        encoding="utf-8",
+    _configure(
+        git_repo,
+        ok_check="print('tier0 ok')\n",
+        fail_check="import sys\nprint('boom')\nsys.exit(2)\n",
     )
     ok_res = run_check(git_repo, "ok_check")
     assert ok_res.ok is True and ok_res.returncode == 0
     assert "tier0 ok" in ok_res.output
+    assert ok_res.capture_path is None and _captures(git_repo) == []  # short passing check: no capture
 
-    # Offline Ollama during compress_on_fail must not crash run_check
+    # Offline Ollama during compress_on_fail must not crash run_check; the skeleton is still returned.
     fail_res = run_check(git_repo, "fail_check", compress_on_fail=True)
     assert fail_res.ok is False and fail_res.returncode == 2
     assert "boom" in fail_res.output
-    assert any("log compression skipped" in n for n in fail_res.notes)
+    assert fail_res.compressed_digest == ""
+    assert fail_res.capture_path and (git_repo / fail_res.capture_path).is_file()
 
     days = daily_savings(git_repo)
     assert days and days[0]["tier0_runs"] == 2
+
+
+def test_tier0_redacts_secrets_inside_ansi_sequences(git_repo: Path) -> None:
+    init_context(git_repo)
+    _configure(
+        git_repo,
+        leaky="import sys\nprint('\\x1b[31mAPI_KEY=supersecretvalue1234\\x1b[0m')\nsys.exit(1)\n",
+    )
+    res = run_check(git_repo, "leaky")
+    assert "supersecretvalue1234" not in res.output and "\x1b[" not in res.output
+    assert "[REDACTED]" in res.output
+    assert res.capture_path
+    assert "supersecretvalue1234" not in (git_repo / res.capture_path).read_text(encoding="utf-8")
+
+
+def test_tier0_failure_output_is_a_deduplicated_error_skeleton(git_repo: Path) -> None:
+    init_context(git_repo)
+    _configure(
+        git_repo,
+        lint=(
+            "import sys\n"
+            "print('\\n'.join(f'ok line {i}' for i in range(400)))\n"
+            "print('src/app.py:10:5: F401 `os` imported but unused')\n"
+            "print('src/app.py:12:1: E501 Line too long')\n"
+            "print('Found 2 errors.')\n"
+            "sys.exit(1)\n"
+        ),
+    )
+    res = run_check(git_repo, "lint")
+    assert res.ok is False
+    assert "F401" in res.output and "E501" in res.output and "Found 2 errors." in res.output
+    assert "ok line 200" not in res.output  # passing noise is dropped from the skeleton
+    assert f"Raw scrubbed log: {res.capture_path}" in res.output
+
+
+def test_tier0_compress_on_fail_digest_is_overlay_only_and_skeleton_not_duplicated(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    init_context(git_repo)
+    monkeypatch.setattr("aiorch.compress.log_compressor.make_client", lambda: mock_ollama_client(VALID_LOG_JSON))
+    _configure(
+        git_repo,
+        tests=(
+            "import sys\n"
+            "print('\\n'.join(f'tests/t{i}.py::test_{i} PASSED' for i in range(300)))\n"
+            "print('Traceback (most recent call last):')\n"
+            "print('ModuleNotFoundError: No module named left-pad')\n"
+            "print('FAILED tests/test_app.py::test_import - ModuleNotFoundError')\n"
+            "sys.exit(1)\n"
+        ),
+    )
+    res = run_check(git_repo, "tests", compress_on_fail=True)
+    assert "Missing dependency 'left-pad'" in res.compressed_digest  # verified overlay
+    assert "Traceback (most recent call last):" in res.output  # skeleton lives in `output`
+    assert "Traceback (most recent call last):" not in res.compressed_digest  # ...and is not duplicated
+    assert len(_captures(git_repo)) == 1  # tier0 and log compression share ONE capture
+    assert len(res.notes) == len(set(res.notes))
+
+
+def test_tier0_oversized_passing_check_gets_capture_pointer(git_repo: Path) -> None:
+    init_context(git_repo)
+    _configure(git_repo, noisy="print('\\n'.join(f'passing test number {i} in module m{i}' for i in range(900)))\n")
+    res = run_check(git_repo, "noisy")
+    assert res.ok is True and res.capture_path
+    assert f"Raw scrubbed log: {res.capture_path}" in res.output
+    assert any("omitted" in n for n in res.notes)
+    assert len(_captures(git_repo)) == 1
+
+
+def test_tier0_ansi_only_output_is_treated_as_empty(git_repo: Path) -> None:
+    init_context(git_repo)
+    _configure(git_repo, quiet="print('\\x1b[0m  ')\n")
+    res = run_check(git_repo, "quiet", compress_on_fail=True)
+    assert res.ok and res.output == "" and res.capture_path is None and _captures(git_repo) == []
+
+
+def test_tier0_uninitialized_repo_detects_stack(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_text('{"scripts": {"lint": "eslint ."}}', encoding="utf-8")
+    assert set(available_checks(tmp_path)) == {"lint", "typecheck", "tests"}  # ts-next, not the "mixed" default
+
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0"\n', encoding="utf-8")
+    assert "py_lint" in available_checks(tmp_path)  # genuinely mixed repos still resolve to mixed
+
+    (tmp_path / "package.json").unlink()
+    assert {"lint", "format_check", "tests"} <= set(available_checks(tmp_path))
+    assert not (tmp_path / ".ai-context").exists()
+
+
+def test_tier0_uninitialized_repo_run_writes_no_context_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "aiorch.state.tier0.available_checks",
+        lambda root: {"fail": [sys.executable, "-c", "import sys; print('E-failure'); sys.exit(1)"]},
+    )
+    res = run_check(tmp_path, "fail", compress_on_fail=False)
+    assert res.ok is False and res.capture_path is None and "E-failure" in res.output
+    assert not (tmp_path / ".ai-context").exists()

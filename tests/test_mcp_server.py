@@ -104,16 +104,66 @@ def test_handoff_tools_and_resources(tmp_path: Path) -> None:
 
 def test_compress_diff_tool_uses_local_pipeline(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from aiorch.state.store import init_context
-    from tests.conftest import mock_ollama_client
+    from tests.conftest import mock_ollama_client, write_large_change
 
     init_context(git_repo)
-    (git_repo / "app.py").write_text("print('mcp change')\n", encoding="utf-8")
+    write_large_change(git_repo)
     run_git(git_repo, "add", ".")
     monkeypatch.setattr("aiorch.compress.diff_compressor.make_client", lambda: mock_ollama_client())
 
     out = _call(build_server(git_repo), "compress_diff", {"staged": True})
     assert out["result"]["isError"] is False
-    assert "Add Phase 2 compression" in out["result"]["content"][0]["text"]
+    text = out["result"]["content"][0]["text"]
+    assert "Add Phase 2 compression" in text and "Changed files (" in text  # overlay + deterministic skeleton
+
+
+def test_compress_diff_tool_deterministic_and_offline_never_error(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aiorch.compress.ollama_client import OllamaOfflineError
+    from aiorch.state.store import init_context
+    from tests.conftest import write_large_change
+
+    init_context(git_repo)
+    write_large_change(git_repo)
+    run_git(git_repo, "add", ".")
+
+    def never() -> object:
+        raise AssertionError("deterministic=True must not create an Ollama client")
+
+    monkeypatch.setattr("aiorch.compress.diff_compressor.make_client", never)
+    det = _call(build_server(git_repo), "compress_diff", {"staged": True, "deterministic": True})
+    assert det["result"]["isError"] is False
+    assert "Changed files (" in det["result"]["content"][0]["text"]
+
+    def offline() -> object:
+        raise OllamaOfflineError("Ollama is not running")
+
+    monkeypatch.setattr("aiorch.compress.diff_compressor.make_client", offline)
+    off = _call(build_server(git_repo), "compress_diff", {"staged": True})
+    assert off["result"]["isError"] is False
+    assert "local LLM unavailable" in off["result"]["content"][0]["text"]
+
+
+def test_run_tier0_tool_returns_capture_path_for_failures(git_repo: Path) -> None:
+    import sys
+
+    from aiorch.state.store import init_context
+
+    init_context(git_repo)
+    exe = sys.executable.replace("\\", "\\\\")
+    (git_repo / ".ai-context" / "config.toml").write_text(
+        'stack = "python"\n\n[checks]\n'
+        f'fail_check = ["{exe}", "-c", "import sys; print(\'boom ValueError\'); sys.exit(3)"]\n'
+        f'ok_check = ["{exe}", "-c", "print(1)"]\n',
+        encoding="utf-8",
+    )
+    server = build_server(git_repo)
+    failing = json.loads(_call(server, "run_tier0", {"check": "fail_check"})["result"]["content"][0]["text"])
+    assert failing["ok"] is False and failing["capture_path"].startswith(".ai-context/local/logs/captures/")
+    assert (git_repo / failing["capture_path"]).is_file()
+    passing = json.loads(_call(server, "run_tier0", {"check": "ok_check"})["result"]["content"][0]["text"])
+    assert passing["ok"] is True and "capture_path" not in passing
 
 
 def test_get_status_tool_shape(tmp_path: Path) -> None:
@@ -149,7 +199,7 @@ def test_stdout_carries_only_jsonrpc_frames(tmp_path: Path) -> None:
 
 def test_mcp_hardening_compress_log_decisions_and_errors(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from aiorch.state.store import init_context
-    from tests.conftest import VALID_LOG_JSON, mock_ollama_client
+    from tests.conftest import VALID_LOG_JSON, make_large_failing_log, mock_ollama_client
 
     init_context(git_repo)
     server = build_server(git_repo)
@@ -163,9 +213,11 @@ def test_mcp_hardening_compress_log_decisions_and_errors(git_repo: Path, monkeyp
 
     # compress_log tool
     monkeypatch.setattr("aiorch.compress.log_compressor.make_client", lambda: mock_ollama_client(VALID_LOG_JSON))
-    log_out = _call(server, "compress_log", {"log_text": "ModuleNotFoundError: left-pad"})
+    log_out = _call(server, "compress_log", {"log_text": make_large_failing_log()})
     assert log_out["result"]["isError"] is False
     assert "left-pad" in log_out["result"]["content"][0]["text"]
+    det_log = _call(server, "compress_log", {"log_text": make_large_failing_log(), "deterministic": True})
+    assert "ModuleNotFoundError" in det_log["result"]["content"][0]["text"]
 
     # update_handoff append_known_issues + active_working_set + guardrails
     up = _call(

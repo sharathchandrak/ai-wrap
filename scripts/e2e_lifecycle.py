@@ -160,7 +160,7 @@ def commit_all(ctx: Ctx, message: str) -> None:
 
 
 def hook(ctx: Ctx, event: str, repo: Path, fmt: str = "antigravity") -> Proc:
-    args = ["hook-event", event] + (["--format", fmt] if event == "session-start" else [])
+    args = ["hook-event", event, "--format", fmt]
     return run(ctx, args, cwd=repo, stdin=json.dumps({"workspacePaths": [str(repo)]}), timeout=30)
 
 
@@ -634,6 +634,65 @@ def phase5(ctx: Ctx) -> None:
     for name, git_init, commit in (("zero-commit", True, False), ("non-git", False, False)):
         edge_degradation(ctx, name, git_init=git_init, commit=commit)
     phase5_proxy_missing(ctx)
+    phase5_offload(ctx)
+
+
+OFFLOAD_LOG = (
+    "\n".join(f"tests/test_mod_{i}.py::test_case_{i} PASSED" for i in range(160))
+    + "\nTraceback (most recent call last):\n  File 'x.py', line 1\nModuleNotFoundError: No module named 'left_pad'\n"
+    + "FAILED tests/test_x.py::test_import - ModuleNotFoundError\n"
+)
+
+
+def phase5_offload(ctx: Ctx) -> None:
+    """Phase A1: deterministic-first offload, offline fallback, hook receipts and capture pruning (zero LLM calls)."""
+    p, rec, repo = "P5 edge cases", ctx.rec, ctx.repo
+    (ctx.home / "config.toml").write_text('[ollama]\nbase_url = "http://127.0.0.1:1"\n', encoding="utf-8")
+    store = repo / "src" / "todo_cli" / "store.py"
+    original = store.read_text(encoding="utf-8")
+    store.write_text(
+        original + "".join(f"\n# offload demo line {i}: compute step {i}" for i in range(260)), encoding="utf-8"
+    )
+    captures = repo / ".ai-context" / "local" / "logs" / "captures"
+    try:
+        det = run(ctx, ["compress", "diff", "--path", str(repo), "--deterministic"])
+        ok = det.rc == 0 and det.clean and "Changed files (" in det.out and "Raw scrubbed diff:" in det.out
+        rec.check(p, "compress diff --deterministic emits skeleton + capture pointer", ok, f"rc={det.rc}")
+        off = run(ctx, ["compress", "diff", "--path", str(repo)])
+        ok = off.rc == 0 and off.clean and "local LLM unavailable" in off.out and "Changed files (" in off.out
+        rec.check(p, "compress diff offline falls back to the skeleton (exit 0)", ok, f"rc={off.rc}")
+    finally:
+        store.write_text(original, encoding="utf-8")
+    log = ctx.work / "offload.log"
+    log.write_text(OFFLOAD_LOG, encoding="utf-8")
+    clog = run(ctx, ["compress", "log", str(log), "--path", str(repo), "--deterministic"])
+    rec.check(
+        p, "compress log --deterministic emits failure skeleton", clog.rc == 0 and "ModuleNotFoundError" in clog.out
+    )
+    rec.check(p, "scrubbed captures were written", len(list(captures.glob("*.log"))) >= 2, str(captures))
+    phase5_receipts_and_prune(ctx, captures)
+
+
+def phase5_receipts_and_prune(ctx: Ctx, captures: Path) -> None:
+    p, rec, repo = "P5 edge cases", ctx.rec, ctx.repo
+    hook(ctx, "session-start", repo, fmt="claude")
+    hook(ctx, "stop", repo, fmt="antigravity")
+    receipt_path = repo / ".ai-context" / "local" / "last_hook.json"
+    try:
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        receipt = {}
+    start, stop = receipt.get("session_start") or {}, receipt.get("stop") or {}
+    ok = start.get("format") == "claude" and start.get("injected_chars", 0) > 0 and stop.get("format") == "antigravity"
+    rec.check(p, "last_hook.json keeps non-clobbering session_start + stop slots", ok and "shims_refreshed" in stop)
+    hooks_log = repo / ".ai-context" / "local" / "logs" / "hooks.log"
+    hooks_log.parent.mkdir(parents=True, exist_ok=True)
+    hooks_log.write_text("synthetic hook error\n", encoding="utf-8")
+    pruned = run(ctx, ["history", "prune", "--older-than", "all", "--repo-only", "--path", str(repo)])
+    cleared = not list(captures.glob("*.log"))
+    rec.check(p, "history prune --older-than all clears captures", pruned.rc == 0 and cleared, short(pruned.out, 90))
+    rec.check(p, "history prune keeps hooks.log", hooks_log.is_file())
+    (ctx.home / "config.toml").unlink(missing_ok=True)  # restore the default (reachable-Ollama) global config
 
 
 def edge_degradation(ctx: Ctx, name: str, *, git_init: bool, commit: bool) -> None:

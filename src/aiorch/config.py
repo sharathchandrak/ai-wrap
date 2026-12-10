@@ -213,6 +213,7 @@ class CompressionConfig(BaseModel):
     num_ctx: int = 8192
     input_budget_tokens: int = 6000  # max filtered diff/log size sent to the model
     max_files: int = 40
+    min_llm_tokens: int = Field(default=250, ge=0)  # below this, skip Ollama and emit the deterministic skeleton
 
 
 class RepoConfig(BaseModel):

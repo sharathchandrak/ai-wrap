@@ -38,7 +38,7 @@ def test_structured_chat_success_and_stats() -> None:
     client.close()
     assert attempts == 1
     assert summary.intent == "Add Phase 2 compression"
-    assert summary.files[0].path == "src/aiorch/cli.py"
+    assert summary.files[0].path == "app.py"
     assert stats.prompt_tokens == 100
     assert stats.eval_tokens == 42
     assert stats.ttft_ms >= 0 and stats.total_ms >= 0

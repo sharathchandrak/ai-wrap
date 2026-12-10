@@ -1,6 +1,6 @@
 # Architecture — ai-wrap
 
-> Stack preset: `python` · Updated for v0.6.0.
+> Stack preset: `python` · Updated for Phase A1 (deterministic-first offload, SQLite v3, pure-stdlib hook receipts).
 > Human-owned: ai-wrap never overwrites this file after init. Keep it current —
 > every AI agent (any IDE, any provider) reads this first.
 
@@ -18,25 +18,66 @@ proxy (`ai-wrap[proxy]`) for API-key workloads.
 ai-wrap/
 ├── pyproject.toml                 # uv/hatchling metadata; core (4 deps) + optional [proxy] extra
 ├── docs/adr-001-unified-architecture.md
+├── docs/designs/                  # RFCs: verifiable-local-offload.md (umbrella), phase-a1-deterministic-offload.md
 ├── .github/workflows/             # Cross-platform CI matrix + PyPI Trusted Publishing
 ├── src/aiorch/
-│   ├── cli.py                     # Typer CLI entrypoint (`ai-wrap`)
+│   ├── cli.py / cli_monitors.py   # Typer CLI entrypoint (`ai-wrap`) + status/history/resume monitor commands
+│   ├── entrypoint.py              # Fast-path dispatcher (routes hook-event to pure-stdlib hooks.py)
+│   ├── hooks.py                   # Pure-stdlib session-start/stop lifecycle hooks (no pydantic/httpx/typer/rich)
 │   ├── config.py                  # Global/repo TOML loading, validation, atomic writes, preset patching
 │   ├── status.py                  # Shared status/ROI aggregation for MCP get_status & /api/status
 │   ├── state/                     # .ai-context/ schema, gitinfo (D9), store, brief, tier0, repomap, ide_sync
-│   ├── compress/                  # Diff/log filtering, Ollama streaming/embed client, JSON-schema compressors
+│   ├── compress/                  # Deterministic-first offload (see pipeline below)
+│   │   ├── filtering.py           #   pure-stdlib: noise/secret filter, scrub_secrets, strip_ansi, normalize_path, truncate_log
+│   │   ├── captures.py            #   bounded (500KB) scrubbed raw-capture store under .ai-context/local/logs/captures/
+│   │   ├── skeleton.py            #   deterministic diff/log skeletons (failure-anchor clusters, line-range labels)
+│   │   ├── fidelity.py            #   deterministic overlay validators (path grounding, error signatures, polarity)
+│   │   ├── schemas.py / service.py#   Pydantic overlay schemas, budget trim, CompressionOutcome + run_hybrid_overlay
+│   │   └── diff_/log_compressor.py#   entrypoints (Ollama client in ollama_client.py)
 │   ├── cache/                     # Zero-dep SQLite cosine Q&A cache (nomic-embed-text, HEAD-scoped)
-│   ├── telemetry/                 # SQLite WAL: repo request_log/compression_runs/savings_daily + global quotas
+│   ├── telemetry/                 # SQLite WAL (schema v3): repo request_log/compression_runs/savings_daily + global quotas; usage.py, history.py
 │   ├── mcp/                       # Zero-dep JSON-RPC 2.0 stdio server (18 tools, 5 resources, 1 prompt) + assets/status_app.html
 │   ├── system/                    # Cross-platform hardware probe, llmfit/builtin recommender, doctor, setup, IDE wiring
 │   ├── router/                    # Heuristic + @tag + resident-aware 6 GB VRAM triage (for [proxy])
 │   └── proxy/                     # Optional FastAPI localhost proxy, OpenAI + Anthropic /v1/messages ingress, dashboard
-├── scripts/                       # 1-line OS bootstrap installers (install.sh, install.ps1)
+├── scripts/                       # OS bootstrap installers (install.sh, install.ps1) + e2e_lifecycle.py
 ├── ui/mcp-app/                    # TypeScript/esbuild source for pre-bundled ui://ai-wrap/status.html
 ├── extensions/vscode/             # VS Code status-bar extension (proxy + CLI fallback)
 ├── plugins/antigravity/           # Antigravity plugin bundle (MCP, rules, workflow skill)
 └── tests/                         # 100% offline pytest suite (httpx.MockTransport + TestClient)
 ```
+
+## Deterministic-First Offload Pipeline (Phase A1)
+
+```text
+ diff / log / Tier 0 output
+        |
+        v
+ strip_ansi -> scrub_secrets -> noise/secret-file exclusion (both a/ and b/ paths)
+        |
+        +--> capture (<=500KB, 0600 on POSIX)  .ai-context/local/logs/captures/*.log  (initialized repos only)
+        |
+        v
+ deterministic skeleton (diff: files + hunks; log: failure-anchor clusters)  --> always emitted
+        |
+        |  raw_est_tokens < min_llm_tokens (250) or --deterministic ?  --yes--> skeleton only
+        v no
+ Ollama overlay (single attempt, never raises)  --offline--> skeleton + "local LLM unavailable" note
+        |
+        v
+ fidelity gate (BEFORE budget trim): path grounding / error-signature retention /
+                exit-code polarity / net token reduction   --fail--> skeleton at full budget (fail closed)
+        |
+        v pass
+ shared budget trim (~55% skeleton / ~45% overlay of cfg.budget_tokens)
+        |
+        v
+ compression_runs row (mode, fidelity_status, raw/emitted/net tokens)  [SQLite schema v3]
+```
+
+Implementation status: **Phase A1 implemented** (see `docs/designs/phase-a1-deterministic-offload.md`). Wired into `compress diff|log` (`--deterministic`), `handoff generate`, `resume --distill`, `ai-wrap check` / MCP `run_tier0` (failure skeleton + single capture + `capture_path`), and MCP `compress_diff|compress_log` (`deterministic` arg). Phases A2 (telemetry UI, cache partitioning, config locking, model pickers), A3 (`llama-server` backend) and Spine B (distribution) are planned in separate design docs.
+
+**Local state added by Phase A1:** `compression_runs` schema v3 (additive `NOT NULL DEFAULT` columns `mode`, `fidelity_status`, `raw_est_tokens`, `emitted_est_tokens`, `net_tokens_saved`, `fidelity_warning`; lock-guarded `BEGIN IMMEDIATE` migration, rollback-safe to v0.8.5); `ai-wrap history prune` also clears `savings_daily` and `.ai-context/local/logs/captures/` (never `hooks.log`); pure-stdlib hooks write a non-clobbering dual-slot receipt `.ai-context/local/last_hook.json` (`session_start`, `stop`).
 
 ## Conventions
 

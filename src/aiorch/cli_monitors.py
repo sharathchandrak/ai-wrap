@@ -131,9 +131,7 @@ def _render_history_table(rows: list[dict], kind: str, since: str) -> None:
 def usage_main(
     ctx: typer.Context,
     path: Path = typer.Option(Path("."), help="Repository root."),
-    by: str = typer.Option(
-        "provider", "--by", help="Group by: provider | project | subscription | model | client."
-    ),
+    by: str = typer.Option("provider", "--by", help="Group by: provider | project | subscription | model | client."),
     since: str = typer.Option("24h", "--since", help="Lookback window: 15m | 1h | 5h | 24h | 7d | 30d | all."),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON usage report."),
 ) -> None:
@@ -307,16 +305,21 @@ def parse_duration_seconds(raw: str) -> int:
 def _maybe_distill_diff(resolved: Path, warnings: list[str], *, as_json: bool) -> None:
     from aiorch.compress.diff_compressor import run_diff_compression
     from aiorch.compress.ollama_client import OllamaError
-    from aiorch.compress.schemas import render_diff_brief
-    from aiorch.compress.service import CompressorInputError
+    from aiorch.compress.service import OFFLINE_NOTE_PREFIX, CompressorInputError, render_handoff_brief
 
     try:
-        outcome = run_diff_compression(resolved)
+        outcome = run_diff_compression(resolved, write_capture_file=False)
         state = load_state(resolved)
-        state.ai_brief = render_diff_brief(outcome.summary, notes=outcome.notes)  # type: ignore[arg-type]
+        state.ai_brief = render_handoff_brief(outcome)
         save_state(resolved, state, trigger="resume-distill")
     except (OllamaError, CompressorInputError, StateError) as exc:
         msg = f"Local diff distillation skipped: {exc}"
+        warnings.append(msg)
+        if not as_json:
+            console.print(f"[yellow]{rich_escape(msg)}[/yellow]")
+        return
+    extra = [*outcome.fidelity_warnings, *(n for n in outcome.notes if n.startswith(OFFLINE_NOTE_PREFIX))]
+    for msg in extra:
         warnings.append(msg)
         if not as_json:
             console.print(f"[yellow]{rich_escape(msg)}[/yellow]")

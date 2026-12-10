@@ -50,7 +50,7 @@ def isolated_global_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 VALID_DIFF_JSON = json.dumps(
     {
         "intent": "Add Phase 2 compression",
-        "files": [{"path": "src/aiorch/cli.py", "change": "wire compress commands"}],
+        "files": [{"path": "app.py", "change": "wire compress commands"}],
         "risks": [],
         "test_notes": "uv run pytest",
     }
@@ -62,6 +62,28 @@ VALID_LOG_JSON = json.dumps(
         "fix_options": ["Install left-pad and re-run tests"],
     }
 )
+
+
+def make_large_diff_body(lines: int = 160) -> str:
+    """>600-token Python source body: big enough that the hybrid (LLM overlay) path is exercised."""
+    return "".join(f"def handler_{i}(value):\n    return value * {i} + 1  # compute step {i}\n" for i in range(lines))
+
+
+def write_large_change(repo: Path, name: str = "app.py") -> None:
+    (repo / name).write_text(make_large_diff_body(), encoding="utf-8")
+
+
+def make_large_failing_log(filler: int = 220) -> str:
+    """>600-token failing log: passing-test filler followed by a traceback cluster (the failure lives at the end)."""
+    lines = [f"tests/test_mod_{i}.py::test_case_{i} PASSED [{i % 100}%]" for i in range(filler)]
+    lines += [
+        "Traceback (most recent call last):",
+        '  File "app.py", line 3, in <module>',
+        "    import left_pad",
+        "ModuleNotFoundError: No module named 'left-pad'",
+        "FAILED tests/test_app.py::test_import - ModuleNotFoundError",
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def ndjson(chunks: list[str]) -> bytes:

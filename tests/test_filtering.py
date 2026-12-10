@@ -139,3 +139,90 @@ def test_log_summary_enforce_budget_trims_nested_evidence() -> None:
     assert isinstance(trimmed, LogSummary)
     assert len(trimmed.root_causes) == 1
     assert trimmed.root_causes[0].evidence.endswith("...")
+
+
+# --------------------------------------------------------------------------- Phase A1 Stage 1 additions
+
+
+def test_strip_ansi_removes_csi_and_osc() -> None:
+    from aiorch.compress.filtering import strip_ansi
+
+    raw = "\x1b[31mFAILED\x1b[0m tests/x.py \x1b]8;;http://e.com\x07link\x1b]8;;\x07 \x1b]0;title\x1b\\done"
+    assert strip_ansi(raw) == "FAILED tests/x.py link done"
+
+
+def test_normalize_newlines_handles_crlf_and_bare_cr() -> None:
+    from aiorch.compress.filtering import normalize_newlines
+
+    assert normalize_newlines("a\r\nb\rc\nd") == "a\nb\nc\nd"
+
+
+def test_normalize_path_keeps_dotfiles_and_strips_dot_slash() -> None:
+    from aiorch.compress.filtering import normalize_path
+
+    assert normalize_path(".github/workflows/ci.yml", case_fold=False) == ".github/workflows/ci.yml"
+    assert normalize_path("./.github/workflows/ci.yml", case_fold=False) == ".github/workflows/ci.yml"
+    assert normalize_path(".\\src\\App.py", case_fold=False) == "src/App.py"
+
+
+def test_normalize_path_case_fold_and_git_prefix() -> None:
+    from aiorch.compress.filtering import normalize_path
+
+    assert normalize_path("Src/App.py", case_fold=True) == "src/app.py"
+    assert normalize_path("Src/App.py", case_fold=False) == "Src/App.py"
+    assert normalize_path("a/mod.py", case_fold=False, strip_git_prefix=False) == "a/mod.py"
+    assert normalize_path("a/mod.py", case_fold=False, strip_git_prefix=True) == "mod.py"
+    assert normalize_path("b/mod.py", case_fold=False, strip_git_prefix=True) == "mod.py"
+
+
+def test_dockerfile_priority_tier_is_case_insensitive() -> None:
+    from aiorch.compress.filtering import _priority_tier
+
+    assert _priority_tier("Dockerfile", set()) == _priority_tier("dockerfile.prod", set())
+
+
+def test_secret_rename_source_is_excluded() -> None:
+    rename = "diff --git a/.env.prod b/backup.txt\nsimilarity index 100%\nrename from .env.prod\nrename to backup.txt\n"
+    result = filter_and_truncate(split_diff(rename + patch_for("src/app.py")))
+    assert result.kept_paths == ["src/app.py"]
+    assert not any(".env.prod" in n for n in result.notes)
+
+
+def test_secret_copy_source_is_excluded_even_with_quoted_header() -> None:
+    copy = (
+        'diff --git "a/.env.prod" "b/copy of it.txt"\nsimilarity index 100%\n'
+        "copy from .env.prod\ncopy to copy of it.txt\n"
+    )
+    result = filter_and_truncate(split_diff(copy + patch_for("src/app.py")))
+    assert result.kept_paths == ["src/app.py"]
+
+
+def test_secret_exclusion_notes_are_anonymized() -> None:
+    raw = patch_for("src/app.py") + patch_for(".env.local") + patch_for("certs/dev.pem")
+    result = filter_and_truncate(split_diff(raw))
+    joined = " ".join(result.notes)
+    assert ".env.local" not in joined
+    assert "dev.pem" not in joined
+    assert "<secret file>" in joined
+
+
+def test_raw_est_tokens_is_post_exclusion_pre_truncation() -> None:
+    raw = patch_for("src/a.py", 200) + patch_for("src/b.py", 200) + patch_for("uv.lock", 500)
+    result = filter_and_truncate(split_diff(raw), input_budget_tokens=300)
+    full = sum(estimate_tokens(f.patch) for f in split_diff(patch_for("src/a.py", 200) + patch_for("src/b.py", 200)))
+    assert result.raw_est_tokens == full
+    assert result.input_est_tokens <= 300 < result.raw_est_tokens
+
+
+def test_kept_files_are_scrubbed() -> None:
+    secret = patch_for("src/app.py") + "+API_KEY=supersecretvalue1234\n"
+    result = filter_and_truncate(split_diff(secret))
+    assert result.kept_files
+    assert all("supersecretvalue1234" not in f.patch for f in result.kept_files)
+    assert any("[REDACTED]" in f.patch for f in result.kept_files)
+
+
+def test_truncate_log_is_reexported_from_log_compressor() -> None:
+    from aiorch.compress import filtering, log_compressor
+
+    assert log_compressor.truncate_log is filtering.truncate_log

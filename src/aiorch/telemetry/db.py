@@ -15,24 +15,29 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from aiorch.config import ProviderConfig, global_home
+from aiorch.config import ProviderConfig, file_lock, global_home
 from aiorch.state.store import LOCAL_DIR, context_dir
 
-PHASE3_SCHEMA = """
-CREATE TABLE IF NOT EXISTS provider_windows (
+# Privacy contract (guardrail 4): request_log stores routing/token metadata
+# only - NEVER message content, prompts, diffs, or API keys.
+#
+# DDL is kept as explicit single statements (executed one by one inside a BEGIN IMMEDIATE transaction)
+# because ``executescript()`` issues an implicit COMMIT and cannot be rolled back on failure.
+_PHASE3_DDL_STATEMENTS: tuple[str, ...] = (
+    """CREATE TABLE IF NOT EXISTS provider_windows (
     provider TEXT NOT NULL,
     bucket_start TEXT NOT NULL,          -- legacy UTC hour bucket, ISO
     requests INTEGER NOT NULL DEFAULT 0,
     prompt_tokens INTEGER NOT NULL DEFAULT 0,
     completion_tokens INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (provider, bucket_start)
-);
-CREATE TABLE IF NOT EXISTS cooldowns (
+)""",
+    """CREATE TABLE IF NOT EXISTS cooldowns (
     provider TEXT PRIMARY KEY,
     until TEXT NOT NULL,                 -- ISO timestamp
     reason TEXT
-);
-CREATE TABLE IF NOT EXISTS request_log (
+)""",
+    """CREATE TABLE IF NOT EXISTS request_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts TEXT NOT NULL,
     provider TEXT,
@@ -45,13 +50,13 @@ CREATE TABLE IF NOT EXISTS request_log (
     completion_tokens INTEGER DEFAULT 0,
     latency_ms INTEGER DEFAULT 0,
     error TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_request_log_provider_ts ON request_log (provider, ts);
-CREATE TABLE IF NOT EXISTS runtime_state (
+)""",
+    "CREATE INDEX IF NOT EXISTS idx_request_log_provider_ts ON request_log (provider, ts)",
+    """CREATE TABLE IF NOT EXISTS runtime_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS savings_daily (
+)""",
+    """CREATE TABLE IF NOT EXISTS savings_daily (
     day TEXT PRIMARY KEY,
     local_tokens INTEGER NOT NULL DEFAULT 0,
     cloud_tokens INTEGER NOT NULL DEFAULT 0,
@@ -59,8 +64,8 @@ CREATE TABLE IF NOT EXISTS savings_daily (
     cache_hits INTEGER NOT NULL DEFAULT 0,
     cache_tokens_saved INTEGER NOT NULL DEFAULT 0,
     tier0_runs INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS handoff_checkpoints (
+)""",
+    """CREATE TABLE IF NOT EXISTS handoff_checkpoints (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts TEXT NOT NULL,
     head_sha TEXT NOT NULL DEFAULT '',
@@ -70,15 +75,12 @@ CREATE TABLE IF NOT EXISTS handoff_checkpoints (
     trigger TEXT NOT NULL DEFAULT 'update',
     state_json TEXT NOT NULL,
     handoff_md TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_handoff_checkpoints_ts ON handoff_checkpoints (ts);
-"""
-# Privacy contract (guardrail 4): request_log stores routing/token metadata
-# only — NEVER message content, prompts, diffs, or API keys.
+)""",
+    "CREATE INDEX IF NOT EXISTS idx_handoff_checkpoints_ts ON handoff_checkpoints (ts)",
+)
 
-SCHEMA = (
-    """
-CREATE TABLE IF NOT EXISTS compression_runs (
+_LOCAL_DDL_STATEMENTS: tuple[str, ...] = (
+    """CREATE TABLE IF NOT EXISTS compression_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts TEXT NOT NULL,
     kind TEXT NOT NULL,               -- 'diff' | 'log'
@@ -89,19 +91,24 @@ CREATE TABLE IF NOT EXISTS compression_runs (
     input_est_tokens INTEGER NOT NULL DEFAULT 0,
     ttft_ms INTEGER NOT NULL DEFAULT 0,
     total_ms INTEGER NOT NULL DEFAULT 0,
-    error TEXT
-);
-"""
-    + PHASE3_SCHEMA
+    error TEXT,
+    mode TEXT NOT NULL DEFAULT 'hybrid',
+    fidelity_status TEXT NOT NULL DEFAULT 'not_applicable',
+    raw_est_tokens INTEGER NOT NULL DEFAULT 0,
+    emitted_est_tokens INTEGER NOT NULL DEFAULT 0,
+    net_tokens_saved INTEGER NOT NULL DEFAULT 0,
+    fidelity_warning TEXT NOT NULL DEFAULT ''
+)""",
+    *_PHASE3_DDL_STATEMENTS,
 )
 
-GLOBAL_SCHEMA = """
-CREATE TABLE IF NOT EXISTS cooldowns (
+_GLOBAL_DDL_STATEMENTS: tuple[str, ...] = (
+    """CREATE TABLE IF NOT EXISTS cooldowns (
     provider TEXT PRIMARY KEY,
     until TEXT NOT NULL,                 -- ISO timestamp
     reason TEXT
-);
-CREATE TABLE IF NOT EXISTS quota_events (
+)""",
+    """CREATE TABLE IF NOT EXISTS quota_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts TEXT NOT NULL,
     provider TEXT NOT NULL,
@@ -113,9 +120,9 @@ CREATE TABLE IF NOT EXISTS quota_events (
     client_tag TEXT NOT NULL DEFAULT '',
     est_cost_usd REAL NOT NULL DEFAULT 0.0,
     source TEXT NOT NULL DEFAULT 'proxy'
-);
-CREATE INDEX IF NOT EXISTS idx_quota_events_provider_ts ON quota_events (provider, ts);
-CREATE TABLE IF NOT EXISTS rate_limit_snapshots (
+)""",
+    "CREATE INDEX IF NOT EXISTS idx_quota_events_provider_ts ON quota_events (provider, ts)",
+    """CREATE TABLE IF NOT EXISTS rate_limit_snapshots (
     provider TEXT PRIMARY KEY,
     ts TEXT NOT NULL,
     remaining_requests INTEGER,
@@ -123,13 +130,18 @@ CREATE TABLE IF NOT EXISTS rate_limit_snapshots (
     remaining_tokens INTEGER,
     limit_tokens INTEGER,
     reset_at TEXT NOT NULL DEFAULT ''
-);
-CREATE TABLE IF NOT EXISTS usage_imports (
+)""",
+    """CREATE TABLE IF NOT EXISTS usage_imports (
     source TEXT NOT NULL,
     event_id TEXT NOT NULL,
     PRIMARY KEY (source, event_id)
-);
-"""
+)""",
+)
+
+# Backward-compatible joined forms (kept for any external importers).
+PHASE3_SCHEMA = ";\n".join(_PHASE3_DDL_STATEMENTS) + ";\n"
+SCHEMA = ";\n".join(_LOCAL_DDL_STATEMENTS) + ";\n"
+GLOBAL_SCHEMA = ";\n".join(_GLOBAL_DDL_STATEMENTS) + ";\n"
 
 _GLOBAL_QUOTA_EXTRA_COLS: tuple[tuple[str, str], ...] = (
     ("project", "TEXT NOT NULL DEFAULT ''"),
@@ -148,9 +160,28 @@ def _migrate_global_schema(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE quota_events ADD COLUMN {col} {col_def}")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_quota_events_project_ts ON quota_events (project, ts)")
 
+
+_LOCAL_COMPRESSION_EXTRA_COLS: tuple[tuple[str, str], ...] = (
+    ("mode", "TEXT NOT NULL DEFAULT 'hybrid'"),
+    ("fidelity_status", "TEXT NOT NULL DEFAULT 'not_applicable'"),
+    ("raw_est_tokens", "INTEGER NOT NULL DEFAULT 0"),
+    ("emitted_est_tokens", "INTEGER NOT NULL DEFAULT 0"),
+    ("net_tokens_saved", "INTEGER NOT NULL DEFAULT 0"),
+    ("fidelity_warning", "TEXT NOT NULL DEFAULT ''"),
+)
+
+
+def _migrate_local_schema(conn: sqlite3.Connection) -> None:
+    """Additively add v3 ``compression_runs`` columns (rollback-safe: v0.8.5 names columns explicitly)."""
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(compression_runs)").fetchall()}
+    for col, col_def in _LOCAL_COMPRESSION_EXTRA_COLS:
+        if col not in cols:
+            conn.execute(f"ALTER TABLE compression_runs ADD COLUMN {col} {col_def}")
+
+
 _INIT_LOCK = threading.Lock()
 _INITIALIZED_DBS: set[Path] = set()
-LOCAL_SCHEMA_VERSION = 2
+LOCAL_SCHEMA_VERSION = 3
 GLOBAL_SCHEMA_VERSION = 2
 
 
@@ -165,6 +196,12 @@ class RunMetrics:
     ttft_ms: int = 0
     total_ms: int = 0
     error: str = ""
+    mode: str = "hybrid"
+    fidelity_status: str = "not_applicable"
+    raw_est_tokens: int = 0
+    emitted_est_tokens: int = 0
+    net_tokens_saved: int = 0
+    fidelity_warning: str = ""
 
 
 def db_path(root: Path) -> Path:
@@ -175,36 +212,64 @@ def global_db_path() -> Path:
     return global_home() / "telemetry.db"
 
 
+def _init_schema_locked(conn: sqlite3.Connection, *, is_global: bool, target_ver: int) -> None:
+    """Create/migrate the schema atomically. Caller holds the cross-process file lock."""
+    cur_ver = int(conn.execute("PRAGMA user_version;").fetchone()[0])
+    if cur_ver >= target_ver:
+        return
+    conn.execute("PRAGMA journal_mode=WAL;")  # must run outside any transaction
+    ddl = _GLOBAL_DDL_STATEMENTS if is_global else _LOCAL_DDL_STATEMENTS
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for statement in ddl:
+            conn.execute(statement)
+        if is_global:
+            _migrate_global_schema(conn)
+        else:
+            _migrate_local_schema(conn)
+        conn.execute(f"PRAGMA user_version = {target_ver};")
+        conn.commit()
+    except BaseException:
+        conn.rollback()  # no-op when no transaction is open
+        raise
+
+
 @contextmanager
 def _connect_path(path: Path, schema: str, *, timeout: float = 10.0) -> Iterator[sqlite3.Connection]:
     resolved = path.resolve()
-    target_ver = GLOBAL_SCHEMA_VERSION if schema is GLOBAL_SCHEMA else LOCAL_SCHEMA_VERSION
+    is_global = schema is GLOBAL_SCHEMA
+    target_ver = GLOBAL_SCHEMA_VERSION if is_global else LOCAL_SCHEMA_VERSION
     with _INIT_LOCK:
-        existed = resolved.exists()
-        needs_check = (resolved not in _INITIALIZED_DBS) or (not existed)
+        needs_check = (resolved not in _INITIALIZED_DBS) or (not resolved.exists())
         resolved.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(resolved, timeout=timeout)
-        conn.row_factory = sqlite3.Row
-        conn.execute(f"PRAGMA busy_timeout={max(100, int(timeout * 1000))};")
         if needs_check:
-            try:
-                cur_ver = int(conn.execute("PRAGMA user_version;").fetchone()[0]) if existed else 0
-                if cur_ver < target_ver:
-                    conn.execute("PRAGMA journal_mode=WAL;")
-                    conn.executescript(schema)
-                    if schema is GLOBAL_SCHEMA:
-                        _migrate_global_schema(conn)
-                    conn.execute(f"PRAGMA user_version = {target_ver};")
-                    conn.commit()
-            except BaseException:
-                conn.close()
-                raise
+            with file_lock(resolved.with_suffix(".lock")):
+                conn = _open_initialized(resolved, timeout, is_global=is_global, target_ver=target_ver)
             _INITIALIZED_DBS.add(resolved)
+        else:
+            conn = _open(resolved, timeout)
     try:
         yield conn
         conn.commit()
     finally:
         conn.close()
+
+
+def _open(resolved: Path, timeout: float) -> sqlite3.Connection:
+    conn = sqlite3.connect(resolved, timeout=timeout, isolation_level="")
+    conn.row_factory = sqlite3.Row
+    conn.execute(f"PRAGMA busy_timeout={max(100, int(timeout * 1000))};")
+    return conn
+
+
+def _open_initialized(resolved: Path, timeout: float, *, is_global: bool, target_ver: int) -> sqlite3.Connection:
+    conn = _open(resolved, timeout)
+    try:
+        _init_schema_locked(conn, is_global=is_global, target_ver=target_ver)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
 
 
 @contextmanager
@@ -250,7 +315,9 @@ def record_run(root: Path, metrics: RunMetrics) -> None:
     with connect(root) as conn:
         conn.execute(
             "INSERT INTO compression_runs (ts, kind, model, status, prompt_tokens, eval_tokens,"
-            " input_est_tokens, ttft_ms, total_ms, error) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            " input_est_tokens, ttft_ms, total_ms, error, mode, fidelity_status, raw_est_tokens,"
+            " emitted_est_tokens, net_tokens_saved, fidelity_warning)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 datetime.now(UTC).isoformat(),
                 metrics.kind,
@@ -262,6 +329,12 @@ def record_run(root: Path, metrics: RunMetrics) -> None:
                 metrics.ttft_ms,
                 metrics.total_ms,
                 metrics.error,
+                metrics.mode,
+                metrics.fidelity_status,
+                metrics.raw_est_tokens,
+                metrics.emitted_est_tokens,
+                metrics.net_tokens_saved,
+                metrics.fidelity_warning[:120],
             ),
         )
         if metrics.status == "ok":
@@ -299,7 +372,8 @@ def roi_summary(root: Path) -> str | None:
     try:
         with connect(root) as conn:
             row = conn.execute(
-                "SELECT COUNT(*) AS runs, COALESCE(SUM(prompt_tokens + eval_tokens), 0) AS tokens"
+                "SELECT COUNT(*) AS runs, COALESCE(SUM(CASE WHEN raw_est_tokens > 0 THEN net_tokens_saved"
+                " ELSE prompt_tokens + eval_tokens END), 0) AS tokens"
                 " FROM compression_runs WHERE status = 'ok'"
             ).fetchone()
     except sqlite3.Error:

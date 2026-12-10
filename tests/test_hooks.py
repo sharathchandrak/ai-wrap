@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import subprocess
 import sys
@@ -117,3 +118,159 @@ def test_wire_antigravity_plugin_and_claude_hooks_idempotent(tmp_path: Path) -> 
     after_remove = json.loads(claude_settings.read_text(encoding="utf-8"))
     assert len(after_remove["hooks"]["SessionStart"]) == 1
     assert "Stop" not in after_remove["hooks"]
+
+
+# --------------------------------------------------------------------------- Phase A1 Stage 2: receipts & purity
+
+
+def _bare_context(root: Path, *, objective: str = "Ship it") -> None:
+    ctx = root / ".ai-context"
+    ctx.mkdir(parents=True, exist_ok=True)
+    (ctx / "SESSION_STATE.json").write_text(
+        json.dumps({"project": {"name": "demo", "stack": "python"}, "current_objective": objective}), encoding="utf-8"
+    )
+
+
+def _receipt(root: Path) -> dict:
+    return json.loads((root / ".ai-context" / "local" / "last_hook.json").read_text(encoding="utf-8"))
+
+
+def test_read_last_verification_handles_hash_and_percent_in_repo_path(tmp_path: Path) -> None:
+    from aiorch.hooks import _read_last_verification
+
+    for name in ("proj#1", "proj%20x"):
+        root = tmp_path / name
+        _bare_context(root)
+        set_runtime_state(
+            root,
+            "last_verification",
+            json.dumps({"check": "tests", "ok": False, "returncode": 2, "duration_ms": 7, "ts": "2026-01-01T00:00:00"}),
+        )
+        assert "tests FAIL (exit 2" in _read_last_verification(root)
+
+
+def test_hook_receipts_use_two_non_clobbering_slots(tmp_path: Path) -> None:
+    _bare_context(tmp_path)
+    handle_session_start({"cwd": str(tmp_path)}, fmt="claude")
+    first = _receipt(tmp_path)
+    assert first["schema_version"] == 1 and first["event"] == "session_start"
+    assert first["session_start"]["format"] == "claude" and first["session_start"]["truncated"] is False
+    assert first["session_start"]["injected_chars"] > 0
+
+    # Stop with ZERO managed shims still records its slot and preserves session_start.
+    assert handle_stop({"cwd": str(tmp_path)}, fmt="antigravity") == {}
+    second = _receipt(tmp_path)
+    assert second["event"] == "stop" and second["stop"] == {
+        "ts": second["stop"]["ts"],
+        "format": "antigravity",
+        "shims_refreshed": False,
+    }
+    assert second["session_start"] == first["session_start"]
+
+
+def test_session_start_receipt_flags_truncation(tmp_path: Path) -> None:
+    _bare_context(tmp_path, objective="x" * 5000)
+    out = handle_session_start({"cwd": str(tmp_path)})
+    assert "handoff truncated by ai-wrap" in out["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert _receipt(tmp_path)["session_start"]["truncated"] is True
+
+
+def test_receipt_recovers_from_non_dict_json_and_skips_uninitialized_repos(tmp_path: Path) -> None:
+    from aiorch.hooks import _update_hook_receipt
+
+    _update_hook_receipt(tmp_path, slot="stop", data={"ts": "t"})
+    assert not (tmp_path / ".ai-context").exists()  # uninitialized repos get zero files
+
+    _bare_context(tmp_path)
+    target = tmp_path / ".ai-context" / "local" / "last_hook.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    for garbage in ("[]", "{not json", '"str"'):
+        target.write_text(garbage, encoding="utf-8")
+        _update_hook_receipt(tmp_path, slot="stop", data={"ts": "t2", "format": "claude", "shims_refreshed": False})
+        assert _receipt(tmp_path)["stop"]["ts"] == "t2"
+
+
+def test_receipt_writes_fail_open_on_unwritable_or_locked_state(tmp_path: Path, monkeypatch) -> None:
+    import aiorch.hooks as hooks
+
+    _bare_context(tmp_path)
+    # A *file* where the local/ directory should be -> mkdir raises OSError -> swallowed.
+    (tmp_path / ".ai-context" / "local").write_text("blocker", encoding="utf-8")
+    hooks._update_hook_receipt(tmp_path, slot="stop", data={"ts": "t"})
+    assert handle_session_start({"cwd": str(tmp_path)})  # still injects the brief
+    (tmp_path / ".ai-context" / "local").unlink()
+
+    @contextlib.contextmanager
+    def busy(_path: Path):
+        raise TimeoutError("busy")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(hooks, "_hook_receipt_lock", busy)
+    hooks._update_hook_receipt(tmp_path, slot="stop", data={"ts": "t"})
+    assert not (tmp_path / ".ai-context" / "local" / "last_hook.json").exists()
+
+
+def test_hook_receipt_lock_times_out_when_another_holder_has_it(tmp_path: Path) -> None:
+    import pytest
+
+    import aiorch.hooks as hooks
+
+    lock = tmp_path / "x.lock"
+    with hooks._hook_receipt_lock(lock):
+        with pytest.raises(TimeoutError):
+            with hooks._hook_receipt_lock(lock):
+                pass
+    with hooks._hook_receipt_lock(lock):  # released after the first holder exits
+        pass
+
+
+def test_replace_with_budget_retries_then_raises(tmp_path: Path, monkeypatch) -> None:
+    import pytest
+
+    import aiorch.hooks as hooks
+
+    calls = {"n": 0}
+
+    def flaky(src: str, dst: Path) -> None:
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise PermissionError("busy")
+
+    monkeypatch.setattr(hooks.os, "replace", flaky)
+    hooks._replace_with_budget("a", tmp_path / "b")
+    assert calls["n"] == 3
+
+    monkeypatch.setattr(hooks.os, "replace", lambda s, d: (_ for _ in ()).throw(PermissionError("always")))
+    monkeypatch.setattr(hooks, "_RECEIPT_REPLACE_BUDGET_S", 0.0)
+    with pytest.raises(PermissionError):
+        hooks._replace_with_budget("a", tmp_path / "b")
+
+
+def test_write_receipt_cleans_temp_file_when_replace_fails(tmp_path: Path, monkeypatch) -> None:
+    import pytest
+
+    import aiorch.hooks as hooks
+
+    monkeypatch.setattr(hooks, "_replace_with_budget", lambda s, d: (_ for _ in ()).throw(OSError("nope")))
+    with pytest.raises(OSError):
+        hooks._write_receipt(tmp_path / "last_hook.json", {"a": 1})
+    assert list(tmp_path.glob(".last_hook.*")) == []
+
+
+def test_hook_fast_paths_never_import_heavy_modules(tmp_path: Path) -> None:
+    _bare_context(tmp_path)
+    code = (
+        "import json, sys\n"
+        "from aiorch.hooks import run_hook_cli\n"
+        "for ev in ('session-start', 'stop'):\n"
+        "    sys.stdin = __import__('io').StringIO(json.dumps({'cwd': sys.argv[1]}))\n"
+        "    assert run_hook_cli([ev]) == 0\n"
+        "heavy = {'pydantic', 'httpx', 'typer', 'rich', 'aiorch.config'} & set(sys.modules)\n"
+        "print('HEAVY=' + ','.join(sorted(heavy)))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, check=False, timeout=60
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip().splitlines()[-1] == "HEAVY="
+    assert (tmp_path / ".ai-context" / "local" / "last_hook.json").is_file()

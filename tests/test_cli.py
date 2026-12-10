@@ -6,7 +6,7 @@ from typer.testing import CliRunner
 
 from aiorch.cli import app
 from aiorch.state.store import handoff_path, load_state
-from tests.conftest import run_git
+from tests.conftest import run_git, write_large_change
 
 runner = CliRunner()
 
@@ -125,7 +125,7 @@ def test_profile_override_and_serve_missing_proxy_extra(git_repo: Path, monkeypa
     base_client.chat_structured = spy_chat_structured  # type: ignore[method-assign]
     monkeypatch.setattr("aiorch.compress.diff_compressor.make_client", lambda: base_client)
     _init(git_repo)
-    (git_repo / "app.py").write_text("print('profile test')\n", encoding="utf-8")
+    write_large_change(git_repo)  # >250 tokens so the (spied) LLM overlay is actually invoked
     ok = runner.invoke(app, ["compress", "diff", "--path", str(git_repo), "--profile", "12gb"])
     assert ok.exit_code == 0, ok.output
     assert seen_models == ["llama3.2:latest"]

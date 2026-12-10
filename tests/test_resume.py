@@ -11,11 +11,11 @@ from aiorch.cli import app
 from aiorch.cli_monitors import parse_duration_seconds
 from aiorch.config import atomic_write_text, file_lock
 from aiorch.state.ide_sync import sync_ide_shims
-from aiorch.state.store import StateError, init_context, install_post_commit_hook
+from aiorch.state.store import StateError, init_context, install_post_commit_hook, load_state
 from aiorch.state.tier0 import run_check
 from aiorch.status import status_report
 from aiorch.system.clipboard import copy_to_clipboard
-from tests.conftest import mock_ollama_client, run_git
+from tests.conftest import mock_ollama_client, run_git, write_large_change
 
 runner = CliRunner()
 
@@ -67,11 +67,13 @@ def test_resume_cli_cooldown_shims_and_status_integration(git_repo: Path, monkey
 
 def test_resume_distill_graceful_fallback(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     init_context(git_repo, name="distill-proj")
-    (git_repo / "app.py").write_text("print('changed')\n", encoding="utf-8")
+    write_large_change(git_repo)
     monkeypatch.setattr("aiorch.compress.diff_compressor.make_client", lambda: mock_ollama_client())
     ok = runner.invoke(app, ["resume", "--path", str(git_repo), "--distill", "--json"])
     assert ok.exit_code == 0
-    assert "Add Phase 2 compression" in json.loads(ok.output)["brief"]
+    brief = json.loads(ok.output)["brief"]
+    assert "Add Phase 2 compression" in brief
+    assert not (git_repo / ".ai-context" / "local" / "logs" / "captures").exists()  # distill writes no capture
 
     run_git(git_repo, "add", "app.py")
     from aiorch.compress.ollama_client import OllamaOfflineError
@@ -82,7 +84,9 @@ def test_resume_distill_graceful_fallback(git_repo: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr("aiorch.compress.diff_compressor.make_client", _offline)
     degraded = runner.invoke(app, ["resume", "--path", str(git_repo), "--distill", "--json"])
     assert degraded.exit_code == 0
-    assert json.loads(degraded.output)["warnings"]
+    payload = json.loads(degraded.output)
+    assert any(w.startswith("local LLM unavailable:") for w in payload["warnings"])
+    assert len(load_state(git_repo).ai_brief) <= 2400
 
 
 def test_clipboard_fallback_and_lock_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

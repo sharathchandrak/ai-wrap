@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import cast
 
 import typer
 from rich.console import Console
@@ -16,8 +15,12 @@ from aiorch.cli_monitors import register_monitor_commands
 from aiorch.compress.diff_compressor import run_diff_compression
 from aiorch.compress.log_compressor import run_log_compression
 from aiorch.compress.ollama_client import OllamaError
-from aiorch.compress.schemas import DiffSummary, render_diff_brief, render_log_brief
-from aiorch.compress.service import CompressionOutcome, CompressorInputError
+from aiorch.compress.service import (
+    CompressionOutcome,
+    CompressorInputError,
+    render_compression_output,
+    render_handoff_brief,
+)
 from aiorch.config import ConfigError, load_global_config, set_global_preset, write_global_config
 from aiorch.state import gitinfo
 from aiorch.state.gitinfo import GitError
@@ -281,9 +284,7 @@ def setup(
     ),
     write_ide: bool = typer.Option(False, "--write-ide", help="With --yes, write detected IDE MCP configs."),
     skip_ide: bool = typer.Option(False, "--skip-ide", help="Skip IDE MCP configuration prompts."),
-    pull_models: bool | None = typer.Option(
-        None, "--pull-models/--no-pull-models", help="Pull missing Ollama models."
-    ),
+    pull_models: bool | None = typer.Option(None, "--pull-models/--no-pull-models", help="Pull missing Ollama models."),
     remove_hooks: bool = typer.Option(False, "--remove-hooks", help="Remove installed IDE lifecycle hooks."),
 ) -> None:
     """Guided out-of-the-box setup: scan hardware, pick models, init repo, and wire IDEs."""
@@ -303,7 +304,10 @@ def setup(
         raise typer.Exit(1)
 
 
-compress_app = typer.Typer(help="Local Ollama compression (zero cloud calls).", no_args_is_help=True)
+compress_app = typer.Typer(
+    help="Deterministic-first compression with optional fidelity-verified local Ollama overlays (zero cloud calls).",
+    no_args_is_help=True,
+)
 app.add_typer(compress_app, name="compress")
 hook_app = typer.Typer(help="Optional git hook helpers.", no_args_is_help=True)
 app.add_typer(hook_app, name="hook")
@@ -311,12 +315,20 @@ app.add_typer(hook_app, name="hook")
 
 def _print_metrics(outcome: CompressionOutcome) -> None:
     s = outcome.stats
-    ratio = (outcome.input_est_tokens / s.eval_tokens) if s.eval_tokens else 0.0
-    console.print(
-        f"\n[dim]{outcome.model} | ttft {s.ttft_ms / 1000:.2f}s | total {s.total_ms / 1000:.1f}s | "
-        f"in~{outcome.input_est_tokens:,} tok -> out {s.eval_tokens} tok ({ratio:.1f}x) | "
-        f"attempts {outcome.attempts}[/dim]"
+    ratio = (outcome.raw_est_tokens / outcome.emitted_est_tokens) if outcome.emitted_est_tokens else 0.0
+    line = (
+        f"{outcome.mode} | in~{outcome.raw_est_tokens:,} -> out~{outcome.emitted_est_tokens:,} tok "
+        f"(saved {outcome.net_tokens_saved:,} tok, {ratio:.1f}x)"
     )
+    if outcome.attempts > 0:
+        line += (
+            f" | {outcome.model} | ttft {s.ttft_ms / 1000:.2f}s | total {s.total_ms / 1000:.1f}s"
+            f" | attempts {outcome.attempts}"
+        )
+    console.print(f"\n[dim]{rich_escape(line)}[/dim]")
+
+
+_DETERMINISTIC_HELP = "Skip the local LLM overlay; emit only the deterministic skeleton."
 
 
 @compress_app.command("diff")
@@ -326,16 +338,22 @@ def compress_diff_cmd(
     ref: str | None = typer.Option(None, "--ref", help="Git ref range, e.g. HEAD~1..HEAD."),
     model: str | None = typer.Option(None, help="Override the profile's router model."),
     profile: str | None = typer.Option(None, "--profile", help="Override model profile (e.g. 6gb, 12gb)."),
+    deterministic: bool = typer.Option(False, "--deterministic", help=_DETERMINISTIC_HELP),
 ) -> None:
-    """Compress a git diff into a structured handoff digest using a local model."""
+    """Compress a git diff into a deterministic skeleton plus an optional fidelity-verified local-model overlay."""
     try:
         outcome = run_diff_compression(
-            path.resolve(), staged=staged, ref=ref, model_override=model, profile_override=profile
+            path.resolve(),
+            staged=staged,
+            ref=ref,
+            model_override=model,
+            profile_override=profile,
+            deterministic=deterministic,
         )
     except (OllamaError, CompressorInputError, GitError, ConfigError) as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{rich_escape(str(exc))}[/red]")
         raise typer.Exit(1) from None
-    console.print(render_diff_brief(cast(DiffSummary, outcome.summary), notes=outcome.notes))
+    console.print(render_compression_output(outcome), markup=False, soft_wrap=True)
     _print_metrics(outcome)
 
 
@@ -356,23 +374,22 @@ def compress_log_cmd(
     path: Path = typer.Option(Path("."), help="Repository root (for config/telemetry)."),
     model: str | None = typer.Option(None, help="Override the profile's router model."),
     profile: str | None = typer.Option(None, "--profile", help="Override model profile (e.g. 6gb, 12gb)."),
+    deterministic: bool = typer.Option(False, "--deterministic", help=_DETERMINISTIC_HELP),
 ) -> None:
-    """Compress a build/test log into root-cause candidates and fix options."""
+    """Compress a build/test log into a failure skeleton plus an optional fidelity-verified local-model overlay."""
     try:
         log_text = _read_stdin_utf8() if str(source) == "-" else source.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
-        console.print(f"[red]Cannot read log file {source}: {exc}[/red]")
+        console.print(f"[red]Cannot read log file {rich_escape(str(source))}: {rich_escape(str(exc))}[/red]")
         raise typer.Exit(1) from None
     try:
         outcome = run_log_compression(
-            path.resolve(), log_text, model_override=model, profile_override=profile
+            path.resolve(), log_text, model_override=model, profile_override=profile, deterministic=deterministic
         )
     except (OllamaError, CompressorInputError, ConfigError) as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{rich_escape(str(exc))}[/red]")
         raise typer.Exit(1) from None
-    console.print(render_log_brief(outcome.summary))  # type: ignore[arg-type]
-    for note in outcome.notes:
-        console.print(f"[dim]{note}[/dim]")
+    console.print(render_compression_output(outcome), markup=False, soft_wrap=True)
     _print_metrics(outcome)
 
 
@@ -383,6 +400,7 @@ def handoff_generate(
     model: str | None = typer.Option(None, help="Override the profile's router model."),
     profile: str | None = typer.Option(None, "--profile", help="Override model profile (e.g. 6gb, 12gb)."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Store without interactive confirmation."),
+    deterministic: bool = typer.Option(False, "--deterministic", help=_DETERMINISTIC_HELP),
 ) -> None:
     """Draft an AI Diff Brief from a diff and store it in HANDOFF.md.
 
@@ -392,12 +410,19 @@ def handoff_generate(
     root = path.resolve()
     state = _load_or_exit(root)
     try:
-        outcome = run_diff_compression(root, ref=ref, model_override=model, profile_override=profile)
+        outcome = run_diff_compression(
+            root,
+            ref=ref,
+            model_override=model,
+            profile_override=profile,
+            deterministic=deterministic,
+            write_capture_file=False,
+        )
     except (OllamaError, CompressorInputError, GitError, ConfigError) as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{rich_escape(str(exc))}[/red]")
         raise typer.Exit(1) from None
-    brief = render_diff_brief(cast(DiffSummary, outcome.summary), notes=outcome.notes)
-    console.print(Panel(brief, title="AI Diff Brief - preview"))
+    brief = render_handoff_brief(outcome)
+    console.print(Panel(rich_escape(brief), title="AI Diff Brief - preview"))
     if sys.stdin.isatty() and not yes and not typer.confirm("Store this brief in HANDOFF.md?", default=True):
         console.print("Aborted; state unchanged.")
         return
@@ -486,7 +511,9 @@ def check_cmd(
     name: str | None = typer.Argument(None, help="Check name to run (omit or --list to show available checks)."),
     path: Path = typer.Option(Path("."), help="Repository root."),
     list_checks: bool = typer.Option(False, "--list", help="List available allowlisted checks."),
-    compress_on_fail: bool = typer.Option(False, "--compress-on-fail", help="Summarize failure output with Ollama."),
+    compress_on_fail: bool = typer.Option(
+        False, "--compress-on-fail", help="Add a fidelity-verified local-model digest of failure output."
+    ),
 ) -> None:
     """Run an allowlisted deterministic Tier 0 check (zero cloud tokens)."""
     root = path.resolve()
@@ -512,7 +539,7 @@ def check_cmd(
     if res.output:
         console.print(res.output, markup=False)
     if res.compressed_digest:
-        console.print(Panel(res.compressed_digest, title="AI Log Digest"))
+        console.print(Panel(rich_escape(res.compressed_digest), title="AI Log Digest"))
     if not res.ok:
         raise typer.Exit(res.returncode or 1)
 
@@ -619,4 +646,3 @@ def mcp_config(
         " sync_ide, doctor, update_handoff, record_decision, compress_diff, compress_log, run_tier0,"
         " cache_lookup, cache_store, get_architecture, get_decisions."
     )
-
