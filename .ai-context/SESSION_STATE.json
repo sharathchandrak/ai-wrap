@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Release ai-wrap v0.8.1 (MCP App Electron webview UI/UX fixes)",
+  "current_objective": "Release ai-wrap v0.8.2 (VS Code extension Switch & Resume parity + MCP App polish)",
   "guardrails": [],
   "completed_steps": [
     {
@@ -70,16 +70,25 @@
     {
       "description": "feat: v0.8.0 — deterministic lifecycle hooks, Cline shim, resume CLI, and hardening",
       "commit": "d3177b5"
+    },
+    {
+      "description": "fix: v0.8.1 — replace native MCP App dropdowns with in-DOM controls and polish side-pane UX",
+      "commit": "bc603da"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Verify v0.8.1 on PyPI and refresh Antigravity MCP server",
+  "next_action": "Live test Antigravity <-> VS Code Cline handoff loop",
   "active_provider": "local",
   "ai_brief": "**Intent:** Add Phase 2 compression\n\n**Key changes:**\n- `src/aiorch/cli.py` - wire compress commands\n\n**Risks:**\n- _None reported._\n\n**Verify with:** uv run pytest\n\n**Input filtering:** truncated README.md (27 lines) to fit input budget; truncated docs/adr-001-unified-architecture.md (40 lines) to fit input budget; truncated src/aiorch/cli.py (161 lines) to fit input budget; truncated src/aiorch/compress/diff_compressor.py (89 lines) to fit input budget; truncated src/aiorch/compress/filtering.py (110 lines) to fit input budget; truncated src/aiorch/compress/log_compressor.py (67 lines) to fit input budget; truncated src/aiorch/compress/ollama_client.py (175 lines) to fit input budget; truncated src/aiorch/compress/schemas.py (44 lines) to fit input budget; truncated src/aiorch/compress/service.py (10 lines) to fit input budget; truncated src/aiorch/config.py (4 lines) to fit input budget; truncated src/aiorch/state/store.py (2 lines) to fit input budget; truncated src/aiorch/telemetry/db.py (74 lines) to fit input budget; truncated tests/conftest.py (34 lines) to fit input budget; truncated tests/test_compress_cli.py (86 lines) to fit input budget; truncated tests/test_filtering.py (60 lines) to fit input budget; truncated tests/test_ollama_client.py (85 lines) to fit input budget; truncated tests/test_telemetry.py (4 lines) to fit input budget",
   "branch": "main",
-  "head_sha": "d3177b5e7621038f86222d49eb5f8613265e245f",
+  "head_sha": "bc603da5efd359cb2325b8ebb2d81b4f691beca8",
   "recent_commits": [
+    {
+      "sha": "bc603da",
+      "subject": "fix: v0.8.1 — replace native MCP App dropdowns with in-DOM controls and polish side-pane UX",
+      "date": "2026-12-08"
+    },
     {
       "sha": "d3177b5",
       "subject": "feat: v0.8.0 — deterministic lifecycle hooks, Cline shim, resume CLI, and hardening",
@@ -99,11 +108,6 @@
       "sha": "74e563b",
       "subject": "fix: target ~/.gemini/config/mcp_config.json and scope global IDE MCP configs without hardcoded --path",
       "date": "2026-12-08"
-    },
-    {
-      "sha": "c80a4bb",
-      "subject": "chore: refresh .ai-context handoff for v0.7.0",
-      "date": "2026-12-08"
     }
   ],
   "working_tree_changes": [
@@ -114,6 +118,10 @@
     {
       "status": " M",
       "path": "extensions/vscode/package.json"
+    },
+    {
+      "status": " M",
+      "path": "extensions/vscode/src/extension.ts"
     },
     {
       "status": " M",
@@ -137,10 +145,6 @@
     },
     {
       "status": " M",
-      "path": "tests/test_mcp_server.py"
-    },
-    {
-      "status": " M",
       "path": "tests/test_packaging.py"
     },
     {
@@ -156,9 +160,9 @@
       "path": "ui/mcp-app/src/app.ts"
     },
     {
-      "status": " M",
-      "path": "ui/mcp-app/src/template.html"
+      "status": "??",
+      "path": "extensions/vscode/.vscodeignore"
     }
   ],
-  "updated_at": "2026-12-08T16:22:45.372280Z"
+  "updated_at": "2026-12-10T07:29:52.621581Z"
 }

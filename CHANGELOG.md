@@ -2,6 +2,14 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [0.8.2] — 2026-12-10
+
+### Added & Fixed
+- **VS Code extension cross-IDE parity (`extensions/vscode`):**
+  - Added `aiWrap.resume` (**Switch & Resume** — syncs `.clinerules/ai-wrap.md` + active shims, copies brief via VS Code clipboard, and offers 1-click `.ai-context/` + Cline shim init when uninitialized) and `aiWrap.markCooldown` (`1h`/`5h`/`24h` subscription QuickPick).
+  - Updated `aiWrap.clearCooldown` to fall back to `ai-wrap resume --clear-cooldown` CLI when `ai-wrap serve` proxy is stopped; added `last_verification` status to the status-bar hover tooltip and `.vscodeignore` for clean `.vsix` packaging.
+- **MCP App polish (`ui/mcp-app`, `status_app.html`):** Disabled **Sync Shims & Copy Resume Brief** (with tooltip) when the workspace has no `.ai-context/`, matching **Send handoff to chat** while keeping **Mark Cooldown** active globally.
+
 ## [0.8.1] — 2026-12-08
 
 ### Fixed

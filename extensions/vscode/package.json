@@ -2,7 +2,7 @@
   "name": "ai-wrap-vscode",
   "displayName": "ai-wrap",
   "description": "Status-bar indicator, preset switcher, cooldown control, and handoff helper for ai-wrap.",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "publisher": "ai-wrap",
   "license": "MIT",
   "homepage": "https://github.com/sharathchandrak/ai-wrap#readme",
@@ -25,6 +25,14 @@
       {
         "command": "aiWrap.showMenu",
         "title": "ai-wrap: Show Status Menu"
+      },
+      {
+        "command": "aiWrap.resume",
+        "title": "ai-wrap: Switch & Resume (Sync Shims & Copy Brief)"
+      },
+      {
+        "command": "aiWrap.markCooldown",
+        "title": "ai-wrap: Mark Subscription Cooldown"
       },
       {
         "command": "aiWrap.refresh",

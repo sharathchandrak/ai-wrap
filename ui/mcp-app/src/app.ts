@@ -107,7 +107,7 @@ const DURATIONS: ReadonlyArray<readonly [number, string]> = [
   [1440, "24h"],
 ];
 
-const app = new App({ name: "ai-wrap-status", version: "0.8.1" });
+const app = new App({ name: "ai-wrap-status", version: "0.8.2" });
 
 let currentReport: StatusReport | null = null;
 let busy = false;
@@ -140,12 +140,20 @@ function setBanner(message: string, isError = false): void {
   banner.className = isError ? "banner visible error" : "banner visible";
 }
 
-function syncSendHandoffButton(): void {
-  const sendBtn = document.getElementById("send-handoff-btn") as HTMLButtonElement | null;
-  if (!sendBtn) return;
+function syncWorkspaceButtons(): void {
   const hasHandoff = Boolean(currentReport?.handoff);
-  sendBtn.disabled = busy || !hasHandoff;
-  sendBtn.title = hasHandoff ? "Send compact handoff summary to chat" : "Run ai-wrap init in this workspace first";
+  const sendBtn = document.getElementById("send-handoff-btn") as HTMLButtonElement | null;
+  if (sendBtn) {
+    sendBtn.disabled = busy || !hasHandoff;
+    sendBtn.title = hasHandoff ? "Send compact handoff summary to chat" : "Run ai-wrap init in this workspace first";
+  }
+  const prepBtn = document.getElementById("prepare-resume-btn") as HTMLButtonElement | null;
+  if (prepBtn) {
+    prepBtn.disabled = busy || !hasHandoff;
+    prepBtn.title = hasHandoff
+      ? "Refresh handoff & active IDE shims and copy resume brief"
+      : "Run ai-wrap init in this workspace first";
+  }
 }
 
 function setResumeStatus(message: string, isError = false): void {
@@ -160,7 +168,7 @@ function setBusy(nextBusy: boolean): void {
   for (const control of document.querySelectorAll("button, input")) {
     (control as HTMLButtonElement | HTMLInputElement).disabled = nextBusy;
   }
-  syncSendHandoffButton();
+  syncWorkspaceButtons();
 }
 
 function extractReport(result: { structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }): StatusReport | null {
@@ -202,7 +210,7 @@ function renderHandoff(handoff: HandoffInfo | null): void {
   const container = document.getElementById("handoff-panel");
   if (!container) return;
   container.replaceChildren();
-  syncSendHandoffButton();
+  syncWorkspaceButtons();
   if (!handoff) {
     container.className = "muted";
     container.textContent = "No .ai-context/ initialized in this workspace.";
