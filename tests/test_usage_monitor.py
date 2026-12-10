@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -113,7 +114,7 @@ def test_claude_code_jsonl_sync_dedup_and_cli_usage(tmp_path: Path) -> None:
     lines = [
         json.dumps(
             {
-                "timestamp": "2026-12-08T10:00:00Z",
+                "timestamp": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
                 "cwd": "/work/demo-app",
                 "message": {
                     "id": "msg_001",
