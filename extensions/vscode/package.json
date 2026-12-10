@@ -2,7 +2,7 @@
   "name": "ai-wrap-vscode",
   "displayName": "ai-wrap",
   "description": "Status-bar indicator, preset switcher, cooldown control, and handoff helper for ai-wrap.",
-  "version": "0.8.4",
+  "version": "0.8.5",
   "publisher": "ai-wrap",
   "license": "MIT",
   "homepage": "https://github.com/sharathchandrak/ai-wrap#readme",
@@ -52,7 +52,7 @@
       },
       {
         "command": "aiWrap.openDashboard",
-        "title": "ai-wrap: Open Local Dashboard"
+        "title": "ai-wrap: Open Dashboard"
       }
     ],
     "configuration": {

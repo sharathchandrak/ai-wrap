@@ -9,7 +9,7 @@ def test_vscode_extension_manifest_and_source() -> None:
     pkg = json.loads((ext_dir / "package.json").read_text(encoding="utf-8"))
 
     assert pkg["name"] == "ai-wrap-vscode"
-    assert pkg["version"] == "0.8.4"
+    assert pkg["version"] == "0.8.5"
     assert pkg["main"] == "./out/extension.js"
 
     commands = {c["command"] for c in pkg["contributes"]["commands"]}
@@ -30,10 +30,17 @@ def test_vscode_extension_manifest_and_source() -> None:
     assert props["aiWrap.pollIntervalSeconds"]["default"] == 15
 
     assert (ext_dir / "tsconfig.json").is_file()
-    src = (ext_dir / "src" / "extension.ts").read_text(encoding="utf-8")
+    src_dir = ext_dir / "src"
+    src = (src_dir / "extension.ts").read_text(encoding="utf-8")
     assert "execFile(" in src
     assert "child_process" in src
     assert "vscode.env.clipboard.writeText" in src
     assert "--clear-cooldown" in src
-    # Never use shell-interpolating exec(...)
-    assert "exec(" not in src.replace("execFile(", "")
+    assert "createWebviewPanel" in src
+    # Never use shell-interpolating exec(...) anywhere in the extension
+    for ts_file in src_dir.glob("*.ts"):
+        assert "exec(" not in ts_file.read_text(encoding="utf-8").replace("execFile(", ""), ts_file.name
+
+    dashboard = (src_dir / "dashboard.ts").read_text(encoding="utf-8")
+    assert "Content-Security-Policy" in dashboard and "nonce" in dashboard
+    assert "innerHTML" not in dashboard

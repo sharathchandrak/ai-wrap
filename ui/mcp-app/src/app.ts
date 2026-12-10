@@ -107,7 +107,7 @@ const DURATIONS: ReadonlyArray<readonly [number, string]> = [
   [1440, "24h"],
 ];
 
-const app = new App({ name: "ai-wrap-status", version: "0.8.4" });
+const app = new App({ name: "ai-wrap-status", version: "0.8.5" });
 
 let currentReport: StatusReport | null = null;
 let busy = false;

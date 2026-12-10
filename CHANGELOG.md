@@ -2,6 +2,15 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [0.8.5] — 2026-12-10
+
+### Added
+- **Native VS Code dashboard:** **Open Dashboard** now opens an interactive `ai-wrap` panel inside VS Code (preset, handoff, ROI, providers/cooldowns with Clear, Switch & Resume). It works with no proxy running, so the dead `127.0.0.1:8787` Chrome tab is gone; an **Open Proxy URL** button appears only when `ai-wrap serve` is live.
+- **`scripts/e2e_lifecycle.py`:** reusable stdlib-only E2E harness that relays a mini project Antigravity -> VS Code/Cline -> Antigravity over the real CLI, MCP stdio server, lifecycle hooks and git (optional `--live-ollama`, `--live-proxy`, `--keep-repo`, `--strict`).
+
+### Changed
+- **Compact resume brief:** `build_handoff_prompt()` (resume brief, IDE shims) no longer re-dumps the raw `HANDOFF.md`. It now carries project, branch/HEAD, objective, next action, guardrails, working set, issues, last Tier 0 result, 3 recent commits, live uncommitted files, and the AI diff brief only when one exists.
+
 ## [0.8.4] — 2026-12-10
 
 ### Changed

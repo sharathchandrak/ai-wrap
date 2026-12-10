@@ -22,7 +22,7 @@ def test_versions_are_in_lockstep() -> None:
         "ui/mcp-app/package.json": mcp_app_ver,
     }
     assert len(set(versions.values())) == 1, f"Version mismatch: {versions}"
-    assert pyproject_ver == "0.8.4"
+    assert pyproject_ver == "0.8.5"
 
 
 def test_packaged_assets_and_ci_d5_boundary() -> None:

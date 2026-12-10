@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
+import { renderDashboardHtml } from "./dashboard";
 
 interface ProviderStatus {
   model: string;
@@ -35,6 +37,8 @@ interface StatusReport {
     stale_commits: number;
     last_verification?: LastVerification | null;
   } | null;
+  usage_summary?: { totals_24h?: { total_tokens: number; est_cost_usd: number } };
+  context_budget?: { total_tokens: number; utilization_pct: number };
 }
 
 interface ResumePayload {
@@ -44,6 +48,13 @@ interface ResumePayload {
   active_cooldowns: Array<{ provider: string; until: string; reason: string }>;
   warnings: string[];
   brief: string;
+}
+
+interface DashboardMessage {
+  type: string;
+  preset?: string;
+  provider?: string;
+  duration?: string;
 }
 
 type StatusSource = "proxy" | "cli";
@@ -56,10 +67,12 @@ interface FetchedStatus {
 const PRESETS = ["max_quality", "balanced", "quota_saver"] as const;
 const SUB_PRESETS = ["cline", "antigravity", "claude", "cursor", "copilot", "local"] as const;
 const DURATIONS = ["1h", "5h", "24h"] as const;
+const PROVIDER_NAME_RE = /^[A-Za-z0-9_.-]{1,40}$/;
 
 let statusBarItem: vscode.StatusBarItem | undefined;
 let refreshTimer: ReturnType<typeof setInterval> | undefined;
 let lastFetched: FetchedStatus | undefined;
+let dashboardPanel: vscode.WebviewPanel | undefined;
 
 function getConfig() {
   const cfg = vscode.workspace.getConfiguration("aiWrap");
@@ -88,6 +101,10 @@ function execCli(cliPath: string, args: string[], cwd: string, timeoutMs = 15000
       resolve(stdout);
     });
   });
+}
+
+function postToDashboard(message: unknown): void {
+  void dashboardPanel?.webview.postMessage(message);
 }
 
 async function fetchStatus(workspaceRoot: string): Promise<FetchedStatus> {
@@ -166,14 +183,31 @@ async function refreshStatus(showError = false): Promise<void> {
     const data = await fetchStatus(getWorkspaceRoot());
     lastFetched = data;
     renderStatusBar(data);
+    postToDashboard({ type: "status", payload: data });
   } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
     statusBarItem.text = "$(warning) ai-wrap: offline";
     statusBarItem.backgroundColor = undefined;
-    statusBarItem.tooltip = err instanceof Error ? err.message : String(err);
+    statusBarItem.tooltip = message;
+    postToDashboard({ type: "notice", message: `ai-wrap status failed: ${message}`, error: true });
     if (showError) {
-      void vscode.window.showErrorMessage(`ai-wrap status failed: ${err instanceof Error ? err.message : String(err)}`);
+      void vscode.window.showErrorMessage(`ai-wrap status failed: ${message}`);
     }
   }
+}
+
+function assertProviderName(provider: string | undefined): string {
+  if (!provider || !PROVIDER_NAME_RE.test(provider)) {
+    throw new Error("Invalid provider name (letters, digits, '.', '_', '-' only).");
+  }
+  return provider;
+}
+
+function assertDuration(duration: string | undefined): string {
+  if (!duration || !(DURATIONS as readonly string[]).includes(duration)) {
+    throw new Error("Invalid cooldown duration (use 1h, 5h or 24h).");
+  }
+  return duration;
 }
 
 async function initializeWorkspaceWithCline(root: string): Promise<boolean> {
@@ -196,6 +230,63 @@ async function promptInitializeIfMissing(root: string): Promise<boolean> {
   return false;
 }
 
+async function applyPreset(preset: string): Promise<"proxy" | "cli"> {
+  if (!(PRESETS as readonly string[]).includes(preset)) {
+    throw new Error(`Unknown preset '${preset}'.`);
+  }
+  const { cliPath, proxyUrl } = getConfig();
+  try {
+    const res = await fetch(`${proxyUrl}/api/preset`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ preset }),
+      signal: AbortSignal.timeout(1500),
+    });
+    if (res.ok) return "proxy";
+  } catch {
+    // Fall back to CLI
+  }
+  await execCli(cliPath, ["preset", preset], getWorkspaceRoot());
+  return "cli";
+}
+
+async function clearProviderCooldown(provider: string): Promise<"proxy" | "cli"> {
+  const { cliPath, proxyUrl } = getConfig();
+  try {
+    const res = await fetch(`${proxyUrl}/api/cooldowns/${encodeURIComponent(provider)}/clear`, {
+      method: "POST",
+      signal: AbortSignal.timeout(1500),
+    });
+    if (res.ok) return "proxy";
+  } catch {
+    // Proxy unavailable; fall back to CLI cleanly
+  }
+  const root = getWorkspaceRoot();
+  await execCli(cliPath, ["resume", "--path", root, "--clear-cooldown", provider, "--json"], root);
+  return "cli";
+}
+
+async function markProviderCooldown(provider: string, duration: string): Promise<void> {
+  const { cliPath } = getConfig();
+  const root = getWorkspaceRoot();
+  await execCli(cliPath, ["resume", "--path", root, "--cooldown", provider, "--for", duration, "--json"], root);
+}
+
+async function runPrepareResume(cooldownProvider?: string, duration?: string): Promise<ResumePayload> {
+  const { cliPath } = getConfig();
+  const root = getWorkspaceRoot();
+  const args = ["resume", "--path", root, "--json"];
+  if (cooldownProvider) {
+    args.push("--cooldown", assertProviderName(cooldownProvider), "--for", assertDuration(duration ?? "5h"));
+  }
+  const payload = JSON.parse(await execCli(cliPath, args, root)) as ResumePayload;
+  if (payload.has_context) {
+    await vscode.env.clipboard.writeText(payload.brief);
+  }
+  await refreshStatus(false);
+  return payload;
+}
+
 async function switchPreset(): Promise<void> {
   const current = lastFetched?.report.preset;
   const pick = await vscode.window.showQuickPick(
@@ -206,24 +297,7 @@ async function switchPreset(): Promise<void> {
     { placeHolder: "Select ai-wrap routing preset" },
   );
   if (!pick) return;
-
-  const { cliPath, proxyUrl } = getConfig();
-  let updatedVia = "";
-  try {
-    const res = await fetch(`${proxyUrl}/api/preset`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ preset: pick.label }),
-      signal: AbortSignal.timeout(1500),
-    });
-    if (res.ok) updatedVia = "proxy";
-  } catch {
-    // Fall back to CLI
-  }
-  if (!updatedVia) {
-    await execCli(cliPath, ["preset", pick.label], getWorkspaceRoot());
-    updatedVia = "cli";
-  }
+  const updatedVia = await applyPreset(pick.label);
   await refreshStatus(true);
   void vscode.window.showInformationMessage(`ai-wrap preset set to '${pick.label}' (${updatedVia}).`);
 }
@@ -244,16 +318,12 @@ async function handoffUpdate(): Promise<void> {
 }
 
 async function prepareResume(): Promise<void> {
-  const { cliPath } = getConfig();
   const root = getWorkspaceRoot();
-  const stdout = await execCli(cliPath, ["resume", "--path", root, "--json"], root);
-  const payload = JSON.parse(stdout) as ResumePayload;
+  const payload = await runPrepareResume();
   if (!payload.has_context) {
     await promptInitializeIfMissing(root);
     return;
   }
-  await vscode.env.clipboard.writeText(payload.brief);
-  await refreshStatus(true);
   const shimsText =
     payload.refreshed_shims.length > 0 ? ` (synced ${payload.refreshed_shims.join(", ")})` : "";
   void vscode.window.showInformationMessage(`Copied cross-IDE resume brief to clipboard${shimsText}.`);
@@ -285,9 +355,7 @@ async function markCooldown(): Promise<void> {
   );
   if (!dur) return;
 
-  const { cliPath } = getConfig();
-  const root = getWorkspaceRoot();
-  await execCli(cliPath, ["resume", "--path", root, "--cooldown", provider, "--for", dur.label, "--json"], root);
+  await markProviderCooldown(assertProviderName(provider), dur.label);
   await refreshStatus(true);
   void vscode.window.showInformationMessage(`Marked '${provider}' in cooldown for ${dur.label}.`);
 }
@@ -306,29 +374,93 @@ async function clearCooldown(): Promise<void> {
       : await vscode.window.showQuickPick(active, { placeHolder: "Select provider cooldown to clear" });
   if (!provider) return;
 
-  const { cliPath, proxyUrl } = getConfig();
-  let clearedVia = "";
-  try {
-    const res = await fetch(`${proxyUrl}/api/cooldowns/${encodeURIComponent(provider)}/clear`, {
-      method: "POST",
-      signal: AbortSignal.timeout(1500),
-    });
-    if (res.ok) clearedVia = "proxy";
-  } catch {
-    // Proxy unavailable; fall back to CLI cleanly
-  }
-  if (!clearedVia) {
-    const root = getWorkspaceRoot();
-    await execCli(cliPath, ["resume", "--path", root, "--clear-cooldown", provider, "--json"], root);
-    clearedVia = "cli";
-  }
+  const clearedVia = await clearProviderCooldown(provider);
   await refreshStatus(true);
   void vscode.window.showInformationMessage(`Cleared cooldown for '${provider}' (${clearedVia}).`);
 }
 
+async function dispatchDashboardAction(msg: DashboardMessage): Promise<string> {
+  const root = getWorkspaceRoot();
+  const { cliPath, proxyUrl } = getConfig();
+  switch (msg.type) {
+    case "refresh":
+      return "Refreshed.";
+    case "setPreset": {
+      const via = await applyPreset(String(msg.preset ?? ""));
+      return `Preset set to ${msg.preset} (${via}).`;
+    }
+    case "clearCooldown": {
+      const provider = assertProviderName(msg.provider);
+      const via = await clearProviderCooldown(provider);
+      return `Cleared cooldown for ${provider} (${via}).`;
+    }
+    case "markCooldown": {
+      const provider = assertProviderName(msg.provider);
+      const duration = assertDuration(msg.duration);
+      await markProviderCooldown(provider, duration);
+      return `Marked ${provider} in cooldown for ${duration}.`;
+    }
+    case "prepareResume": {
+      const payload = await runPrepareResume(msg.provider || undefined, msg.duration);
+      if (!payload.has_context) return "No .ai-context/ in this workspace - initialize it first.";
+      const shims = payload.refreshed_shims.length > 0 ? ` (synced ${payload.refreshed_shims.join(", ")})` : "";
+      return `Copied cross-IDE resume brief${shims}.`;
+    }
+    case "handoffUpdate":
+      await execCli(cliPath, ["handoff", "update", "--yes", "--path", root], root);
+      return "Handoff updated.";
+    case "initWorkspace":
+      await execCli(cliPath, ["init", "--path", root], root);
+      await execCli(cliPath, ["sync-ide", "--path", root, "--target", "cline"], root);
+      return "Initialized .ai-context/ and .clinerules/ai-wrap.md for Cline.";
+    case "openProxyExternal":
+      await vscode.env.openExternal(vscode.Uri.parse(`${proxyUrl}/dashboard`));
+      return "";
+    default:
+      return "";
+  }
+}
+
+async function onDashboardMessage(msg: DashboardMessage): Promise<void> {
+  if (msg.type === "ready") {
+    if (lastFetched) {
+      postToDashboard({ type: "status", payload: lastFetched });
+    } else {
+      await refreshStatus(false);
+    }
+    return;
+  }
+  let message = "";
+  let isError = false;
+  try {
+    message = await dispatchDashboardAction(msg);
+  } catch (err) {
+    message = err instanceof Error ? err.message : String(err);
+    isError = true;
+  }
+  postToDashboard({ type: "notice", message, error: isError });
+  await refreshStatus(false);
+}
+
 async function openDashboard(): Promise<void> {
-  const { proxyUrl } = getConfig();
-  await vscode.env.openExternal(vscode.Uri.parse(`${proxyUrl}/dashboard`));
+  if (dashboardPanel) {
+    dashboardPanel.reveal(vscode.ViewColumn.Beside);
+    await refreshStatus(false);
+    return;
+  }
+  const panel = vscode.window.createWebviewPanel("aiWrapDashboard", "ai-wrap", vscode.ViewColumn.Beside, {
+    enableScripts: true,
+    retainContextWhenHidden: true,
+  });
+  dashboardPanel = panel;
+  panel.webview.html = renderDashboardHtml(randomBytes(16).toString("hex"));
+  panel.webview.onDidReceiveMessage((msg: DashboardMessage) => {
+    void onDashboardMessage(msg);
+  });
+  panel.onDidDispose(() => {
+    dashboardPanel = undefined;
+  });
+  await refreshStatus(false);
 }
 
 async function showMenu(): Promise<void> {
@@ -350,7 +482,11 @@ async function showMenu(): Promise<void> {
       description: `current: ${lastFetched?.report.preset ?? "unknown"}`,
       action: switchPreset,
     },
-    { label: "$(browser) Open Local Dashboard", description: `${getConfig().proxyUrl}/dashboard`, action: openDashboard },
+    {
+      label: "$(dashboard) Open Dashboard",
+      description: "interactive ai-wrap panel inside VS Code",
+      action: openDashboard,
+    },
     { label: "$(refresh) Refresh Status", description: "poll proxy or CLI now", action: () => refreshStatus(true) },
   ];
   if (cooldowns.length > 0) {
@@ -410,6 +546,8 @@ export function deactivate(): void {
     clearInterval(refreshTimer);
     refreshTimer = undefined;
   }
+  dashboardPanel?.dispose();
+  dashboardPanel = undefined;
   statusBarItem?.dispose();
   statusBarItem = undefined;
 }

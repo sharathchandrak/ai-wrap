@@ -53,6 +53,8 @@ def load_brief(root: Path) -> str:
 
 def _state_sections(state) -> list[str]:
     parts: list[str] = [f"Project: {state.project.name} ({state.project.stack.value})"]
+    if state.branch or state.head_sha:
+        parts.append(f"Branch: {state.branch or 'n/a'} · HEAD: {(state.head_sha or 'n/a')[:7]}")
     if state.current_objective:
         parts.append(f"Objective: {state.current_objective}")
     if state.next_action:
@@ -64,6 +66,26 @@ def _state_sections(state) -> list[str]:
         parts.append("Active working set:\n" + "\n".join(ws_lines))
     if state.known_issues:
         parts.append("Known issues:\n" + "\n".join(f"- {i}" for i in state.known_issues))
+    return parts
+
+
+def _git_context_sections(root: Path, state) -> list[str]:
+    """Compact recent-commit and live-delta lines (never re-dumps the raw HANDOFF.md)."""
+    parts: list[str] = []
+    if state.recent_commits:
+        lines = [f"- {c.sha} {c.subject}" for c in state.recent_commits[:3]]
+        parts.append("Recent commits:\n" + "\n".join(lines))
+    if not gitinfo.is_git_repo(root):
+        return parts
+    commits = gitinfo.commits_since(root, state.head_sha)
+    if commits:
+        parts.append(f"Live git delta: {len(commits)} commit(s) since handoff.")
+    dirty = gitinfo.changed_files(root)
+    if dirty:
+        lines = [f"- {c.status.strip() or '??'} {c.path}" for c in dirty[:10]]
+        if len(dirty) > 10:
+            lines.append(f"- (+{len(dirty) - 10} more)")
+        parts.append("Working tree changes:\n" + "\n".join(lines))
     return parts
 
 
@@ -83,14 +105,10 @@ def build_handoff_prompt(root: Path) -> str:
             f"Last Tier 0 check: {ver.get('check', '?')} {outcome} "
             f"(exit {ver.get('returncode', '?')}, {ver.get('duration_ms', 0)}ms, {ts}Z)"
         )
-    if gitinfo.is_git_repo(root):
-        commits = gitinfo.commits_since(root, state.head_sha)
-        dirty = gitinfo.changed_files(root)
-        if commits or dirty:
-            parts.append(f"Live git delta: {len(commits)} commit(s) since handoff, {len(dirty)} uncommitted change(s).")
+    parts.extend(_git_context_sections(root, state))
 
-    if brief := load_brief(root):
-        parts.append(f"Diff/Handoff brief:\n{brief}")
+    if ai_brief := state.ai_brief.strip():
+        parts.append(f"Diff brief:\n{ai_brief}")
 
     body = _sanitize_brief("\n\n".join(parts))
     if len(body) > BRIEF_CHAR_CAP:

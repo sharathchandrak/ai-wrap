@@ -105,3 +105,29 @@ def test_clipboard_fallback_and_lock_helpers(tmp_path: Path, monkeypatch: pytest
 
     with pytest.raises(StateError, match="not a git repository"):
         install_post_commit_hook(tmp_path)
+
+
+def test_build_handoff_prompt_is_compact_without_raw_handoff_duplication(git_repo: Path) -> None:
+    from aiorch.state.brief import build_handoff_prompt
+    from aiorch.state.store import load_state, save_state
+
+    init_context(git_repo, name="compact-proj")
+    state = load_state(git_repo)
+    state.current_objective = "Ship compact briefs"
+    state.next_action = "Review the diff"
+    save_state(git_repo, state)
+    (git_repo / "wip.py").write_text("x = 1\n", encoding="utf-8")
+
+    brief = build_handoff_prompt(git_repo)
+    assert "# Handoff" not in brief
+    assert brief.count("Objective:") == 1
+    assert "Branch: main" in brief and "HEAD:" in brief
+    assert "wip.py" in brief
+    assert "HANDOFF.md" not in brief.split("Working tree changes:")[-1]
+    assert "Diff brief:" not in brief
+
+    state = load_state(git_repo)
+    state.ai_brief = "BRIEF-TEXT-XYZ"
+    save_state(git_repo, state)
+    with_brief = build_handoff_prompt(git_repo)
+    assert "Diff brief:\nBRIEF-TEXT-XYZ" in with_brief

@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Release ai-wrap v0.8.4 (rename MCP App pane title to ai-wrap)",
+  "current_objective": "Release ai-wrap v0.8.5 (compact resume brief, native VS Code webview dashboard, E2E lifecycle harness)",
   "guardrails": [],
   "completed_steps": [
     {
@@ -90,16 +90,25 @@
     {
       "description": "chore: rename MCP App aux pane title to ai-wrap",
       "commit": "9fea123"
+    },
+    {
+      "description": "chore: release v0.8.4 — rename MCP App aux pane title to ai-wrap",
+      "commit": "cc02e51"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Upgrade global CLI to v0.8.4 and complete Antigravity <-> VS Code Cline live test",
+  "next_action": "Upgrade global CLI to v0.8.5 and verify native VS Code dashboard + compact brief",
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "9fea123cb3b7e66cb960d4b61d060ee4da25c24d",
+  "head_sha": "cc02e51bf21b0dc6b611c41088338956b79630e2",
   "recent_commits": [
+    {
+      "sha": "cc02e51",
+      "subject": "chore: release v0.8.4 — rename MCP App aux pane title to ai-wrap",
+      "date": "2026-12-10"
+    },
     {
       "sha": "9fea123",
       "subject": "chore: rename MCP App aux pane title to ai-wrap",
@@ -119,11 +128,6 @@
       "sha": "d638699",
       "subject": "fix: use dynamic UTC timestamp in Claude Code usage sync test",
       "date": "2026-12-10"
-    },
-    {
-      "sha": "c7d7a00",
-      "subject": "feat: v0.8.2 — VS Code extension cross-IDE Switch & Resume parity and MCP App polish",
-      "date": "2026-12-10"
     }
   ],
   "working_tree_changes": [
@@ -134,6 +138,10 @@
     {
       "status": " M",
       "path": "extensions/vscode/package.json"
+    },
+    {
+      "status": " M",
+      "path": "extensions/vscode/src/extension.ts"
     },
     {
       "status": " M",
@@ -157,7 +165,19 @@
     },
     {
       "status": " M",
+      "path": "src/aiorch/state/brief.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_hooks.py"
+    },
+    {
+      "status": " M",
       "path": "tests/test_packaging.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_resume.py"
     },
     {
       "status": " M",
@@ -170,7 +190,19 @@
     {
       "status": " M",
       "path": "ui/mcp-app/src/app.ts"
+    },
+    {
+      "status": "??",
+      "path": ".vscode/"
+    },
+    {
+      "status": "??",
+      "path": "extensions/vscode/src/dashboard.ts"
+    },
+    {
+      "status": "??",
+      "path": "scripts/e2e_lifecycle.py"
     }
   ],
-  "updated_at": "2026-12-10T08:49:54.642903Z"
+  "updated_at": "2026-12-10T10:23:26.364739Z"
 }

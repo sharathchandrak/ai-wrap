@@ -67,7 +67,7 @@ def test_stop_hook_refreshes_only_managed_shims_when_drifted(git_repo: Path) -> 
     after_state = state_file.read_text(encoding="utf-8")
     assert before_state == after_state
     cline_text = (git_repo / ".clinerules" / "ai-wrap.md").read_text(encoding="utf-8")
-    assert "1 uncommitted change(s)" in cline_text
+    assert "Working tree changes:" in cline_text and "new_file.py" in cline_text
 
 
 def test_entrypoint_hook_event_fast_path_skips_heavy_imports(tmp_path: Path) -> None:
