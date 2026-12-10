@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Release ai-wrap v0.8.5 (compact resume brief, native VS Code webview dashboard, E2E lifecycle harness)",
+  "current_objective": "Dogfood ai-wrap v0.8.5 across real Antigravity <-> VS Code (Cline) projects",
   "guardrails": [],
   "completed_steps": [
     {
@@ -94,16 +94,25 @@
     {
       "description": "chore: release v0.8.4 — rename MCP App aux pane title to ai-wrap",
       "commit": "cc02e51"
+    },
+    {
+      "description": "feat: v0.8.5 — compact cross-IDE resume brief, native VS Code webview dashboard, and E2E lifecycle harness",
+      "commit": "372fac7"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Upgrade global CLI to v0.8.5 and verify native VS Code dashboard + compact brief",
+  "next_action": "Collect real-world workflow feedback before planning v0.9.0 (per D-0007)",
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "cc02e51bf21b0dc6b611c41088338956b79630e2",
+  "head_sha": "372fac73224dd5f2301095918ab9259f7992b924",
   "recent_commits": [
+    {
+      "sha": "372fac7",
+      "subject": "feat: v0.8.5 — compact cross-IDE resume brief, native VS Code webview dashboard, and E2E lifecycle harness",
+      "date": "2026-12-10"
+    },
     {
       "sha": "cc02e51",
       "subject": "chore: release v0.8.4 — rename MCP App aux pane title to ai-wrap",
@@ -123,86 +132,13 @@
       "sha": "89453fa",
       "subject": "fix: v0.8.3 — exclude auto-state from working tree, expire stale ai_brief, and ensure default shims on resume",
       "date": "2026-12-10"
-    },
-    {
-      "sha": "d638699",
-      "subject": "fix: use dynamic UTC timestamp in Claude Code usage sync test",
-      "date": "2026-12-10"
     }
   ],
   "working_tree_changes": [
     {
-      "status": " M",
-      "path": "CHANGELOG.md"
-    },
-    {
-      "status": " M",
-      "path": "extensions/vscode/package.json"
-    },
-    {
-      "status": " M",
-      "path": "extensions/vscode/src/extension.ts"
-    },
-    {
-      "status": " M",
-      "path": "plugins/antigravity/plugin.json"
-    },
-    {
-      "status": " M",
-      "path": "pyproject.toml"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/__init__.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/mcp/assets/status_app.html"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/plugins/antigravity/plugin.json"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/state/brief.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_hooks.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_packaging.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_resume.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_vscode_extension.py"
-    },
-    {
-      "status": " M",
-      "path": "ui/mcp-app/package.json"
-    },
-    {
-      "status": " M",
-      "path": "ui/mcp-app/src/app.ts"
-    },
-    {
       "status": "??",
       "path": ".vscode/"
-    },
-    {
-      "status": "??",
-      "path": "extensions/vscode/src/dashboard.ts"
-    },
-    {
-      "status": "??",
-      "path": "scripts/e2e_lifecycle.py"
     }
   ],
-  "updated_at": "2026-12-10T10:23:26.364739Z"
+  "updated_at": "2026-12-10T11:32:03.118503Z"
 }
