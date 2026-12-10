@@ -98,6 +98,10 @@
     {
       "description": "feat: v0.8.5 — compact cross-IDE resume brief, native VS Code webview dashboard, and E2E lifecycle harness",
       "commit": "372fac7"
+    },
+    {
+      "description": "feat: implement Phase A1 deterministic-first verifiable offload",
+      "commit": "87540cd"
     }
   ],
   "active_working_set": [
@@ -111,12 +115,17 @@
     }
   ],
   "known_issues": [],
-  "next_action": "Kick off the Phase A2 design doc (additive offload telemetry in status_report, UI overhaul across MCP App/VS Code/proxy dashboard, embedding-model-partitioned semantic cache, global config locking, model pickers). Phase A3 (llama-server backend) and Spine B (distribution) follow as separate docs. Phase A1 changes are uncommitted in the working tree - review and commit when ready (never commit .vscode/).",
+  "next_action": "Kick off the Phase A2 design doc (additive offload telemetry in status_report, UI overhaul across MCP App/VS Code/proxy dashboard, embedding-model-partitioned semantic cache, global config locking, model pickers). Phase A3 (llama-server) and Spine B follow as separate docs. Phase A1 is committed locally as 87540cd (not pushed).",
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "4f04525cdb8a74364bf2dd98820ffbcc1e05e743",
+  "head_sha": "87540cde4b65f99bac88b76b518acfa351365246",
   "recent_commits": [
+    {
+      "sha": "87540cd",
+      "subject": "feat: implement Phase A1 deterministic-first verifiable offload",
+      "date": "2026-12-10"
+    },
     {
       "sha": "4f04525",
       "subject": "chore: refresh handoff after v0.8.5 release",
@@ -136,150 +145,13 @@
       "sha": "9fea123",
       "subject": "chore: rename MCP App aux pane title to ai-wrap",
       "date": "2026-12-10"
-    },
-    {
-      "sha": "edf6553",
-      "subject": "chore: refresh handoff for v0.8.3",
-      "date": "2026-12-10"
     }
   ],
   "working_tree_changes": [
     {
-      "status": " M",
-      "path": ".ai-context/ARCHITECTURE.md"
-    },
-    {
-      "status": " M",
-      "path": ".ai-context/DECISIONS.md"
-    },
-    {
-      "status": " M",
-      "path": "scripts/e2e_lifecycle.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/cli.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/cli_monitors.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/compress/diff_compressor.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/compress/filtering.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/compress/log_compressor.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/compress/schemas.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/compress/service.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/config.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/hooks.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/mcp/tools.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/state/tier0.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/telemetry/db.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/telemetry/history.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/conftest.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_cli.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_compress_cli.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_filtering.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_history_manager.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_hooks.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_mcp_server.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_ollama_client.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_resume.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_telemetry.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_tier0.py"
-    },
-    {
-      "status": "??",
-      "path": ".coverage"
-    },
-    {
       "status": "??",
       "path": ".vscode/"
-    },
-    {
-      "status": "??",
-      "path": "docs/designs/"
-    },
-    {
-      "status": "??",
-      "path": "src/aiorch/compress/captures.py"
-    },
-    {
-      "status": "??",
-      "path": "src/aiorch/compress/fidelity.py"
-    },
-    {
-      "status": "??",
-      "path": "src/aiorch/compress/skeleton.py"
-    },
-    {
-      "status": "??",
-      "path": "tests/test_skeleton_fidelity.py"
     }
   ],
-  "updated_at": "2026-12-10T14:58:50.868044Z"
+  "updated_at": "2026-12-10T15:07:07.735546Z"
 }
