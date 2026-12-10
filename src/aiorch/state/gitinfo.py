@@ -13,6 +13,8 @@ from aiorch.config import CONTEXT_DIR
 from aiorch.state.schema import Commit, FileChange
 
 _FIELD_SEP = "\x1f"
+# Auto-rendered state files: listing them as working-tree changes is self-referential (D9).
+_AUTO_STATE_PATHS = frozenset({f"{CONTEXT_DIR}/HANDOFF.md", f"{CONTEXT_DIR}/SESSION_STATE.json"})
 
 
 class GitError(RuntimeError):
@@ -123,8 +125,11 @@ def commits_since(cwd: Path, sha: str | None, fallback_n: int = 5) -> list[Commi
     return _parse_log(out)
 
 
-def changed_files(cwd: Path) -> list[FileChange]:
-    """Staged, unstaged and untracked changes from porcelain v1 (-z parsing)."""
+def changed_files(cwd: Path, *, exclude_auto_state: bool = True) -> list[FileChange]:
+    """Staged, unstaged and untracked changes from porcelain v1 (-z parsing).
+
+    ``HANDOFF.md`` / ``SESSION_STATE.json`` are excluded by default because ai-wrap itself renders them.
+    """
     out = _git(["status", "--porcelain=v1", "-z"], cwd)
     changes: list[FileChange] = []
     entries = out.split("\0")
@@ -135,7 +140,8 @@ def changed_files(cwd: Path) -> list[FileChange]:
             i += 1
             continue
         status, path = entry[:2], entry[3:]
-        changes.append(FileChange(status=status, path=path))
+        if not (exclude_auto_state and path.replace("\\", "/") in _AUTO_STATE_PATHS):
+            changes.append(FileChange(status=status, path=path))
         if "R" in status or "C" in status:
             i += 1  # skip the rename/copy source path entry
         i += 1

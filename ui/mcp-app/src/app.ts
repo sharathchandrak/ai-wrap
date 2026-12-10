@@ -107,7 +107,7 @@ const DURATIONS: ReadonlyArray<readonly [number, string]> = [
   [1440, "24h"],
 ];
 
-const app = new App({ name: "ai-wrap-status", version: "0.8.2" });
+const app = new App({ name: "ai-wrap-status", version: "0.8.3" });
 
 let currentReport: StatusReport | null = null;
 let busy = false;
@@ -487,6 +487,9 @@ async function tryCopyText(text: string): Promise<boolean> {
       return document.execCommand("copy");
     } catch {
       return false;
+    } finally {
+      box.setSelectionRange(0, 0);
+      box.blur();
     }
   }
   return false;

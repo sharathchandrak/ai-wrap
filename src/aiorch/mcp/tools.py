@@ -19,7 +19,7 @@ from aiorch.mcp.server import McpServer, PromptDef, ResourceDef, ToolDef, ToolRe
 from aiorch.state import gitinfo
 from aiorch.state.brief import build_handoff_prompt
 from aiorch.state.context_budget import DEFAULT_CONTEXT_WINDOW, analyze_context_budget
-from aiorch.state.ide_sync import SHIM_TARGETS, clean_ide_shims, refresh_existing_shims, sync_ide_shims
+from aiorch.state.ide_sync import SHIM_TARGETS, clean_ide_shims, ensure_default_shims, sync_ide_shims
 from aiorch.state.repomap import DEFAULT_BUDGET_TOKENS, build_repo_map
 from aiorch.state.schema import WorkingSetEntry
 from aiorch.state.store import (
@@ -325,7 +325,7 @@ def _app_prepare_resume(root: Path, args: dict) -> ToolResult:
         state = load_state(root)
         updated, _ = refresh_git_facts(state, root)
         save_state(root, updated, trigger="resume")
-        refreshed_shims = refresh_existing_shims(root)
+        refreshed_shims = ensure_default_shims(root)
 
     brief = build_handoff_prompt(root)
     report = status_report(root)

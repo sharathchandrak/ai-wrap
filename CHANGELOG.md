@@ -2,6 +2,14 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [0.8.3] — 2026-12-10
+
+### Fixed (found during live Antigravity ↔ VS Code Cline testing)
+- **D9 fixed point:** `working_tree_changes` no longer lists the auto-rendered `.ai-context/HANDOFF.md` and `.ai-context/SESSION_STATE.json`, so syncing never self-dirties the handoff.
+- **Stale AI Diff Brief:** `refresh_git_facts()` now clears `ai_brief` when new non-`.ai-context/` commits land (a freshly generated brief is no longer wiped by `handoff generate`).
+- **Missing Cline shim on resume:** `ai-wrap resume`, MCP `app_prepare_resume`, and **Sync Shims & Copy Resume Brief** now bootstrap missing default shims (`.claude`, `.cursor`, `.clinerules/ai-wrap.md`) via `ensure_default_shims()` (git-excluded; unmanaged files and legacy `.clinerules` files are never overwritten).
+- **MCP App:** the resume-brief textarea is deselected after copying.
+
 ## [0.8.2] — 2026-12-10
 
 ### Added & Fixed

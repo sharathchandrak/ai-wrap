@@ -248,6 +248,8 @@ def refresh_git_facts(state: SessionState, root: Path, *, append_commits: bool =
         new_commits = gitinfo.commits_since(root, state.head_sha)
         if append_commits:
             appended = _append_unique_commits(state, new_commits)
+        if new_commits:
+            state.ai_brief = ""  # stale: HEAD advanced past the commit the brief described
         state.branch = gitinfo.current_branch(root)
         state.head_sha = gitinfo.head_sha(root)
         state.recent_commits = gitinfo.recent_commits(root)

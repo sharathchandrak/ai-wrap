@@ -89,3 +89,27 @@ def test_legacy_clinerules_file_guard_and_refresh_existing(git_repo: Path) -> No
     with pytest.raises(IdeSyncError, match="Legacy single-file"):
         sync_ide_shims(git_repo, targets=["cline"])
     assert refresh_existing_shims(git_repo) == [".claude/CLAUDE.local.md"]
+
+
+def test_ensure_default_shims_bootstraps_and_respects_unmanaged(git_repo: Path) -> None:
+    from aiorch.state.ide_sync import ensure_default_shims
+
+    init_context(git_repo)
+    sync_ide_shims(git_repo, targets=["claude"])
+    cursor = git_repo / ".cursor" / "rules" / "ai-wrap.mdc"
+    cursor.parent.mkdir(parents=True)
+    cursor.write_text("# my own rules\n", encoding="utf-8")
+
+    synced = ensure_default_shims(git_repo)
+    assert ".clinerules/ai-wrap.md" in synced
+    assert ".claude/CLAUDE.local.md" in synced
+    assert ".cursor/rules/ai-wrap.mdc" not in synced
+    assert cursor.read_text(encoding="utf-8") == "# my own rules\n"
+    exclude_text = (git_repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    assert ".clinerules/ai-wrap.md" in exclude_text
+
+    # Legacy single-file .clinerules is skipped without raising.
+    (git_repo / ".clinerules" / "ai-wrap.md").unlink()
+    (git_repo / ".clinerules").rmdir()
+    (git_repo / ".clinerules").write_text("# legacy\n", encoding="utf-8")
+    assert ".clinerules/ai-wrap.md" not in ensure_default_shims(git_repo)

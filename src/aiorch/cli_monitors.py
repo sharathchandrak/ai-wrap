@@ -15,7 +15,7 @@ from rich.table import Table
 
 from aiorch.state.brief import build_handoff_prompt
 from aiorch.state.context_budget import DEFAULT_CONTEXT_WINDOW, analyze_context_budget
-from aiorch.state.ide_sync import refresh_existing_shims
+from aiorch.state.ide_sync import ensure_default_shims
 from aiorch.state.store import StateError, context_dir, load_state, refresh_git_facts, save_state
 from aiorch.system.clipboard import copy_to_clipboard
 from aiorch.telemetry.db import clear_cooldown, list_active_cooldowns, set_cooldown
@@ -329,7 +329,7 @@ def _sync_for_resume(resolved: Path, *, distill: bool, warnings: list[str], as_j
         save_state(resolved, updated, trigger="resume")
         if distill:
             _maybe_distill_diff(resolved, warnings, as_json=as_json)
-        return refresh_existing_shims(resolved)
+        return ensure_default_shims(resolved)
     except StateError as exc:
         warnings.append(str(exc))
         return []

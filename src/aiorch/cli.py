@@ -401,8 +401,8 @@ def handoff_generate(
     if sys.stdin.isatty() and not yes and not typer.confirm("Store this brief in HANDOFF.md?", default=True):
         console.print("Aborted; state unchanged.")
         return
-    state.ai_brief = brief
     state, _ = refresh_git_facts(state, root, append_commits=False)
+    state.ai_brief = brief
     save_state(root, state)
     console.print(f"[green]Stored[/green] AI Diff Brief in {handoff_path(root)} (human fields untouched).")
     _print_metrics(outcome)

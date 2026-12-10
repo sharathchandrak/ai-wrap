@@ -124,3 +124,41 @@ def test_validate_reports_invalid_repo_config(git_repo: Path) -> None:
     (git_repo / ".ai-context" / "config.toml").write_text("broken = [toml", encoding="utf-8")
     issues = validate_context(git_repo)
     assert any("Invalid repo config" in issue for issue in issues)
+
+
+def test_auto_state_files_excluded_from_working_tree_changes(git_repo: Path) -> None:
+    init_context(git_repo)
+    run_git(git_repo, "add", ".")
+    run_git(git_repo, "commit", "-m", "docs: add ai-context")
+    handoff_path(git_repo).write_text(handoff_path(git_repo).read_text(encoding="utf-8") + "\nx\n", encoding="utf-8")
+    state_path(git_repo).write_text(state_path(git_repo).read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    (git_repo / ".ai-context" / "ARCHITECTURE.md").write_text("# edited\n", encoding="utf-8")
+    (git_repo / "app.py").write_text("print('changed')\n", encoding="utf-8")
+
+    state, _ = refresh_git_facts(load_state(git_repo), git_repo)
+    paths = {c.path for c in state.working_tree_changes}
+    assert ".ai-context/HANDOFF.md" not in paths
+    assert ".ai-context/SESSION_STATE.json" not in paths
+    assert ".ai-context/ARCHITECTURE.md" in paths
+    assert "app.py" in paths
+
+
+def test_ai_brief_expires_only_on_new_code_commits(git_repo: Path) -> None:
+    init_context(git_repo)
+    state = load_state(git_repo)
+    state.ai_brief = "STALE-BRIEF"
+    save_state(git_repo, state)
+
+    unchanged, _ = refresh_git_facts(load_state(git_repo), git_repo)
+    assert unchanged.ai_brief == "STALE-BRIEF"
+
+    run_git(git_repo, "add", ".ai-context")
+    run_git(git_repo, "commit", "-m", "docs: add ai-context")
+    context_only, _ = refresh_git_facts(load_state(git_repo), git_repo)
+    assert context_only.ai_brief == "STALE-BRIEF"
+
+    (git_repo / "app.py").write_text("print('v2')\n", encoding="utf-8")
+    run_git(git_repo, "add", "app.py")
+    run_git(git_repo, "commit", "-m", "feat: new code")
+    expired, _ = refresh_git_facts(load_state(git_repo), git_repo)
+    assert expired.ai_brief == ""

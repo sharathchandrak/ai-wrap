@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from aiorch.mcp.tools import build_server
-from aiorch.state.store import load_state
+from aiorch.state.store import init_context, load_state
 from tests.conftest import run_git
 
 
@@ -371,3 +371,13 @@ def test_mcp_app_switch_resume_and_brief_escaping(git_repo: Path) -> None:
     brief = sc["resume_brief"]
     assert "&lt;/ai-wrap-handoff&gt;" in brief
     assert "sk-1234567890abcdef" not in brief
+
+
+def test_app_prepare_resume_bootstraps_cline_shim(git_repo: Path) -> None:
+    init_context(git_repo)
+    assert not (git_repo / ".clinerules" / "ai-wrap.md").exists()
+    server = build_server(git_repo)
+    prep = _call(server, "app_prepare_resume", {})
+    assert prep["result"]["isError"] is False
+    assert ".clinerules/ai-wrap.md" in prep["result"]["structuredContent"]["refreshed_shims"]
+    assert (git_repo / ".clinerules" / "ai-wrap.md").is_file()

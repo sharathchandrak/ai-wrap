@@ -141,6 +141,31 @@ def refresh_existing_shims(root: Path) -> list[str]:
     return refreshed
 
 
+def ensure_default_shims(root: Path, *, git_exclude: bool = True) -> list[str]:
+    """Create missing default shims and refresh managed ones (explicit resume/sync only).
+
+    Unmanaged user files and a legacy single-file ``.clinerules`` are skipped, never overwritten.
+    """
+    resolved = root.resolve()
+    synced: list[str] = []
+    ordered = [*DEFAULT_TARGETS, *(k for k in SHIM_TARGETS if k not in DEFAULT_TARGETS)]
+    for key in ordered:
+        if key == "cline" and (resolved / ".clinerules").is_file():
+            continue
+        rel = SHIM_TARGETS[key]
+        dest = resolved / rel
+        if dest.is_file():
+            if MANAGED_MARKER not in dest.read_text(encoding="utf-8", errors="replace"):
+                continue
+        elif key not in DEFAULT_TARGETS or dest.exists():
+            continue
+        atomic_write_text(dest, _render_shim(resolved, key))
+        synced.append(rel)
+    if git_exclude and synced:
+        _ensure_git_excludes(resolved, synced)
+    return synced
+
+
 def clean_ide_shims(root: Path, *, targets: Sequence[str] | None = None) -> dict:
     """Delete ai-wrap-managed IDE shims while leaving any user-authored files intact."""
     resolved = root.resolve()
