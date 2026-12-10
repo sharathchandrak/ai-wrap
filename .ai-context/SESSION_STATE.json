@@ -82,6 +82,10 @@
     {
       "description": "fix: use dynamic UTC timestamp in Claude Code usage sync test",
       "commit": "d638699"
+    },
+    {
+      "description": "fix: v0.8.3 — exclude auto-state from working tree, expire stale ai_brief, and ensure default shims on resume",
+      "commit": "89453fa"
     }
   ],
   "active_working_set": [],
@@ -90,8 +94,13 @@
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "d638699a0729efb79daaad0f7973b170d43e9190",
+  "head_sha": "89453fadc336e9222f3dd8697044a6bb889a08bf",
   "recent_commits": [
+    {
+      "sha": "89453fa",
+      "subject": "fix: v0.8.3 — exclude auto-state from working tree, expire stale ai_brief, and ensure default shims on resume",
+      "date": "2026-12-10"
+    },
     {
       "sha": "d638699",
       "subject": "fix: use dynamic UTC timestamp in Claude Code usage sync test",
@@ -111,94 +120,8 @@
       "sha": "d3177b5",
       "subject": "feat: v0.8.0 — deterministic lifecycle hooks, Cline shim, resume CLI, and hardening",
       "date": "2026-12-08"
-    },
-    {
-      "sha": "e148732",
-      "subject": "docs: add v0.7.0 changelog and refresh release handoff",
-      "date": "2026-12-08"
     }
   ],
-  "working_tree_changes": [
-    {
-      "status": " M",
-      "path": "CHANGELOG.md"
-    },
-    {
-      "status": " M",
-      "path": "extensions/vscode/package.json"
-    },
-    {
-      "status": " M",
-      "path": "plugins/antigravity/plugin.json"
-    },
-    {
-      "status": " M",
-      "path": "pyproject.toml"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/__init__.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/cli.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/cli_monitors.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/mcp/assets/status_app.html"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/mcp/tools.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/plugins/antigravity/plugin.json"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/state/gitinfo.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/state/ide_sync.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/state/store.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_ide_sync.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_mcp_server.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_packaging.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_store.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_vscode_extension.py"
-    },
-    {
-      "status": " M",
-      "path": "ui/mcp-app/package.json"
-    },
-    {
-      "status": " M",
-      "path": "ui/mcp-app/src/app.ts"
-    }
-  ],
-  "updated_at": "2026-12-10T08:28:50.149519Z"
+  "working_tree_changes": [],
+  "updated_at": "2026-12-10T08:32:01.730157Z"
 }
