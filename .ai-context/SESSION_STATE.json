@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Release ai-wrap v0.8.3 (clean D9 working tree, auto-expiring ai_brief, auto-bootstrapped resume shims)",
+  "current_objective": "Release ai-wrap v0.8.4 (rename MCP App pane title to ai-wrap)",
   "guardrails": [],
   "completed_steps": [
     {
@@ -86,16 +86,30 @@
     {
       "description": "fix: v0.8.3 — exclude auto-state from working tree, expire stale ai_brief, and ensure default shims on resume",
       "commit": "89453fa"
+    },
+    {
+      "description": "chore: rename MCP App aux pane title to ai-wrap",
+      "commit": "9fea123"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Upgrade global CLI to v0.8.3 and complete Antigravity <-> VS Code Cline live test",
+  "next_action": "Upgrade global CLI to v0.8.4 and complete Antigravity <-> VS Code Cline live test",
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "89453fadc336e9222f3dd8697044a6bb889a08bf",
+  "head_sha": "9fea123cb3b7e66cb960d4b61d060ee4da25c24d",
   "recent_commits": [
+    {
+      "sha": "9fea123",
+      "subject": "chore: rename MCP App aux pane title to ai-wrap",
+      "date": "2026-12-10"
+    },
+    {
+      "sha": "edf6553",
+      "subject": "chore: refresh handoff for v0.8.3",
+      "date": "2026-12-10"
+    },
     {
       "sha": "89453fa",
       "subject": "fix: v0.8.3 — exclude auto-state from working tree, expire stale ai_brief, and ensure default shims on resume",
@@ -110,18 +124,53 @@
       "sha": "c7d7a00",
       "subject": "feat: v0.8.2 — VS Code extension cross-IDE Switch & Resume parity and MCP App polish",
       "date": "2026-12-10"
-    },
-    {
-      "sha": "bc603da",
-      "subject": "fix: v0.8.1 — replace native MCP App dropdowns with in-DOM controls and polish side-pane UX",
-      "date": "2026-12-08"
-    },
-    {
-      "sha": "d3177b5",
-      "subject": "feat: v0.8.0 — deterministic lifecycle hooks, Cline shim, resume CLI, and hardening",
-      "date": "2026-12-08"
     }
   ],
-  "working_tree_changes": [],
-  "updated_at": "2026-12-10T08:32:01.730157Z"
+  "working_tree_changes": [
+    {
+      "status": " M",
+      "path": "CHANGELOG.md"
+    },
+    {
+      "status": " M",
+      "path": "extensions/vscode/package.json"
+    },
+    {
+      "status": " M",
+      "path": "plugins/antigravity/plugin.json"
+    },
+    {
+      "status": " M",
+      "path": "pyproject.toml"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/__init__.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/mcp/assets/status_app.html"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/plugins/antigravity/plugin.json"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_packaging.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_vscode_extension.py"
+    },
+    {
+      "status": " M",
+      "path": "ui/mcp-app/package.json"
+    },
+    {
+      "status": " M",
+      "path": "ui/mcp-app/src/app.ts"
+    }
+  ],
+  "updated_at": "2026-12-10T08:49:54.642903Z"
 }

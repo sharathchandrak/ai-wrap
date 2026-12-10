@@ -1,7 +1,7 @@
 {
   "name": "ai-wrap",
   "displayName": "ai-wrap",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "description": "Local-first AI workflow orchestration: git-tracked .ai-context/ handoffs, Ollama diff/log compression, allowlisted Tier 0 checks, and local semantic caching.",
   "homepage": "https://github.com/sharathchandrak/ai-wrap",
   "repository": "https://github.com/sharathchandrak/ai-wrap",

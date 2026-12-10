@@ -2,6 +2,11 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [0.8.4] — 2026-12-10
+
+### Changed
+- **MCP App:** renamed the Antigravity side-pane tab and resource title from `ai-wrap Status` to `ai-wrap`.
+
 ## [0.8.3] — 2026-12-10
 
 ### Fixed (found during live Antigravity ↔ VS Code Cline testing)
