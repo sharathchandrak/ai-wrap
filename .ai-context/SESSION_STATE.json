@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Ship v0.9.1: Handoff card sub-sections across 3 UIs, CLI --version & handoff list flags, doctor Antigravity plugin sync check, Node 24 CI + Ruff format gate, and docs/roadmap refresh.",
+  "current_objective": "v0.9.1 released (Handoff card details across 3 UIs, CLI --version & handoff list flags, doctor Antigravity plugin sync check, Node 24 CI + Ruff format gate, docs/ROADMAP.md).",
   "guardrails": [
     "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
@@ -127,6 +127,10 @@
     {
       "description": "feat(ui): surface handoff guardrails, working set, and known issues across dashboards",
       "commit": "ffddacb"
+    },
+    {
+      "description": "feat: v0.9.1 — CLI/doctor polish, Node 24 CI + format gate, and docs/roadmap refresh",
+      "commit": "7dd9602"
     }
   ],
   "active_working_set": [
@@ -156,12 +160,17 @@
     }
   ],
   "known_issues": [],
-  "next_action": "Verify offline gates, push to main, verify green CI, and publish GitHub Release v0.9.1.",
+  "next_action": "Pick up queued tracks from docs/ROADMAP.md (VS Code Marketplace/Open VSX secrets, Homebrew/Winget, live llama-server E2E, or v1.0.0 contract freeze).",
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "ffddacb9a837df692fdec9df2a9c0187a8afdc41",
+  "head_sha": "7dd9602c344448f728ff3e068e52f05364edc15f",
   "recent_commits": [
+    {
+      "sha": "7dd9602",
+      "subject": "feat: v0.9.1 — CLI/doctor polish, Node 24 CI + format gate, and docs/roadmap refresh",
+      "date": "2026-12-11"
+    },
     {
       "sha": "ffddacb",
       "subject": "feat(ui): surface handoff guardrails, working set, and known issues across dashboards",
@@ -181,118 +190,8 @@
       "sha": "00aa34d",
       "subject": "feat(spine-b): v0.9.0 — opt-in AGENTS.md shim, .vsix CI/release automation, and docs refresh",
       "date": "2026-12-11"
-    },
-    {
-      "sha": "5ffee21",
-      "subject": "feat: Phase A3 - OpenAI-compatible local runtime, split embeddings & capability-gated UIs",
-      "date": "2026-12-11"
     }
   ],
-  "working_tree_changes": [
-    {
-      "status": " M",
-      "path": ".ai-context/ARCHITECTURE.md"
-    },
-    {
-      "status": " M",
-      "path": ".github/workflows/ci.yml"
-    },
-    {
-      "status": " M",
-      "path": ".github/workflows/release.yml"
-    },
-    {
-      "status": " M",
-      "path": "CHANGELOG.md"
-    },
-    {
-      "status": " M",
-      "path": "README.md"
-    },
-    {
-      "status": " M",
-      "path": "extensions/vscode/package.json"
-    },
-    {
-      "status": " M",
-      "path": "plugins/antigravity/plugin.json"
-    },
-    {
-      "status": " M",
-      "path": "pyproject.toml"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/__init__.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/cli.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/mcp/assets/status_app.html"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/mcp/server.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/plugins/antigravity/plugin.json"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/state/context_budget.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/state/store.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/system/ide_wire.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/system/wizard.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_anthropic_ingress.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_cli.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_packaging.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_setup_wizard.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_store.py"
-    },
-    {
-      "status": " M",
-      "path": "ui/mcp-app/package.json"
-    },
-    {
-      "status": " M",
-      "path": "ui/mcp-app/src/app.ts"
-    },
-    {
-      "status": " M",
-      "path": "uv.lock"
-    },
-    {
-      "status": "??",
-      "path": "docs/ROADMAP.md"
-    }
-  ],
-  "updated_at": "2026-12-11T08:54:02.166899Z"
+  "working_tree_changes": [],
+  "updated_at": "2026-12-11T09:40:22.706264Z"
 }
