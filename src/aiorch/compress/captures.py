@@ -16,6 +16,7 @@ from typing import Literal
 
 from aiorch.compress.filtering import normalize_newlines
 from aiorch.state.store import LOCAL_DIR, context_dir
+from aiorch.telemetry.db import telemetry_disabled
 
 DEFAULT_MAX_CAPTURE_BYTES = 512_000
 DEFAULT_MAX_CAPTURE_FILES = 50
@@ -149,7 +150,7 @@ def write_capture(
     (fail-open). ``slice_info`` is always returned so callers can still label line ranges.
     """
     slice_info = bound_capture_text(scrubbed_text, max_bytes=min(max_bytes, max_total_bytes))
-    if not context_dir(root).is_dir():
+    if telemetry_disabled() or not context_dir(root).is_dir():
         return None, slice_info
     cap_dir = captures_dir(root)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")

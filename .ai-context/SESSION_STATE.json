@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "v1.0.1 released across PyPI, GitHub Releases, VS Code Marketplace, and Open VSX.",
+  "current_objective": "Added AI_WRAP_NO_TELEMETRY=1 opt-out and history prune --metrics-only; reset local telemetry to a clean v1.0.1 baseline.",
   "guardrails": [
     "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
@@ -163,12 +163,17 @@
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Upgrade local CLI/plugin to v1.0.1 or pick up Track 1 (Homebrew/Winget).",
+  "next_action": "Hold for additional adjustments before cutting v1.0.2, or pick up Track 1 (Homebrew/Winget).",
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "acdc7386462059f868a40bca134746bdcd00c480",
+  "head_sha": "8338bff2be54fd7dc3a77b65c54343d8c9c3545e",
   "recent_commits": [
+    {
+      "sha": "8338bff",
+      "subject": "chore: refresh handoff after v1.0.1 release",
+      "date": "2026-12-11"
+    },
     {
       "sha": "acdc738",
       "subject": "chore: release v1.0.1 — Tier 0 savings credit, actionable offload rules, and Switch & Cooldown UX",
@@ -188,13 +193,57 @@
       "sha": "e7b1df3",
       "subject": "chore: refresh handoff after Track 3",
       "date": "2026-12-11"
-    },
-    {
-      "sha": "d6435bb",
-      "subject": "feat(track-3): tune multi-ecosystem compression and freeze 1.x contracts",
-      "date": "2026-12-11"
     }
   ],
-  "working_tree_changes": [],
-  "updated_at": "2026-12-11T15:42:25.213127Z"
+  "working_tree_changes": [
+    {
+      "status": " M",
+      "path": ".ai-context/ARCHITECTURE.md"
+    },
+    {
+      "status": " M",
+      "path": "CHANGELOG.md"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/cache/semantic.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/cli_monitors.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/compress/captures.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/state/tier0.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/telemetry/db.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/telemetry/history.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/conftest.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_history_manager.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_telemetry.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_tier0.py"
+    }
+  ],
+  "updated_at": "2026-12-11T16:52:12.133547Z"
 }

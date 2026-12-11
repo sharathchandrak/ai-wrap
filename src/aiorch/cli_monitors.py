@@ -279,10 +279,20 @@ def history_prune_cmd(
     path: Path = typer.Option(Path("."), help="Repository root."),
     older_than: str = typer.Option("30d", "--older-than", help="Delete entries older than e.g. 7d, 30d, all."),
     repo_only: bool = typer.Option(False, "--repo-only", help="Do not prune global quota_events."),
+    metrics_only: bool = typer.Option(
+        False,
+        "--metrics-only",
+        help="Prune telemetry metrics & captures only, preserving handoff checkpoints.",
+    ),
 ) -> None:
     """Prune old local telemetry & handoff checkpoints."""
     try:
-        counts = prune_history(path.resolve(), older_than=older_than, include_global=not repo_only)
+        counts = prune_history(
+            path.resolve(),
+            older_than=older_than,
+            include_global=not repo_only,
+            metrics_only=metrics_only,
+        )
     except ValueError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None

@@ -32,7 +32,7 @@ from aiorch.compress.service import (
 from aiorch.config import GlobalConfig, load_global_config, resolve_embed_runtime
 from aiorch.state import gitinfo
 from aiorch.state.store import LOCAL_DIR, context_dir
-from aiorch.telemetry.db import open_sqlite, record_cache_hit
+from aiorch.telemetry.db import open_sqlite, record_cache_hit, telemetry_disabled
 
 make_client = _service_make_client
 _DEFAULT_MAKE_CLIENT = make_client
@@ -328,11 +328,16 @@ def _record_and_return_match(
     match_type: Literal["exact", "semantic"] = "semantic",
 ) -> CacheMatch:
     row_id = int(match_row["id"])
-    with _connect_cache(root) as conn:
-        updated = conn.execute("UPDATE qa_cache SET hits = hits + 1 WHERE id = ? RETURNING hits", (row_id,)).fetchone()
-    new_hits = int(updated["hits"]) if updated is not None else int(match_row["hits"]) + 1
-    if (context_dir(root) / "SESSION_STATE.json").is_file():
-        record_cache_hit(root, int(match_row["tokens_est"]))
+    if telemetry_disabled():
+        new_hits = int(match_row["hits"])
+    else:
+        with _connect_cache(root) as conn:
+            updated = conn.execute(
+                "UPDATE qa_cache SET hits = hits + 1 WHERE id = ? RETURNING hits", (row_id,)
+            ).fetchone()
+        new_hits = int(updated["hits"]) if updated is not None else int(match_row["hits"]) + 1
+        if (context_dir(root) / "SESSION_STATE.json").is_file():
+            record_cache_hit(root, int(match_row["tokens_est"]))
     return CacheMatch(
         id=row_id,
         question=str(match_row["question"]),

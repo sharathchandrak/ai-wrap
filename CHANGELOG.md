@@ -2,6 +2,11 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Test-run telemetry isolation (`AI_WRAP_NO_TELEMETRY` & `--metrics-only`):** Setting `AI_WRAP_NO_TELEMETRY=1` (or `true`/`yes`/`on`) suppresses metric, capture, and cache-hit counter writes during smoke tests while keeping checks, compression, cache lookups, and handoff state operational. Added `--metrics-only` to `ai-wrap history prune` (and `prune_history(..., metrics_only=True)`) to clear telemetry/savings rows and captures while preserving `handoff_checkpoints`.
+
 ## [1.0.1] — 2026-12-11
 
 ### Added

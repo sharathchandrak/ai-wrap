@@ -145,3 +145,34 @@ def test_prune_history_prunes_captures_even_without_telemetry_db(tmp_path: Path)
     counts = prune_history(tmp_path, older_than="all", include_global=False)
     assert counts["captures"] == 1 and counts["compression_runs"] == 0
     assert list(captures_dir(tmp_path).glob("*.log")) == []
+
+
+def test_prune_history_metrics_only_preserves_handoff_checkpoints(git_repo: Path) -> None:
+    from aiorch.compress.captures import captures_dir, write_capture
+    from aiorch.telemetry.db import record_request
+
+    init_context(git_repo)
+    state = load_state(git_repo)
+    state.current_objective = "Preserve me"
+    save_state(git_repo, state, trigger="update")
+    record_run(git_repo, RunMetrics(kind="diff", model="m", prompt_tokens=100, eval_tokens=50, net_tokens_saved=80))
+    record_request(git_repo, provider="local", status=200, prompt_tokens=20, completion_tokens=5)
+    cap_path, _ = write_capture(git_repo, kind="log", scrubbed_text="boom\n")
+    assert cap_path is not None
+    hooks_log = git_repo / ".ai-context" / "local" / "logs" / "hooks.log"
+    hooks_log.write_text("keep hook log\n", encoding="utf-8")
+
+    runner = CliRunner()
+    res = runner.invoke(
+        app,
+        ["history", "prune", "--path", str(git_repo), "--older-than", "all", "--metrics-only", "--repo-only"],
+    )
+    assert res.exit_code == 0, res.output
+    assert "handoff_checkpoints=0" in res.output
+    assert "compression_runs=1" in res.output and "captures=1" in res.output
+    assert query_history(git_repo, kind="compression", since="all") == []
+    assert query_history(git_repo, kind="request", since="all") == []
+    checkpoints = query_history(git_repo, kind="handoff", since="all")
+    assert len(checkpoints) >= 1 and checkpoints[0]["summary"] == "Preserve me"
+    assert list(captures_dir(git_repo).glob("*.log")) == []
+    assert hooks_log.read_text(encoding="utf-8") == "keep hook log\n"

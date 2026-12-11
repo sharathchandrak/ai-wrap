@@ -7,6 +7,7 @@ stdlib sqlite3 only, WAL mode.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator
@@ -191,6 +192,12 @@ _INIT_LOCK = threading.Lock()
 _INITIALIZED_DBS: set[Path] = set()
 LOCAL_SCHEMA_VERSION = 3
 GLOBAL_SCHEMA_VERSION = 2
+_TRUTHY_ENV = frozenset({"1", "true", "yes", "on"})
+
+
+def telemetry_disabled() -> bool:
+    """Return True when ``AI_WRAP_NO_TELEMETRY`` opts out of writing metrics/captures."""
+    return os.environ.get("AI_WRAP_NO_TELEMETRY", "").strip().lower() in _TRUTHY_ENV
 
 
 @dataclass
@@ -343,6 +350,8 @@ def _bump_daily(
 
 
 def record_run(root: Path, metrics: RunMetrics) -> None:
+    if telemetry_disabled():
+        return
     with connect(root) as conn:
         conn.execute(
             "INSERT INTO compression_runs (ts, kind, model, status, prompt_tokens, eval_tokens,"
@@ -375,11 +384,15 @@ def record_run(root: Path, metrics: RunMetrics) -> None:
 
 
 def record_cache_hit(root: Path, tokens_saved: int) -> None:
+    if telemetry_disabled():
+        return
     with connect(root) as conn:
         _bump_daily(conn, cache_hits=1, cache_tokens_saved=max(0, tokens_saved))
 
 
 def record_tier0_run(root: Path) -> None:
+    if telemetry_disabled():
+        return
     with connect(root) as conn:
         _bump_daily(conn, tier0_runs=1)
 
@@ -520,6 +533,8 @@ def record_request(
     local_providers: set[str] | None = None,
 ) -> None:
     """Log one upstream attempt and charge global rolling quota on cloud HTTP 200."""
+    if telemetry_disabled():
+        return
     now_iso = datetime.now(UTC).isoformat()
     local_flag = _resolve_local_flag(provider, is_local, local_providers)
     with connect(root) as conn:

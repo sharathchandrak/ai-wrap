@@ -44,6 +44,7 @@ def isolated_global_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     """Keep tests away from the real ~/.ai-wrap directory."""
     monkeypatch.setenv("AI_WRAP_HOME", str(tmp_path / "global-home"))
     monkeypatch.delenv("OLLAMA_HOST", raising=False)
+    monkeypatch.delenv("AI_WRAP_NO_TELEMETRY", raising=False)
 
 
 # --- Phase 2: offline Ollama mocks (httpx.MockTransport; no server, no network) ---

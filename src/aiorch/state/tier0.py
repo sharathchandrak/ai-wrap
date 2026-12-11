@@ -20,7 +20,7 @@ from aiorch.compress.skeleton import build_log_skeleton
 from aiorch.config import load_repo_config
 from aiorch.state.schema import Stack
 from aiorch.state.store import StateError, context_dir, detect_stack, load_state
-from aiorch.telemetry.db import RunMetrics, record_run, record_tier0_run, set_runtime_state
+from aiorch.telemetry.db import RunMetrics, record_run, record_tier0_run, set_runtime_state, telemetry_disabled
 
 _JS_DEFAULTS: dict[str, list[str]] = {
     "lint": ["npx", "eslint", "."],
@@ -221,7 +221,7 @@ def _build_output(root: Path, combined: str, returncode: int) -> tuple[str, list
 
 
 def _record_verification(root: Path, name: str, returncode: int, duration_ms: int) -> None:
-    if not context_dir(root).is_dir():  # uninitialized repos never get .ai-context/ telemetry
+    if telemetry_disabled() or not context_dir(root).is_dir():  # opt-out or uninitialized repos write no telemetry
         return
     record_tier0_run(root)
     try:
@@ -240,7 +240,7 @@ def _record_verification(root: Path, name: str, returncode: int, duration_ms: in
 
 
 def _record_tier0_savings(root: Path, combined: str, output: str, duration_ms: int) -> None:
-    if not combined or not context_dir(root).is_dir():
+    if telemetry_disabled() or not combined or not context_dir(root).is_dir():
         return
     raw_tokens = estimate_tokens(combined)
     emitted_tokens = estimate_tokens(output)

@@ -191,7 +191,38 @@ def format_history_csv(rows: list[dict]) -> str:
     return buf.getvalue()
 
 
-def prune_history(root: Path, *, older_than: str = "30d", include_global: bool = True) -> dict[str, int]:
+def _prune_local_db(
+    root: Path,
+    cutoff_iso: str,
+    cutoff_day: str,
+    *,
+    is_all: bool,
+    metrics_only: bool,
+    counts: dict[str, int],
+) -> None:
+    tables = (
+        ("request_log", "compression_runs")
+        if metrics_only
+        else ("request_log", "compression_runs", "handoff_checkpoints")
+    )
+    with connect(root) as conn:
+        for table in tables:
+            cur = conn.execute(f"DELETE FROM {table} WHERE ts < ?", (cutoff_iso,))
+            counts[table] = int(cur.rowcount or 0)
+        if is_all:
+            cur = conn.execute("DELETE FROM savings_daily")
+        else:
+            cur = conn.execute("DELETE FROM savings_daily WHERE day < ?", (cutoff_day,))
+        counts["savings_daily"] = int(cur.rowcount or 0)
+
+
+def prune_history(
+    root: Path,
+    *,
+    older_than: str = "30d",
+    include_global: bool = True,
+    metrics_only: bool = False,
+) -> dict[str, int]:
     """Delete telemetry/checkpoint rows older than ``older_than``; returns deleted row counts."""
     is_all = older_than.strip().lower() == "all"
     cutoff_dt = (datetime.now(UTC) + timedelta(seconds=1)) if is_all else parse_since(older_than)
@@ -206,15 +237,14 @@ def prune_history(root: Path, *, older_than: str = "30d", include_global: bool =
         "captures": 0,
     }
     if db_path(root).exists():
-        with connect(root) as conn:
-            for table in ("request_log", "compression_runs", "handoff_checkpoints"):
-                cur = conn.execute(f"DELETE FROM {table} WHERE ts < ?", (cutoff_iso,))
-                counts[table] = int(cur.rowcount or 0)
-            if is_all:
-                cur = conn.execute("DELETE FROM savings_daily")
-            else:
-                cur = conn.execute("DELETE FROM savings_daily WHERE day < ?", (cutoff_dt.strftime("%Y-%m-%d"),))
-            counts["savings_daily"] = int(cur.rowcount or 0)
+        _prune_local_db(
+            root,
+            cutoff_iso,
+            cutoff_dt.strftime("%Y-%m-%d"),
+            is_all=is_all,
+            metrics_only=metrics_only,
+            counts=counts,
+        )
     counts["captures"] = prune_captures(root, cutoff_ts=None if is_all else cutoff_dt.timestamp())
     if include_global and global_db_path().exists():
         with connect_global() as gconn:

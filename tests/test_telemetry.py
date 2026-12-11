@@ -4,6 +4,8 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from aiorch.config import ProviderConfig
 from aiorch.status import roi_metrics, status_report
 from aiorch.telemetry.db import (
@@ -279,3 +281,58 @@ def test_record_run_credits_net_tokens_saved_into_savings_daily(tmp_path: Path) 
     )
     assert daily_savings(tmp_path)[0]["compression_tokens"] == 800
     assert collect_repo_metrics(tmp_path)["compression_local_compute_tokens"] == 700
+
+
+def test_ai_wrap_no_telemetry_skips_metrics_and_captures_but_preserves_state(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    from aiorch.cache.semantic import lookup_qa, store_qa
+    from aiorch.compress.captures import write_capture
+    from aiorch.compress.ollama_client import OllamaClient
+    from aiorch.state.store import init_context
+    from aiorch.telemetry.db import record_handoff_checkpoint, telemetry_disabled
+
+    init_context(git_repo)
+    client = OllamaClient(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"embeddings": [[1.0, 0.0, 0.0]]}))
+    )
+    store_qa(git_repo, "How are checks run?", "Use ai-wrap check.", client=client)
+
+    monkeypatch.setenv("AI_WRAP_NO_TELEMETRY", "1")
+    assert telemetry_disabled() is True
+    record_run(git_repo, RunMetrics(kind="diff", model="m", prompt_tokens=100, eval_tokens=50, net_tokens_saved=90))
+    record_cache_hit(git_repo, 120)
+    record_tier0_run(git_repo)
+    record_request(git_repo, provider="local", status=200, prompt_tokens=50, completion_tokens=10)
+    cap_path, _ = write_capture(git_repo, kind="diff", scrubbed_text="diff --git a/x b/x\n")
+    assert cap_path is None
+    assert not (git_repo / ".ai-context" / "local" / "logs" / "captures").exists()
+    assert daily_savings(git_repo) == []
+    with connect(git_repo) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM compression_runs").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM request_log").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM handoff_checkpoints").fetchone()[0] == 1
+
+    # Exact + semantic cache lookup still works without bumping hit counters or daily savings.
+    monkeypatch.setenv("AI_WRAP_NO_TELEMETRY", "true")
+    match = lookup_qa(git_repo, "How are checks run", client=client)
+    assert match is not None and match.hits == 0
+    assert daily_savings(git_repo) == []
+
+    # Control/state records remain writable under AI_WRAP_NO_TELEMETRY.
+    set_runtime_state(git_repo, "active_provider", "local")
+    ckpt_id = record_handoff_checkpoint(
+        git_repo,
+        head_sha="abc1234",
+        branch="main",
+        objective="Smoke test",
+        next_action="Verify",
+        state_json="{}",
+        handoff_md="# Handoff",
+    )
+    assert ckpt_id >= 2 and get_runtime_state(git_repo, "active_provider") == "local"
+    assert collect_repo_metrics(git_repo)["compression_runs"] == 0
+    assert daily_savings(git_repo) == []
+    client.close()

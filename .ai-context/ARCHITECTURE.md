@@ -79,7 +79,7 @@ ai-wrap/
 
 Implementation status: **Phase A1 implemented** (`docs/designs/phase-a1-deterministic-offload.md`; Spine A Phases A1–A3 and Spine B complete as of `v0.9.0`). Wired into `compress diff|log` (`--deterministic`), `handoff generate`, `resume --distill`, `ai-wrap check` / MCP `run_tier0` (failure skeleton + single capture + `capture_path`), and MCP `compress_diff|compress_log` (`deterministic` arg).
 
-**Local state added by Phase A1:** `compression_runs` schema v3 (additive `NOT NULL DEFAULT` columns `mode`, `fidelity_status`, `raw_est_tokens`, `emitted_est_tokens`, `net_tokens_saved`, `fidelity_warning`; lock-guarded `BEGIN IMMEDIATE` migration, rollback-safe to v0.8.5); `ai-wrap history prune` also clears `savings_daily` and `.ai-context/local/logs/captures/` (never `hooks.log`); pure-stdlib hooks write a non-clobbering dual-slot receipt `.ai-context/local/last_hook.json` (`session_start`, `stop`).
+**Local state added by Phase A1:** `compression_runs` schema v3 (additive `NOT NULL DEFAULT` columns `mode`, `fidelity_status`, `raw_est_tokens`, `emitted_est_tokens`, `net_tokens_saved`, `fidelity_warning`; lock-guarded `BEGIN IMMEDIATE` migration, rollback-safe to v0.8.5); `ai-wrap history prune` also clears `savings_daily` and `.ai-context/local/logs/captures/` (never `hooks.log`), and `--metrics-only` preserves `handoff_checkpoints`; `AI_WRAP_NO_TELEMETRY=1` suppresses metric, capture, and cache-hit writes during test/smoke runs; pure-stdlib hooks write a non-clobbering dual-slot receipt `.ai-context/local/last_hook.json` (`session_start`, `stop`).
 
 ## Telemetry, Cache & Model Controls (Phase A2)
 

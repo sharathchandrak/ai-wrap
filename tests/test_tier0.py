@@ -194,3 +194,16 @@ def test_tier0_deterministic_reduction_credits_savings_without_double_counting(
     with connect(git_repo) as conn:
         count = conn.execute("SELECT COUNT(*) FROM compression_runs").fetchone()[0]
     assert count == 2
+
+
+def test_tier0_respects_ai_wrap_no_telemetry(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from aiorch.telemetry.db import get_runtime_state
+
+    init_context(git_repo)
+    _configure(git_repo, lint="print('ok')\n")
+    monkeypatch.setenv("AI_WRAP_NO_TELEMETRY", "1")
+    res = run_check(git_repo, "lint")
+    assert res.ok is True and res.returncode == 0
+    assert daily_savings(git_repo) == []
+    assert collect_repo_metrics(git_repo)["compression_runs"] == 0
+    assert get_runtime_state(git_repo, "last_verification") is None
