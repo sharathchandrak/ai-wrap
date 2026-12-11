@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import secrets
 import threading
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlparse
@@ -16,7 +17,7 @@ from starlette.background import BackgroundTask
 
 from aiorch import __version__
 from aiorch.config import ConfigError, GlobalConfig, global_config_path, load_global_config, set_global_preset
-from aiorch.proxy.adapters.factory import build_adapters
+from aiorch.proxy.adapters.factory import _build_local_adapter, build_adapters
 from aiorch.proxy.anthropic_ingress import (
     anthropic_to_openai_request,
     estimate_messages_tokens,
@@ -138,7 +139,23 @@ def _extract_client_tag(request: Request) -> str:
     return ua.split()[0].split("/", 1)[0][:40]
 
 
-def _register_proxy_routes(app: FastAPI, root: Path, adapter_map: dict, cfg: GlobalConfig) -> None:
+def _models_listing(adapter_map: dict) -> dict:
+    seen: dict[str, dict] = {}
+    for name, adapter in list(adapter_map.items()):
+        seen[name] = {"id": name, "object": "model", "owned_by": "ai-wrap"}
+        if adapter.model:
+            seen[adapter.model] = {"id": adapter.model, "object": "model", "owned_by": name}
+    return {"object": "list", "data": list(seen.values())}
+
+
+def _register_proxy_routes(
+    app: FastAPI,
+    root: Path,
+    adapter_map: dict,
+    cfg: GlobalConfig,
+    *,
+    reload_cb: Callable[[], None] | None = None,
+) -> None:
     @app.get("/health")
     def health() -> dict:
         return {
@@ -147,21 +164,18 @@ def _register_proxy_routes(app: FastAPI, root: Path, adapter_map: dict, cfg: Glo
             "preset": cfg.routing.preset,
             "providers": {
                 name: {"model": adapter.model, "cooldown_until": get_cooldown(root, name)}
-                for name, adapter in adapter_map.items()
+                for name, adapter in list(adapter_map.items())
             },
         }
 
     @app.get("/v1/models")
     def models() -> dict:
-        seen: dict[str, dict] = {}
-        for name, adapter in adapter_map.items():
-            seen[name] = {"id": name, "object": "model", "owned_by": "ai-wrap"}
-            if adapter.model:
-                seen[adapter.model] = {"id": adapter.model, "object": "model", "owned_by": name}
-        return {"object": "list", "data": list(seen.values())}
+        return _models_listing(adapter_map)
 
     @app.post("/v1/chat/completions")
     async def chat(request: Request):
+        if reload_cb is not None:
+            reload_cb()
         try:
             payload = await request.json()
         except Exception:
@@ -198,9 +212,18 @@ def _register_proxy_routes(app: FastAPI, root: Path, adapter_map: dict, cfg: Glo
         return _chat_response(result)
 
 
-def _register_anthropic_routes(app: FastAPI, root: Path, adapter_map: dict, cfg: GlobalConfig) -> None:
+def _register_anthropic_routes(
+    app: FastAPI,
+    root: Path,
+    adapter_map: dict,
+    cfg: GlobalConfig,
+    *,
+    reload_cb: Callable[[], None] | None = None,
+) -> None:
     @app.post("/v1/messages")
     async def messages(request: Request):
+        if reload_cb is not None:
+            reload_cb()
         payload, invalid = await _parse_messages_payload(request)
         if invalid is not None or payload is None:
             return invalid
@@ -237,6 +260,32 @@ def _read_config_stat() -> tuple[int, int] | None:
         return None
 
 
+def _sync_local_adapter(
+    cfg: GlobalConfig,
+    disk_cfg: GlobalConfig,
+    adapter_map: dict,
+    new_coder: str,
+    retired_adapters: list[object] | None,
+) -> None:
+    runtime_changed = disk_cfg.local_runtime != cfg.local_runtime or disk_cfg.ollama.base_url != cfg.ollama.base_url
+    if not runtime_changed:
+        local_adapter = adapter_map.get("local")
+        if local_adapter is not None and hasattr(local_adapter, "model"):
+            local_adapter.model = new_coder
+        return
+    rebuilt = _build_local_adapter(disk_cfg, None)
+    if rebuilt is None:
+        prev = adapter_map.pop("local", None)
+        if prev is not None and retired_adapters is not None:
+            retired_adapters.append(prev)
+        return
+    rebuilt.model = new_coder
+    prev = adapter_map.get("local")
+    adapter_map["local"] = rebuilt
+    if prev is not None and retired_adapters is not None:
+        retired_adapters.append(prev)
+
+
 def _maybe_reload_config(
     cfg: GlobalConfig,
     adapter_map: dict,
@@ -245,6 +294,7 @@ def _maybe_reload_config(
     profile_override: str | None,
     reload_lock: threading.Lock,
     stat_box: list[tuple[int, int] | None],
+    retired_adapters: list[object] | None = None,
 ) -> None:
     if not watch_config:
         return
@@ -258,15 +308,31 @@ def _maybe_reload_config(
             new_coder = disk_cfg.profile(target).coder
         except (OSError, ConfigError):
             return
+        _sync_local_adapter(cfg, disk_cfg, adapter_map, new_coder, retired_adapters)
         cfg.profiles = disk_cfg.profiles
         cfg.ollama = disk_cfg.ollama
+        cfg.local_runtime = disk_cfg.local_runtime
         cfg.routing.preset = disk_cfg.routing.preset
         if profile_override is None:
             cfg.default_profile = disk_cfg.default_profile
-        local_adapter = adapter_map.get("local")
-        if local_adapter is not None and hasattr(local_adapter, "model"):
-            local_adapter.model = new_coder
         stat_box[0] = cur_stat
+
+
+async def _update_preset_request(request: Request, cfg: GlobalConfig):
+    if denied := _check_same_origin(request):
+        return denied
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": {"message": "Request body must be valid JSON."}})
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"error": {"message": "Request body must be a JSON object."}})
+    try:
+        set_global_preset(str(body.get("preset", "")))
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"error": {"message": str(exc)}})
+    cfg.routing.preset = str(body["preset"])
+    return {"ok": True, "preset": cfg.routing.preset}
 
 
 def _register_dashboard_routes(
@@ -274,42 +340,18 @@ def _register_dashboard_routes(
     root: Path,
     cfg: GlobalConfig,
     *,
-    adapter_map: dict,
-    watch_config: bool,
     profile_override: str | None,
-    last_stat: tuple[int, int] | None,
+    reload_cb: Callable[[], None] | None = None,
 ) -> None:
-    reload_lock = threading.Lock()
-    stat_box: list[tuple[int, int] | None] = [last_stat]
-
     @app.get("/api/status")
     def api_status() -> dict:
-        _maybe_reload_config(
-            cfg,
-            adapter_map,
-            watch_config=watch_config,
-            profile_override=profile_override,
-            reload_lock=reload_lock,
-            stat_box=stat_box,
-        )
+        if reload_cb is not None:
+            reload_cb()
         return status_report(root, cfg, profile_override=profile_override)
 
     @app.post("/api/preset")
     async def api_preset(request: Request):
-        if denied := _check_same_origin(request):
-            return denied
-        try:
-            body = await request.json()
-        except Exception:
-            return JSONResponse(status_code=400, content={"error": {"message": "Request body must be valid JSON."}})
-        if not isinstance(body, dict):
-            return JSONResponse(status_code=400, content={"error": {"message": "Request body must be a JSON object."}})
-        try:
-            set_global_preset(str(body.get("preset", "")))
-        except ValueError as exc:
-            return JSONResponse(status_code=400, content={"error": {"message": str(exc)}})
-        cfg.routing.preset = str(body["preset"])
-        return {"ok": True, "preset": cfg.routing.preset}
+        return await _update_preset_request(request, cfg)
 
     @app.post("/api/cooldowns/{provider}/clear")
     def api_clear_cooldown(provider: str, request: Request):
@@ -348,13 +390,27 @@ def create_app(
     watch_config = global_cfg is None
     last_stat = _read_config_stat() if watch_config else None
     adapter_map = adapters if adapters is not None else build_adapters(cfg)
+    reload_lock = threading.Lock()
+    stat_box: list[tuple[int, int] | None] = [last_stat]
+    retired_adapters: list[object] = []
+
+    def reload_cb() -> None:
+        _maybe_reload_config(
+            cfg,
+            adapter_map,
+            watch_config=watch_config,
+            profile_override=profile_override,
+            reload_lock=reload_lock,
+            stat_box=stat_box,
+            retired_adapters=retired_adapters,
+        )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         try:
             yield
         finally:
-            for adapter in adapter_map.values():
+            for adapter in [*list(adapter_map.values()), *retired_adapters]:
                 if hasattr(adapter, "close"):
                     adapter.close()
 
@@ -374,15 +430,13 @@ def create_app(
             )
         return await call_next(request)
 
-    _register_proxy_routes(app, root, adapter_map, cfg)
-    _register_anthropic_routes(app, root, adapter_map, cfg)
+    _register_proxy_routes(app, root, adapter_map, cfg, reload_cb=reload_cb)
+    _register_anthropic_routes(app, root, adapter_map, cfg, reload_cb=reload_cb)
     _register_dashboard_routes(
         app,
         root,
         cfg,
-        adapter_map=adapter_map,
-        watch_config=watch_config,
         profile_override=profile_override,
-        last_stat=last_stat,
+        reload_cb=reload_cb,
     )
     return app

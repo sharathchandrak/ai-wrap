@@ -8,6 +8,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import typer
 from rich.console import Console
@@ -16,7 +17,14 @@ from rich.panel import Panel
 from rich.table import Table
 
 from aiorch.compress.ollama_client import OllamaClient, OllamaError, canonical_ollama_tag
-from aiorch.config import ConfigError, GlobalConfig, load_global_config, save_profile_selection
+from aiorch.config import (
+    ConfigError,
+    GlobalConfig,
+    load_global_config,
+    resolve_embed_runtime,
+    resolve_runtime_url,
+    save_profile_selection,
+)
 from aiorch.state.ide_sync import sync_ide_shims
 from aiorch.state.store import context_dir, init_context, install_post_commit_hook, validate_context
 from aiorch.state.tier0 import available_checks
@@ -109,6 +117,103 @@ def _check_repo_item(root: Path) -> dict:
     }
 
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _check_none_runtime_item(report: MachineReport, cfg: GlobalConfig, lr: dict[str, Any]) -> dict:
+    base_detail = "Deterministic-only mode enabled (local LLM backend disabled)"
+    embed_spec = resolve_embed_runtime(cfg)
+    if embed_spec is None:
+        return {"name": "Local LLM Runtime", "status": "PASS", "detail": base_detail, "fix": ""}
+    emb_backend, emb_url, _ = embed_spec
+    if report.ollama.error == "skipped" and lr.get("embed_reachable") is None:
+        return {
+            "name": "Local LLM Runtime",
+            "status": "PASS",
+            "detail": f"{base_detail}; split embed ({emb_backend} at {emb_url}) skipped (--no-ollama)",
+            "fix": "",
+        }
+    if lr.get("embed_reachable") is False:
+        err = lr.get("embed_error") or "offline"
+        return {
+            "name": "Local LLM Runtime",
+            "status": "WARN",
+            "detail": f"{base_detail}; split embed unreachable at {emb_url}: {err}",
+            "fix": f"Start embedding server at {emb_url} or run `ai-wrap models runtime --embed-backend disabled`.",
+        }
+    return {
+        "name": "Local LLM Runtime",
+        "status": "PASS",
+        "detail": f"{base_detail}; split embed ready ({emb_backend} at {emb_url})",
+        "fix": "",
+    }
+
+
+def _check_openai_compat_item(report: MachineReport, cfg: GlobalConfig, lr: dict[str, Any]) -> dict:
+    base_url = str(lr.get("base_url") or resolve_runtime_url(cfg))
+    if report.ollama.error == "skipped" and not lr.get("reachable") and lr.get("error") is None:
+        return {
+            "name": "Local LLM Runtime",
+            "status": "PASS",
+            "detail": f"OpenAI-compatible live check skipped (--no-ollama) for {base_url}",
+            "fix": "",
+        }
+    if not lr.get("reachable"):
+        err = lr.get("error") or "offline"
+        return {
+            "name": "Local LLM Runtime",
+            "status": "WARN",
+            "detail": f"OpenAI-compatible runtime unreachable at {base_url}: {err}",
+            "fix": f"Start server at {base_url} or verify `[local_runtime]` in config.toml.",
+        }
+    if lr.get("embed_reachable") is False:
+        err = lr.get("embed_error") or "offline"
+        return {
+            "name": "Local LLM Runtime",
+            "status": "WARN",
+            "detail": f"Chat reachable at {base_url}, but split embed unreachable ({err})",
+            "fix": "Verify local_runtime.embed_base_url or run `ai-wrap models runtime --embed-backend disabled`.",
+        }
+    installed = list(lr.get("installed") or [])
+    models_desc = ", ".join(installed[:4]) or "unknown"
+    return {
+        "name": "Local LLM Runtime",
+        "status": "PASS",
+        "detail": f"OpenAI-compatible runtime at {base_url} ({len(installed)} model(s): {models_desc})",
+        "fix": "",
+    }
+
+
+def _check_local_runtime_item(report: MachineReport, cfg: GlobalConfig) -> dict:
+    backend = cfg.local_runtime.backend
+    lr: dict[str, Any] = dict(report.local_runtime or {})
+    if backend == "none":
+        return _check_none_runtime_item(report, cfg, lr)
+    if backend == "openai_compat":
+        return _check_openai_compat_item(report, cfg, lr)
+    item = _check_ollama_item(report, cfg)
+    if lr.get("embed_reachable") is False and lr.get("embed_error"):
+        item["status"] = "WARN"
+        item["detail"] += f"; split embed unreachable ({lr.get('embed_base_url', '')}): {lr['embed_error']}"
+    return item
+
+
+def _check_runtime_auth_warning(cfg: GlobalConfig) -> dict | None:
+    if cfg.local_runtime.backend != "openai_compat" or not cfg.local_runtime.api_key_env:
+        return None
+    url = resolve_runtime_url(cfg)
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "http" and host not in _LOOPBACK_HOSTS:
+        return {
+            "name": "Runtime Auth Transport",
+            "status": "WARN",
+            "detail": f"Bearer token '{cfg.local_runtime.api_key_env}' configured over cleartext HTTP to {url}",
+            "fix": "Use https:// or loopback/SSH tunneling instead of plain HTTP for remote endpoints.",
+        }
+    return None
+
+
 def build_doctor_checks(root: Path, report: MachineReport, cfg: GlobalConfig | None = None) -> tuple[list[dict], bool]:
     """Assemble structured PASS/WARN/MISSING readiness checks and overall health flag."""
     active_cfg = cfg or load_global_config()
@@ -151,12 +256,14 @@ def build_doctor_checks(root: Path, report: MachineReport, cfg: GlobalConfig | N
         _check_hardware_item(report, active_cfg),
         git_item,
         uv_item,
-        _check_ollama_item(report, active_cfg),
+        _check_local_runtime_item(report, active_cfg),
         llmfit_item,
         ide_item,
         proxy_item,
         repo_item,
     ]
+    if auth_warn := _check_runtime_auth_warning(active_cfg):
+        checks.append(auth_warn)
     healthy = all(c["status"] != "MISSING" for c in checks)
     return checks, healthy
 

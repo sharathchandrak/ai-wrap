@@ -11,8 +11,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from aiorch.compress.backend import LocalRuntime, OllamaBackend, OpenAICompatBackend
 from aiorch.compress.filtering import estimate_tokens
-from aiorch.compress.ollama_client import OllamaClient, OllamaError, RunStats
+from aiorch.compress.ollama_client import OllamaError, RunStats
 from aiorch.compress.schemas import (
     DiffSummary,
     LogSummary,
@@ -26,9 +27,11 @@ from aiorch.config import (
     GlobalConfig,
     ModelProfile,
     RepoConfig,
+    api_key_for,
     load_global_config,
     load_repo_config,
-    resolve_ollama_url,
+    resolve_embed_runtime,
+    resolve_runtime_url,
 )
 from aiorch.state.store import context_dir
 from aiorch.telemetry.db import RunMetrics, record_run
@@ -62,13 +65,56 @@ class CompressionOutcome:
     budget_omissions: list[str] = field(default_factory=list)
 
 
-def make_client() -> OllamaClient:
-    cfg = load_global_config()
-    return OllamaClient(
-        resolve_ollama_url(cfg),
-        connect_timeout=cfg.ollama.connect_timeout_s,
-        read_timeout=cfg.ollama.read_timeout_s,
-    )
+def make_runtime(
+    cfg: GlobalConfig | None = None,
+    *,
+    connect_timeout: float | None = None,
+    read_timeout: float | None = None,
+) -> LocalRuntime | None:
+    """Build the configured local chat/compression runtime, or None when backend == 'none'."""
+    active_cfg = cfg or load_global_config()
+    url = resolve_runtime_url(active_cfg)
+    if active_cfg.local_runtime.backend == "none" or not url:
+        return None
+    ct = active_cfg.ollama.connect_timeout_s if connect_timeout is None else connect_timeout
+    rt = active_cfg.ollama.read_timeout_s if read_timeout is None else read_timeout
+    if active_cfg.local_runtime.backend == "openai_compat":
+        return OpenAICompatBackend(
+            url,
+            api_key=api_key_for(active_cfg.local_runtime.api_key_env),
+            connect_timeout=ct,
+            read_timeout=rt,
+        )
+    return OllamaBackend(url, connect_timeout=ct, read_timeout=rt)
+
+
+def make_embed_runtime(
+    cfg: GlobalConfig | None = None,
+    *,
+    connect_timeout: float | None = None,
+    read_timeout: float | None = None,
+) -> tuple[str, LocalRuntime] | None:
+    """Build `(effective_backend, runtime)` for semantic cache embeddings, or None if disabled."""
+    active_cfg = cfg or load_global_config()
+    spec = resolve_embed_runtime(active_cfg)
+    if spec is None:
+        return None
+    eff_backend, url, key_env = spec
+    ct = active_cfg.ollama.connect_timeout_s if connect_timeout is None else connect_timeout
+    rt = active_cfg.ollama.read_timeout_s if read_timeout is None else read_timeout
+    if eff_backend == "openai_compat":
+        return eff_backend, OpenAICompatBackend(
+            url,
+            api_key=api_key_for(key_env),
+            connect_timeout=ct,
+            read_timeout=rt,
+        )
+    return eff_backend, OllamaBackend(url, connect_timeout=ct, read_timeout=rt)
+
+
+def make_client() -> LocalRuntime | None:
+    """Compatibility factory delegating to `make_runtime()` for tests and callers."""
+    return make_runtime()
 
 
 def resolve_active_profile(
@@ -203,17 +249,22 @@ def _apply_overlay(outcome: CompressionOutcome, req: HybridRequest, summary: Dif
 def _try_overlay(
     outcome: CompressionOutcome,
     req: HybridRequest,
-    client: OllamaClient | None,
-    client_factory: Callable[[], OllamaClient],
+    client: LocalRuntime | None,
+    client_factory: Callable[[], LocalRuntime | None],
 ) -> str:
     """Call the local model once. Returns the (truncated) error text on OllamaError, else ''."""
     owns_client = client is None
-    active: OllamaClient | None = client
+    active: LocalRuntime | None = client
     try:
-        active = active or client_factory()
-        active.ensure_model(req.model)
+        active = active if active is not None else client_factory()
+        if active is None:
+            outcome.model = "deterministic"
+            outcome.notes.append("deterministic mode: local LLM backend is disabled ('none')")
+            return ""
+        ensure_fn = getattr(active, "ensure_model", None)
+        effective_model = (ensure_fn(req.model) if callable(ensure_fn) else req.model) or req.model
         summary, stats, attempts = active.chat_structured(
-            model=req.model,
+            model=effective_model,
             system=req.system_prompt,
             user=req.user_prompt,
             response_model=req.response_model,
@@ -226,7 +277,7 @@ def _try_overlay(
     finally:
         if owns_client and active is not None:
             active.close()
-    outcome.model = req.model
+    outcome.model = effective_model
     outcome.stats = stats
     outcome.attempts = attempts
     _apply_overlay(outcome, req, summary)
@@ -262,8 +313,8 @@ def run_hybrid_overlay(
     root: Path,
     req: HybridRequest,
     *,
-    client: OllamaClient | None = None,
-    client_factory: Callable[[], OllamaClient] = make_client,
+    client: LocalRuntime | None = None,
+    client_factory: Callable[[], LocalRuntime | None] = make_runtime,
 ) -> CompressionOutcome:
     """Deterministic skeleton first; optional verified local-LLM overlay second (never raises OllamaError)."""
     outcome = CompressionOutcome(

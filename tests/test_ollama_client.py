@@ -6,10 +6,13 @@ import httpx
 import pytest
 
 from aiorch.compress.ollama_client import (
+    OLLAMA_CAPABILITIES,
     ModelNotFoundError,
     OllamaClient,
+    OllamaError,
     OllamaOfflineError,
     StructuredOutputError,
+    _validate_float_vec,
 )
 from aiorch.compress.schemas import DiffSummary
 from tests.conftest import VALID_DIFF_JSON, mock_ollama_client, ndjson
@@ -133,3 +136,16 @@ def test_thinking_model_stripping_and_legacy_400_fallback() -> None:
     assert seen_payloads[0]["think"] is False
     assert seen_payloads[0]["options"]["num_predict"] == 1024
     assert "think" not in seen_payloads[1]
+
+
+def test_ollama_capabilities_ensure_model_return_and_vec_source() -> None:
+    def handler(_r: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"models": [{"name": "llama3.2:latest"}]})
+
+    client = _client(handler)
+    assert client.capabilities == OLLAMA_CAPABILITIES
+    assert client.ensure_model("llama3.2") == "llama3.2:latest"
+    client.close()
+
+    with pytest.raises(OllamaError, match="custom source"):
+        _validate_float_vec([], source="custom source")

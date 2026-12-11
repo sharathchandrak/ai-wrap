@@ -298,10 +298,10 @@ _MODEL_SET_KEYS = {"path", "profile", "router", "coder", "embed_model"}
 
 def _app_probe_models(root: Path) -> ToolResult:
     inventory = probe_local_models(root)
-    summary = (
-        f"Profile={inventory['active_profile']} | Ollama={inventory['ollama_base_url']}"
-        f" ({'reachable' if inventory['reachable'] else 'offline'})"
-    )
+    backend = inventory.get("backend") or "ollama"
+    endpoint = inventory.get("base_url") or inventory.get("ollama_base_url") or "(disabled)"
+    status = "disabled" if backend == "none" else ("reachable" if inventory["reachable"] else "offline")
+    summary = f"Backend={backend} | Profile={inventory['active_profile']} | Endpoint={endpoint} ({status})"
     return ToolResult(text=summary, structured_content={"models_inventory": inventory})
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import re
+from collections.abc import Mapping
 
 from aiorch.config import ProviderConfig, RoutingConfig
 
@@ -80,8 +81,10 @@ def classify(payload: dict, routing: RoutingConfig) -> tuple[str, str]:
     return "cloud", "ambiguous-default-cloud"
 
 
-def resolve_forced(alias: str, providers: dict[str, ProviderConfig], adapters: dict) -> str:
+def resolve_forced(alias: str, providers: dict[str, ProviderConfig], adapters: Mapping[str, object]) -> str:
     if alias == "local":
+        if "local" not in adapters:
+            raise RoutingError("@local requested but local runtime backend is disabled ('none').")
         return "local"
     ordered = [
         (name, cfg) for name, cfg in sorted(providers.items(), key=lambda kv: kv[1].priority) if name in adapters
@@ -100,8 +103,15 @@ def resolve_forced(alias: str, providers: dict[str, ProviderConfig], adapters: d
     raise RoutingError(f"Override @{alias} requested but no matching provider is configured.")
 
 
-def build_chain(tier: str, providers: dict[str, ProviderConfig], routing: RoutingConfig) -> list[str]:
+def build_chain(
+    tier: str,
+    providers: dict[str, ProviderConfig],
+    routing: RoutingConfig,
+    *,
+    adapters: Mapping[str, object] | None = None,
+) -> list[str]:
     cloud = [name for name, _ in sorted(providers.items(), key=lambda kv: kv[1].priority)]
+    has_local = True if adapters is None else ("local" in adapters)
     if tier == "local":
-        return ["local", *cloud]  # local first; cloud as backup when configured
-    return [*cloud, "local"] if routing.local_fallback else cloud
+        return ["local", *cloud] if has_local else cloud  # local first; cloud as backup when configured
+    return [*cloud, "local"] if (routing.local_fallback and has_local) else cloud

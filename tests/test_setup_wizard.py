@@ -7,11 +7,12 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from aiorch.cli import app
-from aiorch.config import load_global_config, save_profile_selection
+from aiorch.config import GlobalConfig, LocalRuntimeConfig, load_global_config, save_profile_selection
 from aiorch.state.schema import Stack
 from aiorch.state.tier0 import detect_checks
 from aiorch.system.ide_wire import wire_ide_mcp
 from aiorch.system.probe import GpuInfo, MachineReport, OllamaStatus
+from aiorch.system.wizard import build_doctor_checks
 
 runner = CliRunner()
 
@@ -179,3 +180,153 @@ def test_wire_ide_mcp_scopes_path_for_workspace_vs_global(tmp_path: Path) -> Non
     assert "--path" in ws_entry["args"] and ws_entry["type"] == "stdio"
     assert "--path" not in agy_entry["args"] and "type" not in agy_entry
     assert "--path" not in claude_entry["args"]
+
+
+def test_doctor_checks_zero_network_runtime_and_auth_warnings(tmp_path: Path, monkeypatch) -> None:
+    import socket
+
+    def no_network(*_args, **_kwargs):
+        raise AssertionError("build_doctor_checks() must never hit the network")
+
+    monkeypatch.setattr(socket, "create_connection", no_network)
+    monkeypatch.setattr(socket.socket, "connect", no_network)
+
+    def make_report(*, ollama_err: str = "", binary: bool = False, local_runtime: dict | None = None) -> MachineReport:
+        return MachineReport(
+            os_name="Linux",
+            arch="x86_64",
+            python_version="3.12.0",
+            total_ram_gb=16.0,
+            gpus=[],
+            recommended_profile="cpu",
+            tools={"git": True, "uv": True, "llmfit": False, "ollama": binary},
+            git_version="git version 2.44.0",
+            package_manager="apt-get",
+            proxy_installed=False,
+            cloud_keys_present={"ANTHROPIC_API_KEY": False, "GEMINI_API_KEY": False},
+            ollama=OllamaStatus(
+                binary_found=binary, base_url="http://localhost:11434", reachable=False, error=ollama_err
+            ),
+            ides=[],
+            install_commands={"ollama": "curl", "llmfit": "curl", "uv": "curl"},
+            local_runtime=local_runtime,
+        )
+
+    # 1. backend="none" (standalone, split skipped, split unreachable, split ready)
+    checks_none, _ = build_doctor_checks(
+        tmp_path,
+        make_report(local_runtime={"reachable": False}),
+        GlobalConfig(local_runtime=LocalRuntimeConfig(backend="none", embed_backend="disabled")),
+    )
+    by_name = {c["name"]: c for c in checks_none}
+    assert by_name["Local LLM Runtime"]["status"] == "PASS"
+    assert "Deterministic-only" in by_name["Local LLM Runtime"]["detail"]
+
+    cfg_none_split = GlobalConfig(
+        local_runtime=LocalRuntimeConfig(
+            backend="none", embed_backend="ollama", embed_base_url="http://127.0.0.1:11434"
+        )
+    )
+    assert (
+        dict(
+            (c["name"], c)
+            for c in build_doctor_checks(tmp_path, make_report(ollama_err="skipped", local_runtime={}), cfg_none_split)[
+                0
+            ]
+        )["Local LLM Runtime"]["status"]
+        == "PASS"
+    )
+    assert (
+        dict(
+            (c["name"], c)
+            for c in build_doctor_checks(
+                tmp_path, make_report(local_runtime={"embed_reachable": False, "embed_error": "down"}), cfg_none_split
+            )[0]
+        )["Local LLM Runtime"]["status"]
+        == "WARN"
+    )
+    assert (
+        dict(
+            (c["name"], c)
+            for c in build_doctor_checks(
+                tmp_path, make_report(local_runtime={"embed_reachable": True}), cfg_none_split
+            )[0]
+        )["Local LLM Runtime"]["status"]
+        == "PASS"
+    )
+
+    # 2. backend="openai_compat" (skipped, offline, reachable without ollama binary, split embed offline)
+    cfg_oai_loop = GlobalConfig(
+        local_runtime=LocalRuntimeConfig(
+            backend="openai_compat", base_url="http://127.0.0.1:8080", api_key_env="LOCAL_KEY"
+        )
+    )
+    c_skip = dict(
+        (c["name"], c)
+        for c in build_doctor_checks(
+            tmp_path, make_report(ollama_err="skipped", local_runtime={"reachable": False, "error": None}), cfg_oai_loop
+        )[0]
+    )
+    assert c_skip["Local LLM Runtime"]["status"] == "PASS"
+    assert "Runtime Auth Transport" not in c_skip  # loopback http:// is allowed without auth warning
+
+    c_down = dict(
+        (c["name"], c)
+        for c in build_doctor_checks(
+            tmp_path, make_report(local_runtime={"reachable": False, "error": "refused"}), cfg_oai_loop
+        )[0]
+    )
+    assert c_down["Local LLM Runtime"]["status"] == "WARN"
+
+    c_ok = dict(
+        (c["name"], c)
+        for c in build_doctor_checks(
+            tmp_path,
+            make_report(local_runtime={"reachable": True, "installed": ["qwen.gguf"], "embed_reachable": True}),
+            cfg_oai_loop,
+        )[0]
+    )
+    assert c_ok["Local LLM Runtime"]["status"] == "PASS" and "qwen.gguf" in c_ok["Local LLM Runtime"]["detail"]
+
+    c_emb_bad = dict(
+        (c["name"], c)
+        for c in build_doctor_checks(
+            tmp_path,
+            make_report(local_runtime={"reachable": True, "embed_reachable": False, "embed_error": "timeout"}),
+            cfg_oai_loop,
+        )[0]
+    )
+    assert c_emb_bad["Local LLM Runtime"]["status"] == "WARN"
+
+    # 3. Non-loopback http:// + api_key_env emits Runtime Auth Transport WARN; ollama + bad split embed warns
+    cfg_remote_http = GlobalConfig(
+        local_runtime=LocalRuntimeConfig(
+            backend="openai_compat", base_url="http://10.0.0.5:8080", api_key_env="REMOTE_KEY"
+        )
+    )
+    c_remote = dict(
+        (c["name"], c)
+        for c in build_doctor_checks(
+            tmp_path, make_report(local_runtime={"reachable": True, "installed": ["x.gguf"]}), cfg_remote_http
+        )[0]
+    )
+    assert c_remote["Runtime Auth Transport"]["status"] == "WARN"
+
+    c_ol_split = dict(
+        (c["name"], c)
+        for c in build_doctor_checks(
+            tmp_path,
+            make_report(
+                ollama_err="skipped",
+                binary=True,
+                local_runtime={
+                    "embed_reachable": False,
+                    "embed_error": "down",
+                    "embed_base_url": "http://127.0.0.1:8081",
+                },
+            ),
+            GlobalConfig(),
+        )[0]
+    )
+    assert c_ol_split["Ollama (local LLM)"]["status"] == "WARN"
+    assert "split embed unreachable" in c_ol_split["Ollama (local LLM)"]["detail"]

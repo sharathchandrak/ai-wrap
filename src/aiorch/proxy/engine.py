@@ -192,7 +192,7 @@ def _select_chain(
     if tier == "triage":
         tier, triage_reason = triage(cleaned, root, global_cfg=global_cfg)
         reason = f"{reason};{triage_reason}"
-    return build_chain(tier, global_cfg.providers, routing), tier, reason
+    return build_chain(tier, global_cfg.providers, routing, adapters=adapters), tier, reason
 
 
 def _skip_reason(

@@ -46,6 +46,15 @@ interface OffloadInfo {
   };
 }
 
+interface BackendCapabilities {
+  backend: "ollama" | "openai_compat" | "none";
+  can_pull: boolean;
+  can_inspect_loaded: boolean;
+  can_switch_model: boolean;
+  can_switch_embed: boolean;
+  can_embed: boolean;
+}
+
 interface ModelsSummary {
   active_profile: string;
   profile_source: string;
@@ -54,6 +63,11 @@ interface ModelsSummary {
   heavy: string;
   embed_model: string;
   ollama_base_url: string;
+  backend?: "ollama" | "openai_compat" | "none";
+  base_url?: string;
+  embed_backend?: string;
+  embed_base_url?: string;
+  capabilities?: BackendCapabilities;
   cache_partition?: { model: string; prefix_scheme: string };
 }
 
@@ -291,8 +305,15 @@ function renderStatusBar(data: FetchedStatus): void {
 
   if (report.models) {
     const m = report.models;
+    const backend = m.backend ?? m.capabilities?.backend ?? "ollama";
+    const endpoint = (m.base_url ?? m.ollama_base_url) || "disabled";
+    const embDesc =
+      m.capabilities?.can_embed === false
+        ? "disabled (exact cache only)"
+        : `${m.embed_backend ?? backend}${m.embed_base_url ? ` @ ${m.embed_base_url}` : ""}`;
     md.appendMarkdown(
-      `\n**Local Models** (\`${m.active_profile}\`): router \`${m.router}\` · coder \`${m.coder}\` · embed \`${m.embed_model}\`\n`,
+      `\n**Local Runtime** (\`${backend}\` · ${endpoint} · profile \`${m.active_profile}\`)\n` +
+        `- router \`${m.router}\` · coder \`${m.coder}\` · embed \`${m.embed_model}\` (${embDesc})\n`,
     );
   }
   if (cooldowns.length > 0) {

@@ -770,6 +770,77 @@ def phase5_a2_contracts(ctx: Ctx) -> None:
             and "<datalist" not in low
         )
         rec.check(p, "status_app.html respects MCP App bundle invariants", asset_ok, f"{asset_path.stat().st_size}B")
+    phase5_a3_contracts(ctx)
+
+
+def phase5_a3_contracts(ctx: Ctx) -> None:
+    """Phase A3: backend='none' runtime switch, exact cache status, doctor pass, deterministic diff & restore."""
+    p, rec, repo = "P5 edge cases", ctx.rec, ctx.repo
+    rt_none = run(ctx, ["models", "runtime", "--backend", "none", "--embed-backend", "disabled", "--json"])
+    rt_obj = rt_none.json()
+    rec.check(
+        p,
+        "models runtime --backend none persists config",
+        rt_none.rc == 0
+        and isinstance(rt_obj, dict)
+        and rt_obj.get("ok") is True
+        and rt_obj.get("backend") == "none"
+        and rt_obj.get("embed_backend") == "disabled",
+        f"rc={rt_none.rc}",
+    )
+
+    st_none = run(ctx, ["status", "--json", "--path", str(repo)]).json()
+    models_none = st_none.get("models") if isinstance(st_none, dict) else None
+    caps_none = models_none.get("capabilities") if isinstance(models_none, dict) else None
+    provs_none = st_none.get("providers") if isinstance(st_none, dict) else None
+    status_ok = (
+        isinstance(models_none, dict)
+        and models_none.get("backend") == "none"
+        and isinstance(caps_none, dict)
+        and caps_none.get("can_embed") is False
+        and models_none.get("cache_partition") == {"model": "exact_only", "prefix_scheme": "exact_only"}
+        and isinstance(provs_none, dict)
+        and "local" not in provs_none
+    )
+    rec.check(p, "status --json reflects backend=none capabilities and exact cache partition", status_ok)
+
+    doc_none = run(ctx, ["doctor", "--json", "--no-ollama", "--path", str(repo)]).json()
+    checks_none = doc_none.get("checks") if isinstance(doc_none, dict) else []
+    rt_chk = next((c for c in checks_none if isinstance(c, dict) and c.get("name") == "Local LLM Runtime"), {})
+    rec.check(
+        p,
+        "doctor --no-ollama PASS under backend=none",
+        isinstance(doc_none, dict) and doc_none.get("healthy") is True and rt_chk.get("status") == "PASS",
+        str(rt_chk)[:90],
+    )
+
+    store = repo / "src" / "todo_cli" / "store.py"
+    original = store.read_text(encoding="utf-8")
+    try:
+        store.write_text(
+            original + "".join(f"\n# a3 none check line {i}: step {i}" for i in range(260)),
+            encoding="utf-8",
+        )
+        comp = run(ctx, ["compress", "diff", "--path", str(repo)])
+        comp_ok = (
+            comp.rc == 0 and comp.clean and "Changed files (" in comp.out and "backend is disabled ('none')" in comp.out
+        )
+        rec.check(p, "compress diff succeeds deterministically under backend=none", comp_ok, f"rc={comp.rc}")
+    finally:
+        store.write_text(original, encoding="utf-8")
+
+    rt_rest = run(ctx, ["models", "runtime", "--backend", "ollama", "--embed-backend", "same", "--json"])
+    rest_obj = rt_rest.json()
+    rec.check(
+        p,
+        "models runtime restores backend=ollama",
+        rt_rest.rc == 0
+        and isinstance(rest_obj, dict)
+        and rest_obj.get("ok") is True
+        and rest_obj.get("backend") == "ollama"
+        and rest_obj.get("embed_backend") == "same",
+        f"rc={rt_rest.rc}",
+    )
 
 
 def edge_degradation(ctx: Ctx, name: str, *, git_init: bool, commit: bool) -> None:

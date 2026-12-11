@@ -11,9 +11,10 @@ from collections.abc import Iterator
 
 import httpx
 
+from aiorch.config import _validate_base_url
 from aiorch.proxy.adapters.base import DEFAULT_TIMEOUT, AdapterResult, extract_rate_limit_headers
 
-_CLOUD_OR_SENTINEL_MODELS = {"auto", "local", "default", "ollama"}
+_CLOUD_OR_SENTINEL_MODELS = {"auto", "local", "default", "ollama", "generic"}
 _CLOUD_MODEL_PREFIXES = ("claude-", "gemini-", "gpt-", "o1", "o3", "o4")
 
 
@@ -32,8 +33,9 @@ class OpenAICompatAdapter:
         self.model = model
         self.prefer_requested_model = prefer_requested_model
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        clean_url = _validate_base_url(base_url)
         self._client = httpx.Client(
-            base_url=base_url.rstrip("/"),
+            base_url=f"{clean_url}/",
             headers=headers,
             timeout=DEFAULT_TIMEOUT,
             transport=transport,
@@ -43,7 +45,9 @@ class OpenAICompatAdapter:
         low = requested.strip().lower()
         if not low or low in _CLOUD_OR_SENTINEL_MODELS or low.startswith(_CLOUD_MODEL_PREFIXES):
             return False
-        return (":" in low) or (not self.model)
+        if not self.model:
+            return True
+        return any(sep in low for sep in (":", "/", "-", "."))
 
     def _prepare(self, payload: dict, stream: bool) -> dict:
         body = dict(payload)
@@ -55,7 +59,7 @@ class OpenAICompatAdapter:
         return body
 
     def complete(self, payload: dict) -> AdapterResult:
-        resp = self._client.post("/chat/completions", json=self._prepare(payload, False))
+        resp = self._client.post("chat/completions", json=self._prepare(payload, False))
         try:
             data = resp.json()
         except ValueError:
@@ -70,7 +74,7 @@ class OpenAICompatAdapter:
         )
 
     def stream(self, payload: dict) -> AdapterResult:
-        request = self._client.build_request("POST", "/chat/completions", json=self._prepare(payload, True))
+        request = self._client.build_request("POST", "chat/completions", json=self._prepare(payload, True))
         resp = self._client.send(request, stream=True)
         limits = extract_rate_limit_headers(resp.headers)
         if resp.status_code != 200:
@@ -80,9 +84,7 @@ class OpenAICompatAdapter:
             return AdapterResult(
                 status=resp.status_code, retry_after=retry_after, error_excerpt=excerpt, rate_limits=limits
             )
-        return AdapterResult(
-            status=200, byte_stream=self._passthrough(resp), closer=resp.close, rate_limits=limits
-        )
+        return AdapterResult(status=200, byte_stream=self._passthrough(resp), closer=resp.close, rate_limits=limits)
 
     @staticmethod
     def _passthrough(resp: httpx.Response) -> Iterator[bytes]:

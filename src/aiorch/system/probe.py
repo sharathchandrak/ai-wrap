@@ -14,8 +14,15 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from aiorch.compress.ollama_client import OllamaClient, OllamaError
-from aiorch.config import GlobalConfig, global_home, load_global_config, resolve_ollama_url
+from aiorch.compress.ollama_client import OllamaClient, OllamaError, canonical_ollama_tag
+from aiorch.config import (
+    GlobalConfig,
+    load_credentials,
+    load_global_config,
+    resolve_embed_runtime,
+    resolve_ollama_url,
+    resolve_runtime_url,
+)
 
 CommandRunner = Callable[[list[str]], str | None]
 WhichFn = Callable[[str], str | None]
@@ -65,6 +72,7 @@ class MachineReport:
     ollama: OllamaStatus
     ides: list[DetectedIde]
     install_commands: dict[str, str]
+    local_runtime: dict[str, object] | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -306,16 +314,8 @@ def _install_commands(sys_name: str) -> dict[str, str]:
 
 
 def _cloud_keys_present(env: Mapping[str, str]) -> dict[str, bool]:
-    creds_file = global_home() / "credentials.env"
-    file_keys: set[str] = set()
-    if creds_file.is_file():
-        for raw in creds_file.read_text(encoding="utf-8", errors="replace").splitlines():
-            ln = raw.strip()
-            if ln and not ln.startswith("#") and "=" in ln:
-                k, _, v = ln.partition("=")
-                if v.strip():
-                    file_keys.add(k.strip())
-    return {key: bool(env.get(key)) or (key in file_keys) for key in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY")}
+    file_creds = load_credentials()
+    return {key: bool(env.get(key)) or bool(file_creds.get(key)) for key in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY")}
 
 
 def _cline_settings_path(home: Path, sys_name: str, *, explicit_home: bool = False) -> Path:
@@ -422,6 +422,84 @@ def probe_ollama(
         return OllamaStatus(binary_found=binary_found, base_url=base_url, reachable=False, error=str(exc))
 
 
+def _populate_ollama_local_runtime(
+    lr: dict[str, object], status: OllamaStatus, *, has_embed: bool
+) -> dict[str, object]:
+    from aiorch.system.models import is_embed_model
+
+    installed = list(status.models)
+    installed_canon = {canonical_ollama_tag(t) for t in installed}
+    err = None if status.reachable else (status.error or None)
+    lr["reachable"] = status.reachable
+    lr["error"] = err
+    lr["embed_reachable"] = status.reachable if has_embed else None
+    lr["embed_error"] = err if has_embed else None
+    lr["installed"] = installed
+    lr["chat_models"] = [t for t in installed if not is_embed_model(t)]
+    lr["embed_models"] = [t for t in installed if is_embed_model(t)] if has_embed else []
+    suggestions = lr.get("suggestions")
+    if isinstance(suggestions, dict):
+        for role_items in suggestions.values():
+            if isinstance(role_items, list):
+                for item in role_items:
+                    if isinstance(item, dict):
+                        item["installed"] = canonical_ollama_tag(str(item.get("tag", ""))) in installed_canon
+    return lr
+
+
+def _probe_local_runtime(
+    root: Path,
+    active_cfg: GlobalConfig,
+    ollama_url: str,
+    *,
+    binary_found: bool,
+    check_ollama: bool,
+    ollama_client_factory: Callable[[str], OllamaClient] | None,
+    runtime_client_factory: Callable[[], object | None] | None,
+    env_map: Mapping[str, str],
+) -> tuple[OllamaStatus, dict[str, object]]:
+    from aiorch.system.models import probe_local_models
+
+    backend = active_cfg.local_runtime.backend
+    base_url = resolve_runtime_url(active_cfg, env_map)
+    embed_spec = resolve_embed_runtime(active_cfg, env_map)
+    is_split = embed_spec is not None and (embed_spec[0] != backend or embed_spec[1] != base_url)
+
+    if not check_ollama:
+        ollama_status = probe_ollama(
+            ollama_url,
+            binary_found=binary_found,
+            check_live=False,
+            client_factory=ollama_client_factory,
+        )
+        return ollama_status, probe_local_models(root, check_ollama=False, cfg=active_cfg)
+
+    if backend == "ollama" and not is_split:
+        ollama_status = probe_ollama(
+            ollama_url,
+            binary_found=binary_found,
+            check_live=True,
+            client_factory=ollama_client_factory,
+        )
+        base_lr = probe_local_models(root, check_ollama=False, cfg=active_cfg)
+        return ollama_status, _populate_ollama_local_runtime(base_lr, ollama_status, has_embed=embed_spec is not None)
+
+    need_ollama_ping = backend == "ollama" or (embed_spec is not None and embed_spec[0] == "ollama")
+    ollama_status = probe_ollama(
+        ollama_url,
+        binary_found=binary_found,
+        check_live=need_ollama_ping,
+        client_factory=ollama_client_factory,
+    )
+    rt_client = runtime_client_factory() if runtime_client_factory else None
+    try:
+        lr = probe_local_models(root, check_ollama=True, client=rt_client, cfg=active_cfg)  # type: ignore[arg-type]
+    finally:
+        if rt_client is not None and hasattr(rt_client, "close"):
+            rt_client.close()
+    return ollama_status, lr
+
+
 def probe_machine(
     root: Path,
     *,
@@ -434,8 +512,9 @@ def probe_machine(
     env: Mapping[str, str] | None = None,
     home_dir: Path | None = None,
     ollama_client_factory: Callable[[str], OllamaClient] | None = None,
+    runtime_client_factory: Callable[[], object | None] | None = None,
 ) -> MachineReport:
-    """Scan local OS, RAM, GPU/VRAM, developer tools, Ollama, and IDEs (read-only)."""
+    """Scan local OS, RAM, GPU/VRAM, developer tools, local runtime, and IDEs (read-only)."""
     sys_name = system or platform.system()
     arch_name = arch or platform.machine()
     run = runner or _default_run
@@ -454,11 +533,15 @@ def probe_machine(
 
     proxy_ok = importlib.util.find_spec("fastapi") is not None and importlib.util.find_spec("uvicorn") is not None
     ollama_url = _resolve_ollama_url(active_cfg, env_map)
-    ollama_status = probe_ollama(
+    ollama_status, local_rt = _probe_local_runtime(
+        root,
+        active_cfg,
         ollama_url,
         binary_found=tools["ollama"],
-        check_live=check_ollama,
-        client_factory=ollama_client_factory,
+        check_ollama=check_ollama,
+        ollama_client_factory=ollama_client_factory,
+        runtime_client_factory=runtime_client_factory,
+        env_map=env_map,
     )
 
     return MachineReport(
@@ -476,4 +559,5 @@ def probe_machine(
         ollama=ollama_status,
         ides=detect_ides(root.resolve(), home_dir=home_dir, system=sys_name, which=find_bin),
         install_commands=_install_commands(sys_name),
+        local_runtime=local_rt,
     )

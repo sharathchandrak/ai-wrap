@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from aiorch.config import GlobalConfig, ProviderConfig
+from aiorch.config import GlobalConfig, LocalRuntimeConfig, ProviderConfig
 from aiorch.state.store import LOCAL_DIR, context_dir, init_context
 from aiorch.status import status_report
 from aiorch.telemetry.db import (
@@ -16,6 +16,7 @@ from aiorch.telemetry.db import (
     record_request,
     record_run,
     record_tier0_run,
+    set_cooldown,
 )
 
 
@@ -150,3 +151,58 @@ def test_status_report_fail_open_on_corrupt_repo_config_and_hook_receipt(tmp_pat
 
     rep_override = status_report(tmp_path, profile_override="24gb")
     assert rep_override["models"]["active_profile"] == "24gb"
+
+
+def test_status_report_local_runtime_modes_capabilities_and_none_providers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_network(*_args, **_kwargs):
+        raise AssertionError("status_report() must never perform network calls")
+
+    monkeypatch.setattr(socket, "create_connection", no_network)
+    monkeypatch.setattr(socket.socket, "connect", no_network)
+
+    # 1. backend="none" omits "local" from providers while preserving recorded cooldowns
+    set_cooldown(tmp_path, "antigravity", 300, "manual_switch")
+    cfg_none = GlobalConfig(local_runtime=LocalRuntimeConfig(backend="none", embed_backend="disabled"))
+    rep_none = status_report(tmp_path, cfg_none)
+    assert "local" not in rep_none["providers"]
+    assert "antigravity" in rep_none["providers"]
+    assert rep_none["models"]["backend"] == "none"
+    assert rep_none["models"]["base_url"] == ""
+    assert rep_none["models"]["embed_backend"] == "disabled"
+    assert rep_none["models"]["embed_base_url"] == ""
+    assert rep_none["models"]["cache_partition"] == {"model": "exact_only", "prefix_scheme": "exact_only"}
+    assert rep_none["models"]["capabilities"]["can_embed"] is False
+
+    # 2. openai_compat + split ollama embed preserves bare model ID when embed uses ollama, or vice versa
+    cfg_oai = GlobalConfig(
+        local_runtime=LocalRuntimeConfig(
+            backend="openai_compat",
+            base_url="http://127.0.0.1:8080",
+            embed_backend="same",
+        )
+    )
+    rep_oai = status_report(tmp_path, cfg_oai)
+    assert "local" in rep_oai["providers"]
+    assert rep_oai["models"]["backend"] == "openai_compat"
+    assert rep_oai["models"]["base_url"] == "http://127.0.0.1:8080"
+    assert rep_oai["models"]["embed_backend"] == "openai_compat"
+    assert rep_oai["models"]["cache_partition"] == {"model": "nomic-embed-text", "prefix_scheme": "nomic"}
+    assert rep_oai["models"]["capabilities"]["can_pull"] is False
+
+    # 3. backend="none" + split ollama embed keeps cache partition + embed URL
+    cfg_split = GlobalConfig(
+        local_runtime=LocalRuntimeConfig(
+            backend="none",
+            embed_backend="ollama",
+            embed_base_url="http://127.0.0.1:11435",
+        )
+    )
+    rep_split = status_report(tmp_path, cfg_split)
+    assert "local" not in rep_split["providers"]
+    assert rep_split["models"]["embed_backend"] == "ollama"
+    assert rep_split["models"]["embed_base_url"] == "http://127.0.0.1:11435"
+    assert rep_split["models"]["cache_partition"] == {"model": "nomic-embed-text:latest", "prefix_scheme": "nomic"}
+    assert rep_split["models"]["capabilities"]["can_embed"] is True
+    assert rep_split["models"]["capabilities"]["can_switch_embed"] is True

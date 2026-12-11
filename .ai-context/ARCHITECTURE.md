@@ -1,6 +1,6 @@
 # Architecture — ai-wrap
 
-> Stack preset: `python` · Updated for Phase A1 & Phase A2 (deterministic offload, SQLite v3, scope-separated telemetry, partitioned cache v2, locked config, model pickers, 3-surface UI controls).
+> Stack preset: `python` · Updated for Spine A (Phases A1, A2, A3: deterministic offload, SQLite v3, scope-separated telemetry, partitioned cache v2, locked config, `LocalRuntime` + OpenAI-compat / split embeddings, capability-gated 3-surface UIs).
 > Human-owned: ai-wrap never overwrites this file after init. Keep it current —
 > every AI agent (any IDE, any provider) reads this first.
 
@@ -18,10 +18,10 @@ proxy (`ai-wrap[proxy]`) for API-key workloads.
 ai-wrap/
 ├── pyproject.toml                 # uv/hatchling metadata; core (4 deps) + optional [proxy] extra
 ├── docs/adr-001-unified-architecture.md
-├── docs/designs/                  # RFCs: verifiable-local-offload.md (umbrella), phase-a1-deterministic-offload.md, phase-a2-telemetry-ui-controls.md
+├── docs/designs/                  # RFCs: verifiable-local-offload.md (Spine A umbrella), phase-a1-*, phase-a2-*, phase-a3-*
 ├── .github/workflows/             # Cross-platform CI matrix + PyPI Trusted Publishing
 ├── src/aiorch/
-│   ├── cli.py / cli_monitors.py   # Typer CLI entrypoint (`ai-wrap`) + status/history/resume monitor commands
+│   ├── cli.py / cli_monitors.py   # Typer CLI entrypoint (`ai-wrap`) + status/history/resume/models runtime commands
 │   ├── entrypoint.py              # Fast-path dispatcher (routes hook-event to pure-stdlib hooks.py)
 │   ├── hooks.py                   # Pure-stdlib session-start/stop lifecycle hooks (no pydantic/httpx/typer/rich)
 │   ├── config.py                  # Global/repo TOML loading, validation, atomic writes, preset patching
@@ -33,7 +33,7 @@ ai-wrap/
 │   │   ├── skeleton.py            #   deterministic diff/log skeletons (failure-anchor clusters, line-range labels)
 │   │   ├── fidelity.py            #   deterministic overlay validators (path grounding, error signatures, polarity)
 │   │   ├── schemas.py / service.py#   Pydantic overlay schemas, budget trim, CompressionOutcome + run_hybrid_overlay
-│   │   └── diff_/log_compressor.py#   entrypoints (Ollama client in ollama_client.py)
+│   │   └── backend.py / ollama_client.py / *_compressor.py  # LocalRuntime protocol, OllamaClient, OpenAICompatBackend
 │   ├── cache/                     # Zero-dep SQLite Q&A cache (schema v2: model/dim/prefix partitioned, offline exact match)
 │   ├── telemetry/                 # SQLite WAL (schema v3): repo request_log/compression_runs/savings_daily + cloud-only global quotas; usage.py, history.py
 │   ├── mcp/                       # Zero-dep JSON-RPC 2.0 stdio server (25 tools: 18 model-facing + 7 app-only, 5 resources, 1 prompt) + assets/status_app.html
@@ -95,7 +95,20 @@ Implementation status: **Phase A1 implemented** (see `docs/designs/phase-a1-dete
           └── cache/semantic.py (schema v2: partitioned by (namespace, head_sha, model, dim, prefix_scheme))
 ```
 
-Implementation status: **Phase A2 implemented** (`docs/designs/phase-a2-telemetry-ui-controls.md`). Three-surface UI updates (Antigravity MCP App in-DOM chip pickers + `#handoff-drawer`, VS Code native `<select>` pickers + non-clobbering poll isolation + `kept local` bar, Proxy `/dashboard` per-request nonced HTTP CSP + `Cache-Control: no-store`). Future phases remain planned/deferred in separate docs: **Phase A3** (`llama-server` / OpenAI-compatible runtime + split `embed_base_url`) and **Spine B** (Marketplace/Open VSX `.vsix` releases, `AGENTS.md`, `README.md`).
+Implementation status: **Phase A2 implemented** (`docs/designs/phase-a2-telemetry-ui-controls.md`). Three-surface UI updates (Antigravity MCP App in-DOM chip pickers + `#handoff-drawer`, VS Code native `<select>` pickers + non-clobbering poll isolation + `kept local` bar, Proxy `/dashboard` per-request nonced HTTP CSP + `Cache-Control: no-store`).
+
+## Local Runtime Abstraction & Split Embeddings (Phase A3)
+
+```text
+  ~/.ai-wrap/config.toml [local_runtime] (CLI/TOML-only writes via save_local_runtime + file_lock)
+    ├── backend = "ollama" | "openai_compat" | "none"   -> compress/service.make_runtime() + proxy/factory
+    └── embed_backend = "same" | "ollama" | "openai_compat" | "disabled"  -> cache/semantic + make_embed_runtime()
+          |
+          +--> compress/backend.py: LocalRuntime protocol + OpenAICompatBackend (G2/G3 streaming, /v1/embeddings)
+          +--> status_report() [0-network]: models.capabilities -> capability-gated MCP App / VS Code / CLI
+```
+
+Implementation status: **Phase A3 (Spine A complete)** (`docs/designs/phase-a3-openai-compat-runtime.md`, ADR `D-0012`). Supports Ollama (default), external `llama-server` / OpenAI-compatible HTTP runtimes (`OpenAICompatBackend`), deterministic `backend = "none"` mode, split embedding endpoints (without token leakage), and capability-gated controls across Antigravity MCP App, VS Code extension, proxy `/dashboard`, `doctor`, and `ai-wrap models runtime`. **Spine B** (VS Code Marketplace / Open VSX `.vsix` automation, `AGENTS.md`, `README.md`) remains deferred in a separate brief.
 
 ## Conventions
 

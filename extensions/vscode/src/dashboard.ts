@@ -126,22 +126,45 @@ export function renderDashboardHtml(nonce: string): string {
     return b;
   }
   function hasHandoff() { return !!(state.report && state.report.handoff); }
+  function resolveCaps() {
+    var inv = state.modelsInventory;
+    var rm = state.report && state.report.models;
+    var raw = (inv && inv.capabilities) || (rm && rm.capabilities);
+    var backend = (raw && raw.backend) || (inv && inv.backend) || (rm && rm.backend) || "ollama";
+    return {
+      backend: backend,
+      can_pull: raw && typeof raw.can_pull === "boolean" ? raw.can_pull : backend === "ollama",
+      can_inspect_loaded:
+        raw && typeof raw.can_inspect_loaded === "boolean" ? raw.can_inspect_loaded : backend === "ollama",
+      can_switch_model: raw && typeof raw.can_switch_model === "boolean" ? raw.can_switch_model : backend !== "none",
+      can_switch_embed: raw && typeof raw.can_switch_embed === "boolean" ? raw.can_switch_embed : backend !== "none",
+      can_embed: raw && typeof raw.can_embed === "boolean" ? raw.can_embed : true
+    };
+  }
+  function hasEditableModels(caps) {
+    return !!(caps.can_switch_model || (caps.can_switch_embed && caps.can_embed));
+  }
   function hasPendingModelChanges() {
     if (!state.draftModels) return false;
     var base = (state.report && state.report.models) || (state.modelsInventory && state.modelsInventory.configured);
     if (!base) return false;
-    return (
-      state.draftModels.router !== base.router ||
-      state.draftModels.coder !== base.coder ||
-      state.draftModels.embed_model !== base.embed_model
-    );
+    var caps = resolveCaps();
+    var chatDirty =
+      caps.can_switch_model && (state.draftModels.router !== base.router || state.draftModels.coder !== base.coder);
+    var embedDirty = caps.can_switch_embed && caps.can_embed && state.draftModels.embed_model !== base.embed_model;
+    return !!(chatDirty || embedDirty);
   }
   function applyDisabled() {
+    var caps = resolveCaps();
     var all = document.querySelectorAll("button, input, select");
     for (var i = 0; i < all.length; i++) {
       var c = all[i];
       if (c.id === "save-models-btn") {
-        c.disabled = state.busy || !hasPendingModelChanges();
+        c.disabled = state.busy || !hasEditableModels(caps) || !hasPendingModelChanges();
+        continue;
+      }
+      if (c.id === "scan-models-btn") {
+        c.disabled = state.busy || (caps.backend === "none" && !caps.can_embed);
         continue;
       }
       c.disabled = state.busy || (c.dataset && c.dataset.needsHandoff === "1" && !hasHandoff());
@@ -341,32 +364,52 @@ export function renderDashboardHtml(nonce: string): string {
       active_profile: inv.active_profile,
       profile_source: inv.profile_source,
       ollama_base_url: inv.ollama_base_url,
+      backend: inv.backend,
+      base_url: inv.base_url,
+      embed_backend: inv.embed_backend,
+      embed_base_url: inv.embed_base_url,
+      capabilities: inv.capabilities,
       router: inv.configured.router,
       coder: inv.configured.coder,
       heavy: inv.configured.heavy,
       embed_model: inv.configured.embed_model
     } : null);
+    var caps = resolveCaps();
 
     if (!active) {
       card.appendChild(el("div", "muted", "Model configuration unavailable."));
     } else {
-      card.appendChild(el("div", "", "Profile: " + active.active_profile + " (" + active.profile_source + ") · " + active.ollama_base_url));
+      var endpoint = (active.base_url !== undefined ? active.base_url : active.ollama_base_url) || "(disabled)";
+      var profLine = el("div", "");
+      profLine.appendChild(el("span", caps.backend === "none" ? "pill" : "pill ok", caps.backend));
+      profLine.appendChild(
+        document.createTextNode("Profile: " + active.active_profile + " (" + active.profile_source + ") · " + endpoint)
+      );
+      card.appendChild(profLine);
       card.appendChild(el("div", "mono", "router=" + active.router + "  coder=" + active.coder + "  embed=" + active.embed_model));
+      var embBackend = active.embed_backend || (caps.can_embed ? caps.backend : "disabled");
+      var embText = caps.can_embed
+        ? "Embeddings: " + embBackend + (active.embed_base_url ? " (" + active.embed_base_url + ")" : "")
+        : "Embeddings: disabled (exact cache only)";
+      card.appendChild(el("div", "muted mono", embText));
       if (active.heavy) {
         card.appendChild(el("div", "muted mono", "heavy=" + active.heavy + " (CLI/TOML only)"));
       }
     }
 
     var actions = el("div");
-    actions.appendChild(button("Scan Installed Models", function () { send({ type: "probeModels" }); }));
-    if (inv) {
+    var scanBtn = button("Scan Installed Models", function () { send({ type: "probeModels" }); });
+    scanBtn.id = "scan-models-btn";
+    actions.appendChild(scanBtn);
+    if (inv && hasEditableModels(caps)) {
       var saveBtn = button("Save Models", function () {
         if (!state.draftModels || !active) return;
         var payload = { type: "setModels", profile: active.active_profile };
         var count = 0;
         PICKER_ROLES.forEach(function (pair) {
           var role = pair[0];
-          if (state.draftModels[role] && state.draftModels[role] !== active[role]) {
+          var canRole = role === "embed_model" ? (caps.can_switch_embed && caps.can_embed) : caps.can_switch_model;
+          if (canRole && state.draftModels[role] && state.draftModels[role] !== active[role]) {
             payload[role] = state.draftModels[role];
             count += 1;
           }
@@ -390,22 +433,37 @@ export function renderDashboardHtml(nonce: string): string {
         embed_model: active.embed_model
       };
     }
-    var loadedNote = inv.loaded && inv.loaded.length ? " · loaded: " + inv.loaded.join(", ") : "";
-    card.appendChild(el(
-      "div",
-      "muted",
-      inv.reachable
-        ? "Ollama reachable (" + (inv.installed ? inv.installed.length : 0) + " installed" + loadedNote + ")"
-        : "Ollama offline (" + (inv.error || "unreachable") + ") — showing configured & pull hints"
-    ));
+    var loadedNote = (caps.can_inspect_loaded && inv.loaded && inv.loaded.length) ? " · loaded: " + inv.loaded.join(", ") : "";
+    var statusText = "";
+    if (caps.backend === "none") {
+      statusText = caps.can_embed ? "Deterministic-only chat (split embeddings active)" : "Deterministic-only mode (no local LLM)";
+    } else if (inv.reachable) {
+      statusText = caps.backend + " reachable (" + (inv.installed ? inv.installed.length : 0) + " installed" + loadedNote + ")";
+    } else {
+      statusText = caps.backend + " offline (" + (inv.error || "unreachable") + ")" + (caps.can_pull ? " — showing configured & pull hints" : "");
+    }
+    card.appendChild(el("div", "muted", statusText));
 
     PICKER_ROLES.forEach(function (pair) {
       var role = pair[0];
       var label = pair[1];
+      var isEmbed = role === "embed_model";
+      var canRole = isEmbed ? (caps.can_switch_embed && caps.can_embed) : caps.can_switch_model;
+      var currentVal = state.draftModels ? state.draftModels[role] : (active ? active[role] : "");
       var row = el("div", "model-row");
       row.appendChild(el("label", "", label));
+      if (!canRole) {
+        var roNote = isEmbed && !caps.can_embed
+          ? "Embeddings: disabled (exact cache only)"
+          : (caps.backend === "none" && !isEmbed
+            ? currentVal + " — disabled (backend=none)"
+            : currentVal + " — Server-pinned " + (isEmbed ? "embed" : "chat") + " model — switch on server or edit [profiles.*] via CLI");
+        row.appendChild(el("span", "muted mono", roNote));
+        card.appendChild(row);
+        return;
+      }
+
       var sel = el("select");
-      var currentVal = state.draftModels ? state.draftModels[role] : (active ? active[role] : "");
       var choices = buildChoices(role, inv, currentVal);
       choices.forEach(function (tag) {
         var opt = el("option", "", tag);
@@ -420,21 +478,23 @@ export function renderDashboardHtml(nonce: string): string {
       row.appendChild(sel);
       card.appendChild(row);
 
-      var sugs = (inv.suggestions && inv.suggestions[role]) || [];
-      var missing = [];
-      for (var k = 0; k < sugs.length; k++) {
-        if (!sugs[k].installed) missing.push(sugs[k]);
-      }
-      if (missing.length) {
-        var pulls = el("div");
-        missing.slice(0, 2).forEach(function (s) {
-          pulls.appendChild(
-            button("Copy pull: " + s.pull_command, function () {
-              vscode.postMessage({ type: "copyText", text: s.pull_command });
-            })
-          );
-        });
-        card.appendChild(pulls);
+      if (caps.can_pull) {
+        var sugs = (inv.suggestions && inv.suggestions[role]) || [];
+        var missing = [];
+        for (var k = 0; k < sugs.length; k++) {
+          if (!sugs[k].installed) missing.push(sugs[k]);
+        }
+        if (missing.length) {
+          var pulls = el("div");
+          missing.slice(0, 2).forEach(function (s) {
+            pulls.appendChild(
+              button("Copy pull: " + s.pull_command, function () {
+                vscode.postMessage({ type: "copyText", text: s.pull_command });
+              })
+            );
+          });
+          card.appendChild(pulls);
+        }
       }
     });
     applyDisabled();
@@ -561,12 +621,16 @@ export function renderDashboardHtml(nonce: string): string {
       }
       state.busy = false;
       renderModels();
-      banner(
-        msg.payload && msg.payload.reachable
-          ? "Scanned Ollama (" + ((msg.payload.installed && msg.payload.installed.length) || 0) + " installed models)."
-          : "Ollama offline — showing configured models and pull hints.",
-        false
-      );
+      var caps = resolveCaps();
+      var scanMsg = "";
+      if (caps.backend === "none") {
+        scanMsg = caps.can_embed ? "Deterministic-only chat (split embeddings active)." : "Deterministic-only mode (no local LLM).";
+      } else if (msg.payload && msg.payload.reachable) {
+        scanMsg = "Scanned " + caps.backend + " (" + ((msg.payload.installed && msg.payload.installed.length) || 0) + " models).";
+      } else {
+        scanMsg = caps.backend + " offline — showing configured models" + (caps.can_pull ? " and pull hints." : ".");
+      }
+      banner(scanMsg, false);
       applyDisabled();
     } else if (msg.type === "notice") {
       if (msg.source !== "poll") {

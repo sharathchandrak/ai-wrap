@@ -10,6 +10,7 @@ from aiorch.proxy.adapters.anthropic import (
     to_anthropic_request,
     to_openai_response,
 )
+from aiorch.proxy.adapters.factory import GEMINI_OPENAI_URL
 from aiorch.proxy.adapters.openai_compat import OpenAICompatAdapter
 
 
@@ -229,4 +230,53 @@ def test_openai_compat_prefer_requested_model_filters_sentinels_and_cloud() -> N
         "qwen2.5-coder:1.5b",
         "qwen2.5-coder:1.5b",
         "qwen2.5-coder:1.5b",
+    ]
+
+
+def test_openai_compat_adapter_path_preservation_and_model_filters() -> None:
+    seen_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        if json.loads(request.content).get("stream"):
+            return httpx.Response(200, content=b'data: {"choices":[{"delta":{"content":"hi"}}]}\ndata: [DONE]\n\n')
+        return httpx.Response(200, json={"id": "x", "choices": []})
+
+    gem = OpenAICompatAdapter(
+        name="gemini",
+        base_url=GEMINI_OPENAI_URL,
+        model="gemini-2.5-flash",
+        api_key="gk",
+        transport=httpx.MockTransport(handler),
+    )
+    gem.complete({"messages": [{"role": "user", "content": "hi"}]})
+    stream_res = gem.stream({"messages": [{"role": "user", "content": "hi"}]})
+    assert stream_res.byte_stream is not None
+    b"".join(stream_res.byte_stream)
+    gem.close()
+    assert seen_paths == ["/v1beta/openai/chat/completions", "/v1beta/openai/chat/completions"]
+
+    seen_models: list[str] = []
+
+    def local_handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        seen_models.append(json.loads(request.content)["model"])
+        return httpx.Response(200, json={"id": "x", "choices": []})
+
+    local = OpenAICompatAdapter(
+        name="local",
+        base_url="http://127.0.0.1:8080/v1",
+        model="default-coder",
+        prefer_requested_model=True,
+        transport=httpx.MockTransport(local_handler),
+    )
+    for req_model in ("generic", "fast", "Qwen/Qwen2.5-Coder-7B-Instruct", "llama-3.2.gguf"):
+        local.complete({"model": req_model, "messages": []})
+    local.close()
+    assert seen_paths[2:] == ["/v1/chat/completions"] * 4
+    assert seen_models == [
+        "default-coder",
+        "default-coder",
+        "Qwen/Qwen2.5-Coder-7B-Instruct",
+        "llama-3.2.gguf",
     ]

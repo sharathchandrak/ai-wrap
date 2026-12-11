@@ -106,8 +106,9 @@ async function refresh() {
       ? `Startup hook: ${ss.format || "hook"} (${Number(ss.injected_chars || 0)} chars · ${hookAge}${ss.truncated ? " · truncated" : ""})`
       : "";
     const m = s.models;
+    const embInfo = m ? (m.embed_backend ? `${m.embed_backend}${m.embed_base_url ? ` (${m.embed_base_url})` : ""}` : "same") : "";
     el("models-info").textContent = m
-      ? `Active models (${m.active_profile} · ${m.profile_source}): router=${m.router} coder=${m.coder} embed=${m.embed_model} | ${m.ollama_base_url}`
+      ? `Runtime [${m.backend || "ollama"} · ${m.base_url || "(disabled)"} · embed=${embInfo}] (${m.active_profile} · ${m.profile_source}): router=${m.router} coder=${m.coder} embed=${m.embed_model}`
       : "";
 
     const roi = s.roi || {};

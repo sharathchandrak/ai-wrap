@@ -2,7 +2,7 @@
 
 * **Author:** Sharath Chandra Rushi Kudikala
 * **Date:** 2026-12-10
-* **Status:** Phase A1 implemented ([phase-a1-deterministic-offload.md](phase-a1-deterministic-offload.md), commit `87540cd`). Phase A2 implemented ([phase-a2-telemetry-ui-controls.md](phase-a2-telemetry-ui-controls.md), Stages 1–3 complete and verified). Phase A3 (`llama-server` / OpenAI-compatible backend) and Spine B (distribution) remain planned/deferred, each in its own design doc.
+* **Status:** **Spine A Complete:** Phase A1 ([phase-a1-deterministic-offload.md](phase-a1-deterministic-offload.md), commit `87540cd`), Phase A2 ([phase-a2-telemetry-ui-controls.md](phase-a2-telemetry-ui-controls.md), commit `2dffa6f`), and Phase A3 ([phase-a3-openai-compat-runtime.md](phase-a3-openai-compat-runtime.md)) implemented. Spine B (distribution) remains deferred in a separate brief.
 
 ## Overview
 

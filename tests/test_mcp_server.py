@@ -474,9 +474,16 @@ def test_mcp_app_probe_and_set_models_validation(tmp_path: Path, monkeypatch) ->
     assert probed["result"]["isError"] is False
     inv = probed["result"]["structuredContent"]["models_inventory"]
     assert inv["reachable"] is True and "qwen2.5-coder:7b" in inv["chat_models"]
+    assert "Backend=ollama" in probed["result"]["content"][0]["text"]
+    assert inv["capabilities"]["backend"] == "ollama"
 
-    # Reject forbidden/unknown keys, heavy, non-string values, and uninstalled tags
+    # Reject forbidden/unknown keys (including runtime/URL/key fields), heavy, non-string values, and uninstalled tags
     for bad_args in (
+        {"backend": "openai_compat", "coder": "qwen2.5-coder:7b"},
+        {"base_url": "http://127.0.0.1:8080", "coder": "qwen2.5-coder:7b"},
+        {"embed_backend": "disabled", "coder": "qwen2.5-coder:7b"},
+        {"embed_base_url": "http://127.0.0.1:8081", "coder": "qwen2.5-coder:7b"},
+        {"api_key_env": "MY_KEY", "coder": "qwen2.5-coder:7b"},
         {"ollama_base_url": "http://169.254.169.254", "coder": "qwen2.5-coder:7b"},
         {"heavy": "qwen2.5-coder:7b"},
         {"verify_installed": False, "coder": "qwen2.5-coder:7b"},

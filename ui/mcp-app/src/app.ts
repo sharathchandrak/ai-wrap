@@ -115,6 +115,15 @@ interface OffloadInfo {
   global: OffloadGlobalInfo;
 }
 
+interface BackendCapabilities {
+  backend: "ollama" | "openai_compat" | "none";
+  can_pull: boolean;
+  can_inspect_loaded: boolean;
+  can_switch_model: boolean;
+  can_switch_embed: boolean;
+  can_embed: boolean;
+}
+
 interface ModelsSummary {
   active_profile: string;
   profile_source: string;
@@ -123,6 +132,11 @@ interface ModelsSummary {
   heavy: string;
   embed_model: string;
   ollama_base_url: string;
+  backend?: "ollama" | "openai_compat" | "none";
+  base_url?: string;
+  embed_backend?: string;
+  embed_base_url?: string;
+  capabilities?: BackendCapabilities;
   cache_partition?: { model: string; prefix_scheme: string };
 }
 
@@ -139,6 +153,13 @@ interface ModelsInventory {
   active_profile: string;
   profile_source: string;
   ollama_base_url: string;
+  backend?: "ollama" | "openai_compat" | "none";
+  base_url?: string;
+  embed_backend?: string;
+  embed_base_url?: string;
+  embed_reachable?: boolean | null;
+  embed_error?: string | null;
+  capabilities?: BackendCapabilities;
   reachable: boolean;
   error: string | null;
   configured: {
@@ -259,19 +280,36 @@ function setResumeStatus(message: string, isError = false): void {
   elNode.style.color = isError ? "var(--err)" : "";
 }
 
+function resolveCapabilities(summary?: ModelsSummary, inv?: ModelsInventory | null): BackendCapabilities {
+  const raw = inv?.capabilities ?? summary?.capabilities;
+  const backend = raw?.backend ?? inv?.backend ?? summary?.backend ?? "ollama";
+  return {
+    backend,
+    can_pull: raw?.can_pull ?? backend === "ollama",
+    can_inspect_loaded: raw?.can_inspect_loaded ?? backend === "ollama",
+    can_switch_model: raw?.can_switch_model ?? backend !== "none",
+    can_switch_embed: raw?.can_switch_embed ?? backend !== "none",
+    can_embed: raw?.can_embed ?? true,
+  };
+}
+
+function hasEditableModels(caps: BackendCapabilities): boolean {
+  return caps.can_switch_model || (caps.can_switch_embed && caps.can_embed);
+}
+
 function hasPendingModelChanges(): boolean {
   if (!dirtyModelsDraft) return false;
   const base = currentReport?.models ?? modelsInventory?.configured;
   if (!base) return false;
-  return (
-    dirtyModelsDraft.router !== base.router ||
-    dirtyModelsDraft.coder !== base.coder ||
-    dirtyModelsDraft.embed_model !== base.embed_model
-  );
+  const caps = resolveCapabilities(currentReport?.models, modelsInventory);
+  const chatDirty = caps.can_switch_model && (dirtyModelsDraft.router !== base.router || dirtyModelsDraft.coder !== base.coder);
+  const embedDirty = caps.can_switch_embed && caps.can_embed && dirtyModelsDraft.embed_model !== base.embed_model;
+  return chatDirty || embedDirty;
 }
 
 function syncWorkspaceButtons(): void {
   const hasHandoff = Boolean(currentReport?.handoff);
+  const caps = resolveCapabilities(currentReport?.models, modelsInventory);
   const sendBtn = document.getElementById("send-handoff-btn") as HTMLButtonElement | null;
   if (sendBtn) {
     sendBtn.disabled = busy || !hasHandoff;
@@ -284,9 +322,13 @@ function syncWorkspaceButtons(): void {
       ? "Refresh handoff & active IDE shims and copy resume brief"
       : "Run ai-wrap init in this workspace first";
   }
+  const scanBtn = document.getElementById("scan-models-btn") as HTMLButtonElement | null;
+  if (scanBtn) {
+    scanBtn.disabled = busy || (caps.backend === "none" && !caps.can_embed);
+  }
   const saveModelsBtn = document.getElementById("save-models-btn") as HTMLButtonElement | null;
   if (saveModelsBtn) {
-    saveModelsBtn.disabled = busy || !hasPendingModelChanges();
+    saveModelsBtn.disabled = busy || !hasEditableModels(caps) || !hasPendingModelChanges();
   }
 }
 
@@ -566,7 +608,26 @@ function renderModels(summary?: ModelsSummary): void {
   if (!summaryEl || !pickerEl || !scanStatusEl) return;
 
   summaryEl.replaceChildren();
-  const active = summary ?? (modelsInventory ? { ...modelsInventory.configured, active_profile: modelsInventory.active_profile, profile_source: modelsInventory.profile_source, ollama_base_url: modelsInventory.ollama_base_url } : undefined);
+  const active: ModelsSummary | undefined =
+    summary ??
+    (modelsInventory
+      ? {
+          ...modelsInventory.configured,
+          active_profile: modelsInventory.active_profile,
+          profile_source: modelsInventory.profile_source,
+          ollama_base_url: modelsInventory.ollama_base_url,
+          backend: modelsInventory.backend,
+          base_url: modelsInventory.base_url,
+          embed_backend: modelsInventory.embed_backend,
+          embed_base_url: modelsInventory.embed_base_url,
+          capabilities: modelsInventory.capabilities,
+        }
+      : undefined);
+  const caps = resolveCapabilities(active, modelsInventory);
+  const activeUrl = (active?.base_url ?? active?.ollama_base_url ?? "") || "(disabled)";
+  const embedBackend = active?.embed_backend ?? (caps.can_embed ? caps.backend : "disabled");
+  const embedUrl = active?.embed_base_url ?? "";
+
   if (!active) {
     summaryEl.className = "muted";
     summaryEl.textContent = "Model configuration unavailable.";
@@ -576,14 +637,24 @@ function renderModels(summary?: ModelsSummary): void {
       el("div", { className: "kv" }, [
         el("strong", { text: "Profile: " }),
         el("span", { className: "mono", text: `${active.active_profile} (${active.profile_source})` }),
-        document.createTextNode("  ·  "),
-        el("span", { className: "mono muted", text: active.ollama_base_url }),
+        document.createTextNode("  "),
+        el("span", { className: caps.backend === "none" ? "badge" : "badge ok", text: caps.backend }),
+        document.createTextNode("  "),
+        el("span", { className: "mono muted", text: activeUrl }),
       ]),
     );
     summaryEl.appendChild(
       el("div", { className: "kv mono" }, [
         document.createTextNode(`router=${active.router}  coder=${active.coder}  embed=${active.embed_model}`),
       ]),
+    );
+    summaryEl.appendChild(
+      el("div", {
+        className: "muted mono",
+        text: caps.can_embed
+          ? `Embeddings: ${embedBackend}${embedUrl ? ` (${embedUrl})` : ""}`
+          : "Embeddings: disabled (exact cache only)",
+      }),
     );
     if (active.heavy) {
       summaryEl.appendChild(
@@ -603,7 +674,7 @@ function renderModels(summary?: ModelsSummary): void {
     return;
   }
 
-  saveBtn?.classList.remove("hidden");
+  saveBtn?.classList.toggle("hidden", !hasEditableModels(caps));
   if (!dirtyModelsDraft) {
     dirtyModelsDraft = {
       router: active?.router ?? modelsInventory.configured.router,
@@ -612,13 +683,38 @@ function renderModels(summary?: ModelsSummary): void {
     };
   }
 
-  const loadedText = modelsInventory.loaded.length ? ` · loaded: ${modelsInventory.loaded.join(", ")}` : "";
-  scanStatusEl.textContent = modelsInventory.reachable
-    ? `Ollama reachable (${modelsInventory.installed.length} installed${loadedText})`
-    : `Ollama offline (${modelsInventory.error ?? "unreachable"}) — showing configured & pull commands`;
+  const loadedText =
+    caps.can_inspect_loaded && modelsInventory.loaded.length ? ` · loaded: ${modelsInventory.loaded.join(", ")}` : "";
+  if (caps.backend === "none") {
+    scanStatusEl.textContent = caps.can_embed
+      ? "Deterministic-only chat (split embeddings active)"
+      : "Deterministic-only mode (no local LLM)";
+  } else if (modelsInventory.reachable) {
+    scanStatusEl.textContent = `${caps.backend} reachable (${modelsInventory.installed.length} installed${loadedText})`;
+  } else {
+    scanStatusEl.textContent = `${caps.backend} offline (${modelsInventory.error ?? "unreachable"})${
+      caps.can_pull ? " — showing configured & pull commands" : ""
+    }`;
+  }
 
   for (const [role, label] of PICKER_ROLES) {
     const selectedTag = dirtyModelsDraft[role];
+    const isEmbed = role === "embed_model";
+    const canEditRole = isEmbed ? caps.can_switch_embed && caps.can_embed : caps.can_switch_model;
+    const roleChildren: (HTMLElement | Text)[] = [el("div", { className: "sub-title", text: label })];
+
+    if (!canEditRole) {
+      const note =
+        isEmbed && !caps.can_embed
+          ? "Embeddings: disabled (exact cache only)"
+          : caps.backend === "none" && !isEmbed
+            ? `${selectedTag} — disabled (backend=none)`
+            : `${selectedTag} — Server-pinned ${isEmbed ? "embed" : "chat"} model — switch on server or edit [profiles.*] via CLI`;
+      roleChildren.push(el("div", { className: "muted mono", text: note }));
+      pickerEl.appendChild(el("div", { className: "model-role" }, roleChildren));
+      continue;
+    }
+
     const choices = buildRoleChoices(role, modelsInventory, selectedTag);
     const chipsWrap = el("div", { className: "model-chips" });
     for (const tag of choices) {
@@ -635,30 +731,28 @@ function renderModels(summary?: ModelsSummary): void {
       });
       chipsWrap.appendChild(chip);
     }
+    roleChildren.push(chipsWrap);
 
-    const roleChildren: (HTMLElement | Text)[] = [
-      el("div", { className: "sub-title", text: label }),
-      chipsWrap,
-    ];
-
-    const missing = (modelsInventory.suggestions[role] ?? []).filter((item) => !item.installed);
-    if (missing.length) {
-      const pullRow = el("div", { className: "pull-row" });
-      for (const sug of missing.slice(0, 2)) {
-        const pullBtn = el("button", {
-          className: "chip mono",
-          text: `Copy: ${sug.pull_command}`,
-        });
-        pullBtn.type = "button";
-        pullBtn.disabled = busy;
-        pullBtn.addEventListener("click", () => {
-          void tryCopyText(sug.pull_command).then((copied) => {
-            setBanner(copied ? `Copied '${sug.pull_command}'.` : `Run in terminal: ${sug.pull_command}`);
+    if (caps.can_pull) {
+      const missing = (modelsInventory.suggestions[role] ?? []).filter((item) => !item.installed);
+      if (missing.length) {
+        const pullRow = el("div", { className: "pull-row" });
+        for (const sug of missing.slice(0, 2)) {
+          const pullBtn = el("button", {
+            className: "chip mono",
+            text: `Copy: ${sug.pull_command}`,
           });
-        });
-        pullRow.appendChild(pullBtn);
+          pullBtn.type = "button";
+          pullBtn.disabled = busy;
+          pullBtn.addEventListener("click", () => {
+            void tryCopyText(sug.pull_command).then((copied) => {
+              setBanner(copied ? `Copied '${sug.pull_command}'.` : `Run in terminal: ${sug.pull_command}`);
+            });
+          });
+          pullRow.appendChild(pullBtn);
+        }
+        roleChildren.push(pullRow);
       }
-      roleChildren.push(pullRow);
     }
 
     pickerEl.appendChild(el("div", { className: "model-role" }, roleChildren));
@@ -945,7 +1039,7 @@ function extractModelsInventory(result: {
 async function probeModels(): Promise<void> {
   if (busy) return;
   const token = beginBusy();
-  setBanner("Scanning installed Ollama models…");
+  setBanner("Scanning local runtime & models…");
   try {
     const result = await app.callServerTool({ name: "app_probe_models", arguments: {} });
     if (result.isError) {
@@ -965,11 +1059,18 @@ async function probeModels(): Promise<void> {
       embed_model: currentReport?.models?.embed_model ?? inv.configured.embed_model,
     };
     renderModels(currentReport?.models);
-    setBanner(
-      inv.reachable
-        ? `Scanned Ollama (${inv.installed.length} installed models).`
-        : `Ollama offline — showing configured models and pull commands.`,
-    );
+    const caps = resolveCapabilities(currentReport?.models, inv);
+    if (caps.backend === "none") {
+      setBanner(
+        caps.can_embed ? "Deterministic-only chat (split embeddings active)." : "Deterministic-only mode (no local LLM).",
+      );
+    } else if (inv.reachable) {
+      setBanner(`Scanned ${caps.backend} (${inv.installed.length} models).`);
+    } else {
+      setBanner(
+        `${caps.backend} offline — showing configured models${caps.can_pull ? " and pull commands" : ""}.`,
+      );
+    }
   } catch (err) {
     setBanner(err instanceof Error ? err.message : String(err), true);
   } finally {

@@ -5,7 +5,9 @@ from pathlib import Path
 
 import httpx
 
+from aiorch.compress.backend import OpenAICompatBackend
 from aiorch.compress.ollama_client import OllamaClient
+from aiorch.config import GlobalConfig, LocalRuntimeConfig
 from aiorch.system.probe import (
     _detect_windows_registry_gpus,
     detect_gpus,
@@ -128,3 +130,65 @@ def test_ollama_client_version_list_and_pull_stream() -> None:
         assert client.list_models() == ["llama3.2:latest", "qwen2.5-coder:1.5b"]
         client.pull_model("nomic-embed-text", on_progress=lambda s, c, t: events.append((s, c, t)))
     assert events[-1] == ("success", 100, 100)
+
+
+def test_probe_machine_runtime_modes_avoid_double_ollama_probes(tmp_path: Path) -> None:
+    ollama_calls = {"n": 0}
+
+    def ollama_factory(_url: str) -> OllamaClient:
+        ollama_calls["n"] += 1
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            if req.url.path == "/api/version":
+                return httpx.Response(200, json={"version": "0.6.0"})
+            if req.url.path == "/api/tags":
+                return httpx.Response(
+                    200, json={"models": [{"name": "llama3.2:latest"}, {"name": "nomic-embed-text:latest"}]}
+                )
+            return httpx.Response(200, json={"models": []})
+
+        return OllamaClient(transport=httpx.MockTransport(handler))
+
+    common = dict(
+        system="Linux",
+        arch="x86_64",
+        runner=lambda argv: "git version 2.44.0" if argv == ["git", "--version"] else None,
+        which=lambda b: f"/usr/bin/{b}" if b in ("git", "ollama") else None,
+        env={},
+        home_dir=tmp_path,
+    )
+
+    # 1. check_ollama=False skips both ollama ping and live local_runtime probe
+    rep_skip = probe_machine(
+        tmp_path, check_ollama=False, cfg=GlobalConfig(), ollama_client_factory=ollama_factory, **common
+    )
+    assert rep_skip.ollama.error == "skipped"
+    assert rep_skip.local_runtime is not None and rep_skip.local_runtime["reachable"] is False
+    assert ollama_calls["n"] == 0
+
+    # 2. backend="ollama" (non-split) pings :11434 exactly ONCE (builds local_runtime from probe_ollama result)
+    rep_ol = probe_machine(
+        tmp_path, check_ollama=True, cfg=GlobalConfig(), ollama_client_factory=ollama_factory, **common
+    )
+    assert ollama_calls["n"] == 1
+    assert rep_ol.local_runtime is not None and rep_ol.local_runtime["reachable"] is True
+    assert rep_ol.local_runtime["embed_models"] == ["nomic-embed-text:latest"]
+
+    # 3. backend="openai_compat" skips :11434 completely and uses runtime_client_factory
+    def oai_factory() -> OpenAICompatBackend:
+        return OpenAICompatBackend(
+            "http://127.0.0.1:8080",
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={"data": [{"id": "coder.gguf"}]})),
+        )
+
+    cfg_oai = GlobalConfig(local_runtime=LocalRuntimeConfig(backend="openai_compat", base_url="http://127.0.0.1:8080"))
+    rep_oai = probe_machine(
+        tmp_path,
+        check_ollama=True,
+        cfg=cfg_oai,
+        ollama_client_factory=ollama_factory,
+        runtime_client_factory=oai_factory,
+        **common,
+    )
+    assert ollama_calls["n"] == 1  # unchanged: :11434 skipped
+    assert rep_oai.local_runtime is not None and rep_oai.local_runtime["installed"] == ["coder.gguf"]

@@ -19,12 +19,23 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
+from aiorch.compress.backend import LocalRuntime, canonical_model_id
 from aiorch.compress.filtering import estimate_tokens
-from aiorch.compress.ollama_client import OllamaClient, OllamaError, canonical_ollama_tag
-from aiorch.compress.service import make_client, resolve_active_profile
+from aiorch.compress.ollama_client import OllamaError, canonical_ollama_tag
+from aiorch.compress.service import (
+    make_client as _service_make_client,
+)
+from aiorch.compress.service import (
+    make_embed_runtime,
+    resolve_active_profile,
+)
+from aiorch.config import GlobalConfig, load_global_config, resolve_embed_runtime
 from aiorch.state import gitinfo
 from aiorch.state.store import LOCAL_DIR, context_dir
 from aiorch.telemetry.db import open_sqlite, record_cache_hit
+
+make_client = _service_make_client
+_DEFAULT_MAKE_CLIENT = make_client
 
 CACHE_SCHEMA_VERSION = 2
 _CACHE_DDL_STATEMENTS: tuple[str, ...] = (
@@ -78,8 +89,8 @@ def cache_db_path(root: Path) -> Path:
 
 
 def prefix_scheme_for_model(model: str) -> str:
-    """Return prompt-prefix scheme identifier for an embedding model tag."""
-    low = canonical_ollama_tag(model).lower()
+    """Return prompt-prefix scheme identifier for an embedding model ID."""
+    low = model.strip().lower()
     if "nomic-embed" in low:
         return "nomic"
     if "mxbai-embed" in low:
@@ -173,9 +184,73 @@ def _current_sha(root: Path, head_sha: str | None) -> str:
     return ""
 
 
-def _safe_embed_profile(root: Path) -> tuple[str, int | None]:
-    _, profile, _ = resolve_active_profile(root)
+def _safe_embed_profile(root: Path, cfg: GlobalConfig | None = None) -> tuple[str, int | None]:
+    _, profile, _ = resolve_active_profile(root, global_cfg=cfg)
     return profile.embed_model, profile.embed_num_gpu
+
+
+def _safe_embed_identity(root: Path, cfg: GlobalConfig | None = None) -> tuple[str, str, int | None, str, str]:
+    """Return `(raw_model, canon_model, num_gpu, scheme, eff_backend)`, or `'exact_only'` when disabled."""
+    active_cfg = cfg or load_global_config()
+    spec = resolve_embed_runtime(active_cfg)
+    if spec is None:
+        return "", "exact_only", None, "exact_only", "none"
+    eff_backend, _, _ = spec
+    raw_model, num_gpu = _safe_embed_profile(root, active_cfg)
+    canon_model = canonical_model_id(raw_model, eff_backend)
+    return raw_model, canon_model, num_gpu, prefix_scheme_for_model(canon_model), eff_backend
+
+
+def _resolve_embed_client(
+    client: LocalRuntime | None,
+    cfg: GlobalConfig,
+) -> tuple[str, LocalRuntime, bool] | None:
+    if client is not None:
+        caps = getattr(client, "capabilities", None)
+        spec = resolve_embed_runtime(cfg)
+        eff_backend = getattr(caps, "backend", None) or (spec[0] if spec is not None else "ollama")
+        return str(eff_backend), client, False
+    if make_client is not _DEFAULT_MAKE_CLIENT:
+        patched = make_client()
+        if patched is None:
+            return None
+        caps = getattr(patched, "capabilities", None)
+        return str(getattr(caps, "backend", "ollama")), patched, True
+    built = make_embed_runtime(cfg)
+    if built is None:
+        return None
+    eff_backend, active = built
+    return eff_backend, active, True
+
+
+def _try_embed_text(
+    root: Path,
+    text: str,
+    *,
+    is_query: bool,
+    client: LocalRuntime | None = None,
+    cfg: GlobalConfig | None = None,
+) -> tuple[list[float], str, str] | None:
+    active_cfg = cfg or load_global_config()
+    resolved = _resolve_embed_client(client, active_cfg)
+    if resolved is None:
+        return None
+    eff_backend, active_client, owns_client = resolved
+    raw_model, num_gpu = _safe_embed_profile(root, active_cfg)
+    try:
+        effective_model = raw_model
+        if eff_backend == "openai_compat":
+            ensure_fn = getattr(active_client, "ensure_model", None)
+            if callable(ensure_fn):
+                effective_model = ensure_fn(raw_model) or raw_model
+        canon_model = canonical_model_id(effective_model, eff_backend)
+        scheme = prefix_scheme_for_model(canon_model)
+        formatted = format_embed_input(text, model=canon_model, is_query=is_query)
+        vectors = active_client.embed(model=effective_model, inputs=formatted, num_gpu=num_gpu)
+    finally:
+        if owns_client:
+            active_client.close()
+    return vectors[0], canon_model, scheme
 
 
 def _embed_text(
@@ -183,24 +258,12 @@ def _embed_text(
     text: str,
     *,
     is_query: bool,
-    client: OllamaClient | None = None,
+    client: LocalRuntime | None = None,
 ) -> tuple[list[float], str, str]:
-    embed_model, num_gpu = _safe_embed_profile(root)
-    canon_model = canonical_ollama_tag(embed_model)
-    scheme = prefix_scheme_for_model(canon_model)
-    formatted = format_embed_input(text, model=canon_model, is_query=is_query)
-    owns_client = client is None
-    active_client = client or make_client()
-    try:
-        vectors = active_client.embed(
-            model=embed_model,
-            inputs=formatted,
-            num_gpu=num_gpu,
-        )
-    finally:
-        if owns_client:
-            active_client.close()
-    return vectors[0], canon_model, scheme
+    embedded = _try_embed_text(root, text, is_query=is_query, client=client)
+    if embedded is None:
+        raise OllamaError("Local embedding runtime is disabled.")
+    return embedded
 
 
 def store_qa(
@@ -210,14 +273,20 @@ def store_qa(
     *,
     namespace: str = "repo-qa",
     head_sha: str | None = None,
-    client: OllamaClient | None = None,
+    client: LocalRuntime | None = None,
 ) -> int:
     """Embed and store a Q&A pair scoped to HEAD, model, and prefix_scheme, with bounded pruning."""
     q_clean = question.strip()
     a_clean = answer.strip()
     if not q_clean or not a_clean:
         raise ValueError("Both 'question' and 'answer' must be non-empty.")
-    vec, canon_model, scheme = _embed_text(root, q_clean, is_query=False, client=client)
+    embedded = _try_embed_text(root, q_clean, is_query=False, client=client)
+    if embedded is None:
+        vec: list[float] = []
+        canon_model = "exact_only"
+        scheme = "exact_only"
+    else:
+        vec, canon_model, scheme = embedded
     sha = _current_sha(root, head_sha)
     tokens_est = estimate_tokens(q_clean) + estimate_tokens(a_clean)
     now = datetime.now(UTC)
@@ -276,6 +345,21 @@ def _record_and_return_match(
     )
 
 
+def _best_semantic_match(
+    vec_rows: list[sqlite3.Row],
+    q_vec: list[float],
+    threshold: float,
+) -> tuple[float, sqlite3.Row] | None:
+    best: tuple[float, sqlite3.Row] | None = None
+    for row in vec_rows:
+        score = _cosine(q_vec, _unpack_vec(row["embedding"]))
+        if best is None or score > best[0]:
+            best = (score, row)
+    if best is None or best[0] < threshold:
+        return None
+    return best
+
+
 def lookup_qa(
     root: Path,
     question: str,
@@ -283,7 +367,7 @@ def lookup_qa(
     threshold: float = DEFAULT_CACHE_THRESHOLD,
     namespace: str = "repo-qa",
     head_sha: str | None = None,
-    client: OllamaClient | None = None,
+    client: LocalRuntime | None = None,
 ) -> CacheMatch | None:
     """Return normalized exact or partitioned cosine match for ``question``, failing open offline."""
     if not cache_db_path(root).exists():
@@ -307,9 +391,12 @@ def lookup_qa(
             return _record_and_return_match(root, row, 1.0, sha, match_type="exact")
 
     try:
-        q_vec, canon_model, scheme = _embed_text(root, q_clean, is_query=True, client=client)
+        embedded = _try_embed_text(root, q_clean, is_query=True, client=client)
     except OllamaError:
         return None
+    if embedded is None:
+        return None
+    q_vec, canon_model, scheme = embedded
 
     with _connect_cache(root) as conn:
         vec_rows = conn.execute(
@@ -320,23 +407,18 @@ def lookup_qa(
             (namespace, sha, canon_model, len(q_vec), scheme),
         ).fetchall()
 
-    best: tuple[float, sqlite3.Row] | None = None
-    for row in vec_rows:
-        score = _cosine(q_vec, _unpack_vec(row["embedding"]))
-        if best is None or score > best[0]:
-            best = (score, row)
-    if best is None or best[0] < threshold:
+    best = _best_semantic_match(vec_rows, q_vec, threshold)
+    if best is None:
         return None
 
     best_score, match_row = best
     return _record_and_return_match(root, match_row, best_score, sha, match_type="semantic")
 
 
-def cache_stats(root: Path) -> dict[str, object]:
+def cache_stats(root: Path, *, cfg: GlobalConfig | None = None) -> dict[str, object]:
     sha = _current_sha(root, None)
-    raw_model, _ = _safe_embed_profile(root)
-    active_model = canonical_ollama_tag(raw_model)
-    scheme = prefix_scheme_for_model(active_model)
+    active_cfg = cfg or load_global_config()
+    _, active_model, _, scheme, _ = _safe_embed_identity(root, active_cfg)
     if not cache_db_path(root).exists():
         return {
             "entries": 0,
@@ -390,6 +472,7 @@ def clear_cache(
     namespace: str | None = None,
     stale_only: bool = False,
     model: str | None = None,
+    cfg: GlobalConfig | None = None,
 ) -> int:
     if not cache_db_path(root).exists():
         return 0
@@ -406,7 +489,13 @@ def clear_cache(
         params.append(namespace)
     if model:
         clauses.append("model = ?")
-        params.append(canonical_ollama_tag(model))
+        if model == "exact_only":
+            params.append("exact_only")
+        else:
+            active_cfg = cfg or load_global_config()
+            spec = resolve_embed_runtime(active_cfg)
+            eff_backend = spec[0] if spec is not None else active_cfg.local_runtime.backend
+            params.append(canonical_model_id(model, "ollama" if eff_backend == "none" else eff_backend))
     where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
     with _connect_cache(root) as conn:
         cur = conn.execute(f"DELETE FROM qa_cache{where_sql}", tuple(params))

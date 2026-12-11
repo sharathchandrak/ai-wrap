@@ -15,7 +15,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from aiorch.compress.ollama_client import OllamaError
-from aiorch.config import ConfigError
+from aiorch.config import ConfigError, load_global_config, resolve_runtime_url, save_local_runtime
 from aiorch.state.brief import build_handoff_prompt
 from aiorch.state.context_budget import DEFAULT_CONTEXT_WINDOW, analyze_context_budget
 from aiorch.state.ide_sync import ensure_default_shims
@@ -403,7 +403,7 @@ def resume_cmd(
 
 
 models_app = typer.Typer(
-    help="Inspect and switch local Ollama models.",
+    help="Inspect and configure local runtime endpoints and models.",
     no_args_is_help=False,
 )
 
@@ -418,10 +418,21 @@ def _emit_models_error(exc: Exception, *, as_json: bool) -> NoReturn:
 
 def _render_models_inventory(inv: dict[str, object]) -> None:
     cfg = dict(inv.get("configured") or {})  # type: ignore[arg-type]
-    status_line = "reachable" if inv.get("reachable") else f"offline ({inv.get('error') or 'skipped'})"
+    backend = str(inv.get("backend") or "ollama")
+    endpoint = str(inv.get("base_url") or inv.get("ollama_base_url") or "(disabled)")
+    embed_backend = str(inv.get("embed_backend") or "disabled")
+    embed_url = str(inv.get("embed_base_url") or "")
+    embed_desc = embed_backend if not embed_url else f"{embed_backend} ({embed_url})"
+    if backend == "none":
+        status_line = "disabled"
+    elif inv.get("reachable"):
+        status_line = "reachable"
+    else:
+        status_line = f"offline ({inv.get('error') or 'skipped'})"
     console.print(
         f"[bold]Profile:[/bold] {inv['active_profile']} ({inv['profile_source']})"
-        f" | [bold]Ollama:[/bold] {inv['ollama_base_url']} ({status_line})"
+        f" | [bold]Backend:[/bold] {backend} | [bold]URL:[/bold] {endpoint} ({status_line})"
+        f" | [bold]Embed:[/bold] {embed_desc}"
     )
     table = Table(show_header=True, header_style="bold")
     table.add_column("Role")
@@ -488,6 +499,54 @@ def models_set_cmd(
     console.print(f"[green]Updated profile {res['profile']}:[/green] {updated_items}")
     if res.get("cache_notice"):
         console.print(f"[yellow]{res['cache_notice']}[/yellow]")
+
+
+@models_app.command("runtime")
+def models_runtime_cmd(
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    backend: str | None = typer.Option(None, "--backend", help="ollama | openai_compat | none"),
+    url: str | None = typer.Option(None, "--url", help="Base URL for openai_compat runtime ('' to clear)."),
+    api_key_env: str | None = typer.Option(None, "--api-key-env", help="Env var name for bearer token ('' to clear)."),
+    embed_backend: str | None = typer.Option(None, "--embed-backend", help="same | ollama | openai_compat | disabled"),
+    embed_url: str | None = typer.Option(None, "--embed-url", help="Split embedding base URL ('' to clear)."),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON for scripting."),
+) -> None:
+    """Show or update `[local_runtime]` backend, endpoints, and split embedding settings."""
+    del path
+    mutating = any(v is not None for v in (backend, url, api_key_env, embed_backend, embed_url))
+    try:
+        if mutating:
+            save_local_runtime(
+                backend=backend,
+                base_url=url,
+                api_key_env=api_key_env,
+                embed_backend=embed_backend,
+                embed_base_url=embed_url,
+            )
+        cfg = load_global_config()
+    except ConfigError as exc:
+        _emit_models_error(exc, as_json=as_json)
+
+    lr = cfg.local_runtime
+    payload: dict[str, object] = {
+        "backend": lr.backend,
+        "base_url": resolve_runtime_url(cfg),
+        "api_key_env": lr.api_key_env,
+        "embed_backend": lr.embed_backend,
+        "embed_base_url": lr.embed_base_url,
+    }
+    if mutating:
+        payload = {"ok": True, **payload}
+    if as_json:
+        print(json.dumps(payload, indent=2))
+        return
+    prefix = "[green]Updated local_runtime:[/green] " if mutating else ""
+    console.print(
+        f"{prefix}backend={payload['backend']} | url={payload['base_url'] or '(disabled)'}"
+        f" | api_key_env={payload['api_key_env'] or '(none)'}"
+        f" | embed_backend={payload['embed_backend']}"
+        f" | embed_base_url={payload['embed_base_url'] or '(inherit)'}"
+    )
 
 
 def register_monitor_commands(app: typer.Typer, _console: Console) -> None:

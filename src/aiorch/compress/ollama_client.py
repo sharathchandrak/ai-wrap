@@ -16,7 +16,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -60,6 +60,48 @@ def canonical_ollama_tag(model: str) -> str:
     return clean
 
 
+def canonical_model_id(model: str, backend: str = "ollama") -> str:
+    """Canonicalize a model ID for the active backend ('ollama' appends ':latest' when untagged)."""
+    clean = model.strip()
+    if not clean:
+        return ""
+    if backend == "ollama":
+        return canonical_ollama_tag(clean)
+    return clean
+
+
+@dataclass(frozen=True)
+class BackendCapabilities:
+    """Capabilities advertised by a local inference runtime."""
+
+    backend: Literal["ollama", "openai_compat", "none"]
+    can_pull: bool
+    can_inspect_loaded: bool
+    can_switch_model: bool
+    can_switch_embed: bool
+    can_embed: bool
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "backend": self.backend,
+            "can_pull": self.can_pull,
+            "can_inspect_loaded": self.can_inspect_loaded,
+            "can_switch_model": self.can_switch_model,
+            "can_switch_embed": self.can_switch_embed,
+            "can_embed": self.can_embed,
+        }
+
+
+OLLAMA_CAPABILITIES = BackendCapabilities(
+    backend="ollama",
+    can_pull=True,
+    can_inspect_loaded=True,
+    can_switch_model=True,
+    can_switch_embed=True,
+    can_embed=True,
+)
+
+
 @dataclass
 class ChatResult:
     content: str
@@ -92,6 +134,11 @@ class OllamaClient:
             timeout=httpx.Timeout(read_timeout, connect=connect_timeout),
             transport=transport,
         )
+
+    @property
+    def capabilities(self) -> BackendCapabilities:
+        """Return runtime capability flags for Ollama."""
+        return OLLAMA_CAPABILITIES
 
     def close(self) -> None:
         self._client.close()
@@ -147,11 +194,12 @@ class OllamaClient:
             {str(m["name"]) for m in models if isinstance(m, dict) and isinstance(m.get("name"), str) and m.get("name")}
         )
 
-    def ensure_model(self, model: str) -> None:
+    def ensure_model(self, model: str) -> str:
         canon = canonical_ollama_tag(model)
         names = {canonical_ollama_tag(name) for name in self.list_models()}
         if canon not in names:
             raise ModelNotFoundError(f"Model '{model}' is not pulled on {self.base_url}. Run: ollama pull {model}")
+        return canon
 
     def pull_model(
         self,
@@ -373,15 +421,15 @@ class OllamaClient:
         return [_validate_float_vec(vec) for vec in embeddings]
 
 
-def _validate_float_vec(vec: object) -> list[float]:
+def _validate_float_vec(vec: object, *, source: str = "Ollama /api/embed") -> list[float]:
     if not isinstance(vec, list) or not vec:
-        raise OllamaError("Ollama /api/embed returned an invalid or empty vector.")
+        raise OllamaError(f"{source} returned an invalid or empty vector.")
     out: list[float] = []
     for item in vec:
         if isinstance(item, bool) or not isinstance(item, (int, float)):
-            raise OllamaError("Ollama /api/embed returned a non-numeric vector element.")
+            raise OllamaError(f"{source} returned a non-numeric vector element.")
         val = float(item)
         if not math.isfinite(val):
-            raise OllamaError("Ollama /api/embed returned a non-finite vector element.")
+            raise OllamaError(f"{source} returned a non-finite vector element.")
         out.append(val)
     return out

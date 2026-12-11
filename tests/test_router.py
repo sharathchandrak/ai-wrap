@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import httpx
 import pytest
 
-from aiorch.config import GlobalConfig, ModelProfile, ProviderConfig, RoutingConfig
+from aiorch.compress.backend import OpenAICompatBackend
+from aiorch.config import GlobalConfig, LocalRuntimeConfig, ModelProfile, ProviderConfig, RoutingConfig
 from aiorch.router.rules import (
     RoutingError,
     build_chain,
@@ -134,3 +136,40 @@ def test_resident_aware_triage_6gb_avoids_vram_swap(monkeypatch: pytest.MonkeyPa
     tier, reason = triage(_payload("ambiguous"), tmp_path, global_cfg=cfg)
     assert tier == "local"
     assert seen_models == ["qwen2.5-coder:1.5b"]
+
+
+def test_triage_disabled_and_openai_compat_and_chain_without_local(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_none = GlobalConfig(local_runtime=LocalRuntimeConfig(backend="none"))
+    assert triage(_payload("ambiguous"), tmp_path, global_cfg=cfg_none) == (
+        "cloud",
+        "triage-disabled-no-local-backend",
+    )
+
+    def oai_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "llama-triage.gguf"}]})
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/json"},
+            json={"choices": [{"message": {"content": json.dumps({"tier": "local", "reason": "ok"})}}]},
+        )
+
+    cfg_oai = GlobalConfig(
+        local_runtime=LocalRuntimeConfig(backend="openai_compat", base_url="http://127.0.0.1:8080"),
+        default_profile="6gb",
+        profiles={"6gb": ModelProfile(router="llama-triage.gguf", max_loaded_models=1)},
+    )
+    monkeypatch.setattr(
+        "aiorch.router.triage.make_runtime",
+        lambda *_a, **_kw: OpenAICompatBackend("http://127.0.0.1:8080", transport=httpx.MockTransport(oai_handler)),
+    )
+    assert triage(_payload("ambiguous"), tmp_path, global_cfg=cfg_oai) == ("local", "triage:ok")
+
+    providers = {"claude": ProviderConfig(adapter="anthropic", priority=1)}
+    routing = RoutingConfig(local_fallback=True)
+    assert build_chain("local", providers, routing, adapters={"claude": object()}) == ["claude"]
+    assert build_chain("cloud", providers, routing, adapters={"claude": object()}) == ["claude"]
+    with pytest.raises(RoutingError, match="@local requested"):
+        resolve_forced("local", providers, {"claude": object()})

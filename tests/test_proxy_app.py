@@ -7,7 +7,14 @@ from pathlib import Path
 import httpx
 from fastapi.testclient import TestClient
 
-from aiorch.config import GlobalConfig, ProviderConfig, save_profile_selection, write_global_config
+from aiorch.config import (
+    GlobalConfig,
+    LocalRuntimeConfig,
+    ProviderConfig,
+    save_local_runtime,
+    save_profile_selection,
+    write_global_config,
+)
 from aiorch.proxy.adapters.factory import build_adapters
 from aiorch.proxy.app import create_app
 from aiorch.state.store import init_context, load_state, save_state
@@ -343,3 +350,85 @@ def test_api_status_mtime_reload_and_profile_override(tmp_path: Path) -> None:
     res_fixed = fixed_client.get("/api/status").json()
     assert res_fixed["preset"] == "max_quality"
     assert set(res_fixed["providers"]) == {"claude", "gemini", "local"}
+
+
+def test_build_adapters_and_deterministic_none_and_hot_reload(tmp_path: Path, monkeypatch) -> None:
+    from aiorch.compress.diff_compressor import run_diff_compression
+
+    monkeypatch.setenv("LOCAL_KEY", "tok-123")
+    cfg_none = GlobalConfig(local_runtime=LocalRuntimeConfig(backend="none"))
+    assert build_adapters(cfg_none) == {}
+
+    cfg_oai = GlobalConfig(
+        local_runtime=LocalRuntimeConfig(
+            backend="openai_compat",
+            base_url="http://127.0.0.1:8080",
+            api_key_env="LOCAL_KEY",
+        ),
+        providers={
+            "custom": ProviderConfig(
+                adapter="openai_compat",
+                base_url="http://127.0.0.1:8090",
+                model="custom-m",
+                api_key_env="LOCAL_KEY",
+            )
+        },
+    )
+    built = build_adapters(cfg_oai)
+    assert set(built) == {"local", "custom"}
+    assert built["local"]._client.base_url == httpx.URL("http://127.0.0.1:8080/v1/")
+    assert built["local"]._client.headers["authorization"] == "Bearer tok-123"
+    assert built["custom"]._client.base_url == httpx.URL("http://127.0.0.1:8090/v1/")
+    for ad in built.values():
+        ad.close()
+
+    init_context(tmp_path)
+    save_local_runtime(backend="none")
+    diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n" + "".join(
+        f"@@ -{i},1 +{i},2 @@\n+x_{i} = {i}\n" for i in range(1, 35)
+    )
+    monkeypatch.setattr("aiorch.compress.diff_compressor.collect_diff", lambda *_a, **_kw: diff)
+    outcome = run_diff_compression(tmp_path)
+    assert outcome.model == "deterministic"
+    assert any("backend is disabled ('none')" in note for note in outcome.notes)
+
+    # Hot-reload transitions: none -> openai_compat -> ollama -> none, retiring replaced adapters safely
+    write_global_config(overwrite=True)
+    app = create_app(tmp_path)
+    closed_ids: list[int] = []
+
+    def spy_close(adapter) -> None:
+        orig_close = adapter.close
+
+        def _wrapped() -> None:
+            closed_ids.append(id(adapter))
+            orig_close()
+
+        adapter.close = _wrapped
+
+    with TestClient(app, base_url="http://127.0.0.1:8787") as client:
+        first_local = app.state.adapters["local"]
+        spy_close(first_local)
+        save_local_runtime(backend="openai_compat", base_url="http://127.0.0.1:8080")
+        assert client.get("/api/status").status_code == 200
+        second_local = app.state.adapters["local"]
+        assert second_local is not first_local
+        assert id(first_local) not in closed_ids  # retired adapter stays open until lifespan exit
+        spy_close(second_local)
+
+        save_local_runtime(backend="none")
+        # Chat ingress triggers hot-reload too; with no cloud providers and backend=none -> 400 routing_error
+        resp = client.post(
+            "/v1/chat/completions",
+            json={"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert resp.status_code == 400
+        assert "local" not in app.state.adapters
+        assert id(second_local) not in closed_ids
+
+        save_local_runtime(backend="ollama")
+        assert client.get("/api/status").status_code == 200
+        assert "local" in app.state.adapters
+
+    assert id(first_local) in closed_ids
+    assert id(second_local) in closed_ids

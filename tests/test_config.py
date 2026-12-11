@@ -12,16 +12,26 @@ import pytest
 from aiorch.config import (
     ConfigError,
     GlobalConfig,
+    LocalRuntimeConfig,
     OllamaConfig,
     ProviderConfig,
     _format_toml_value,
+    _normalize_host_and_port,
+    _validate_base_url,
+    api_key_for,
+    credentials_path,
     file_lock,
     global_config_path,
     is_local_adapter,
+    load_credentials,
     load_global_config,
     load_repo_config,
     local_provider_names,
+    normalize_openai_v1_url,
+    resolve_embed_runtime,
     resolve_ollama_url,
+    resolve_runtime_url,
+    save_local_runtime,
     save_profile_selection,
     set_global_preset,
     write_global_config,
@@ -191,3 +201,150 @@ def test_config_locking_concurrent_and_windows_retry(tmp_path: Path, monkeypatch
     with pytest.raises(TimeoutError):
         with file_lock(tmp_path / "timeout.lock", timeout_s=0.1):
             pass
+
+
+def test_url_validation_normalization_and_local_adapters() -> None:
+    assert _normalize_host_and_port("", default_port=None) is None
+    assert _normalize_host_and_port("http://[::1", default_port=None) is None
+    assert _normalize_host_and_port("ftp://127.0.0.1:8080", default_port=None) is None
+    assert _normalize_host_and_port("http://user:pw@127.0.0.1:8080", default_port=None) is None
+    assert _normalize_host_and_port("http://127.0.0.1:8080?x=1", default_port=None) is None
+    assert _normalize_host_and_port("http://127.0.0.1:8080#frag", default_port=None) is None
+    assert _normalize_host_and_port("http://0.0.0.0:8080/v1/", default_port=None) == "http://localhost:8080/v1"
+    assert _normalize_host_and_port("http://[::]:8080", default_port=None) == "http://localhost:8080"
+    assert _normalize_host_and_port("http://[::1]", default_port=11434) == "http://[::1]:11434"
+
+    with pytest.raises(ConfigError, match="Invalid runtime base_url"):
+        _validate_base_url("not a url")
+    assert normalize_openai_v1_url("http://127.0.0.1:8080/") == "http://127.0.0.1:8080/v1"
+    assert normalize_openai_v1_url("http://127.0.0.1:8080/v1/") == "http://127.0.0.1:8080/v1"
+    assert normalize_openai_v1_url("http://127.0.0.1:8080/custom/v1") == "http://127.0.0.1:8080/custom/v1"
+    assert normalize_openai_v1_url("http://127.0.0.1:8080/custom") == "http://127.0.0.1:8080/custom/v1"
+
+    assert is_local_adapter("ollama") is True
+    assert is_local_adapter("openai_compat") is True
+    assert is_local_adapter("anthropic") is False
+    cfg_names = GlobalConfig(
+        providers={
+            "llamacpp": ProviderConfig(adapter="openai_compat"),
+            "cloud": ProviderConfig(adapter="gemini"),
+        }
+    )
+    assert local_provider_names(cfg_names) == {"local", "llamacpp"}
+
+
+def test_local_runtime_config_resolution_and_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    rt = LocalRuntimeConfig(
+        backend="openai_compat",
+        base_url=" http://0.0.0.0:8080/ ",
+        api_key_env=" LOCAL_TOKEN ",
+        embed_backend="openai_compat",
+        embed_base_url="http://127.0.0.1:8081/v1/",
+    )
+    assert rt.base_url == "http://localhost:8080"
+    assert rt.embed_base_url == "http://127.0.0.1:8081/v1"
+    assert rt.api_key_env == "LOCAL_TOKEN"
+
+    rt_empty = LocalRuntimeConfig()
+    assert rt_empty.base_url == "" and rt_empty.embed_base_url == ""
+
+    with pytest.raises(ValueError, match="Invalid env var name"):
+        LocalRuntimeConfig(api_key_env="sk-live-secret")
+
+    assert resolve_runtime_url(None, {}) == "http://localhost:11434"
+    assert resolve_runtime_url(GlobalConfig(local_runtime=LocalRuntimeConfig(backend="none"))) == ""
+    assert (
+        resolve_runtime_url(GlobalConfig(local_runtime=LocalRuntimeConfig(backend="openai_compat")))
+        == "http://127.0.0.1:8080"
+    )
+    assert (
+        resolve_runtime_url(
+            GlobalConfig(local_runtime=LocalRuntimeConfig(backend="openai_compat", base_url="http://127.0.0.1:9000"))
+        )
+        == "http://127.0.0.1:9000"
+    )
+
+    assert resolve_embed_runtime(GlobalConfig(local_runtime=LocalRuntimeConfig(embed_backend="disabled"))) is None
+    assert (
+        resolve_embed_runtime(GlobalConfig(local_runtime=LocalRuntimeConfig(backend="none", embed_backend="same")))
+        is None
+    )
+    assert resolve_embed_runtime(
+        GlobalConfig(local_runtime=LocalRuntimeConfig(backend="none", embed_backend="ollama")), {}
+    ) == ("ollama", "http://localhost:11434", "")
+    assert resolve_embed_runtime(
+        GlobalConfig(
+            local_runtime=LocalRuntimeConfig(
+                backend="openai_compat",
+                base_url="http://127.0.0.1:8080",
+                api_key_env="LOCAL_KEY",
+                embed_backend="same",
+            )
+        )
+    ) == ("openai_compat", "http://127.0.0.1:8080", "LOCAL_KEY")
+    assert resolve_embed_runtime(
+        GlobalConfig(
+            local_runtime=LocalRuntimeConfig(
+                backend="openai_compat",
+                base_url="http://127.0.0.1:8080",
+                api_key_env="LOCAL_KEY",
+                embed_backend="openai_compat",
+                embed_base_url="http://127.0.0.1:8081",
+            )
+        )
+    ) == ("openai_compat", "http://127.0.0.1:8081", "")
+    assert resolve_embed_runtime(
+        GlobalConfig(local_runtime=LocalRuntimeConfig(backend="ollama", embed_backend="openai_compat"))
+    ) == ("openai_compat", "http://127.0.0.1:8080", "")
+
+    assert load_credentials() == {}
+    cred_file = credentials_path()
+    cred_file.parent.mkdir(parents=True, exist_ok=True)
+    cred_file.write_text(
+        "# comment\n\nINVALID\nEMPTY=\n=no_key\nFOO = \"from_file\"\nBAR='bar_val'\n", encoding="utf-8"
+    )
+    assert load_credentials() == {"FOO": "from_file", "BAR": "bar_val"}
+    assert api_key_for("   ") is None
+    assert api_key_for("FOO") == "from_file"
+    monkeypatch.setenv("FOO", "from_env")
+    assert api_key_for("FOO") == "from_env"
+    assert api_key_for("MISSING") is None
+
+
+def test_save_local_runtime_round_trip_and_guards() -> None:
+    path = save_local_runtime(
+        backend="openai_compat",
+        base_url="http://127.0.0.1:8080/",
+        api_key_env="LLAMA_API_KEY",
+        embed_backend="ollama",
+        embed_base_url="http://127.0.0.1:11434",
+    )
+    cfg = load_global_config()
+    assert cfg.local_runtime.backend == "openai_compat"
+    assert cfg.local_runtime.base_url == "http://127.0.0.1:8080"
+    assert cfg.local_runtime.api_key_env == "LLAMA_API_KEY"
+    assert cfg.local_runtime.embed_backend == "ollama"
+    assert cfg.local_runtime.embed_base_url == "http://127.0.0.1:11434"
+
+    # No-op save keeps file intact; switching away from openai_compat clears base_url
+    save_local_runtime()
+    save_local_runtime(backend="ollama", embed_base_url="")
+    cfg2 = load_global_config()
+    assert cfg2.local_runtime.backend == "ollama"
+    assert cfg2.local_runtime.base_url == ""
+    assert cfg2.local_runtime.embed_base_url == ""
+
+    with pytest.raises(ConfigError, match="Unknown local_runtime backend"):
+        save_local_runtime(backend="vllm")
+    with pytest.raises(ConfigError, match="Unknown embed_backend"):
+        save_local_runtime(embed_backend="bad")
+    with pytest.raises(ConfigError, match="applies only when backend is 'openai_compat'"):
+        save_local_runtime(backend="ollama", base_url="http://127.0.0.1:8080")
+    with pytest.raises(ConfigError, match="Invalid env var name"):
+        save_local_runtime(api_key_env="bad env")
+    with pytest.raises(ConfigError, match="cannot be set when embeddings are disabled"):
+        save_local_runtime(backend="none", embed_backend="disabled", embed_base_url="http://127.0.0.1:8081")
+
+    path.write_text("broken = [", encoding="utf-8")
+    with pytest.raises(ConfigError, match="Invalid global config"):
+        save_local_runtime(backend="none")

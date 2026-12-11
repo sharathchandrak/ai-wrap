@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from aiorch.config import load_global_config
+from aiorch.config import GlobalConfig, LocalRuntimeConfig, load_global_config
 from aiorch.telemetry.db import get_cooldown, set_cooldown
 from tests.test_proxy_app import _cfg, _client, _ok_json
 
@@ -59,3 +59,17 @@ def test_dashboard_emits_per_request_nonced_csp_and_no_store(tmp_path: Path) -> 
     assert nonce1 != nonce2
     assert f'<script nonce="{nonce1}">' in first.text
     assert "__CSP_NONCE__" not in first.text
+
+
+def test_dashboard_and_status_expose_local_runtime_fields(tmp_path: Path) -> None:
+    cfg = GlobalConfig(local_runtime=LocalRuntimeConfig(backend="none", embed_backend="disabled"))
+    client, _ = _client(tmp_path, {}, cfg)
+    status = client.get("/api/status").json()
+    assert status["models"]["backend"] == "none"
+    assert status["models"]["base_url"] == ""
+    assert status["models"]["embed_backend"] == "disabled"
+    assert status["models"]["capabilities"]["can_embed"] is False
+    assert "local" not in status["providers"]
+
+    page = client.get("/dashboard").text
+    assert "m.backend" in page and "m.embed_backend" in page

@@ -24,17 +24,20 @@ import tomllib
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse, urlunparse
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 CONTEXT_DIR = ".ai-context"
 GLOBAL_ENV_VAR = "AI_WRAP_HOME"
 
 _PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,127}$")
+_ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 _GLOBAL_CFG_THREAD_LOCK = threading.Lock()
 _DEFAULT_OLLAMA_URL = "http://localhost:11434"
+_DEFAULT_OPENAI_COMPAT_URL = "http://127.0.0.1:8080"
 _WILDCARD_HOSTS = {"", "0.0.0.0", "::"}
 
 
@@ -132,7 +135,7 @@ def _global_config_lock() -> Iterator[None]:
 
 def is_local_adapter(adapter: str) -> bool:
     """Return True when a configured provider adapter targets a zero-cost local runtime."""
-    return adapter == "ollama"
+    return adapter in {"ollama", "openai_compat"}
 
 
 def local_provider_names(cfg: GlobalConfig) -> set[str]:
@@ -140,8 +143,12 @@ def local_provider_names(cfg: GlobalConfig) -> set[str]:
     return {"local"} | {name for name, p in cfg.providers.items() if is_local_adapter(p.adapter)}
 
 
+def _has_control_or_space(raw: str) -> bool:
+    return not raw or any(ord(c) < 0x20 or c == "\x7f" or c.isspace() for c in raw)
+
+
 def _prepare_ollama_candidate(raw: str) -> tuple[str, bool] | None:
-    if not raw or any(ord(c) < 0x20 or c == "\x7f" or c.isspace() for c in raw):
+    if _has_control_or_space(raw):
         return None
     if "://" in raw:
         return (raw, True) if raw.startswith(("http://", "https://")) else None
@@ -150,6 +157,28 @@ def _prepare_ollama_candidate(raw: str) -> tuple[str, bool] | None:
     if raw.startswith("::") and not raw.startswith("["):
         return f"http://[{raw}]", False
     return f"http://{raw}", False
+
+
+def _normalize_host_and_port(candidate: str, *, default_port: int | None) -> str | None:
+    if _has_control_or_space(candidate):
+        return None
+    try:
+        parsed = urlparse(candidate)
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
+        return None
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return None
+    if parsed.query or parsed.fragment:
+        return None
+    hostname = parsed.hostname.lower()
+    mapped = "localhost" if hostname in _WILDCARD_HOSTS else hostname
+    host_part = f"[{mapped}]" if ":" in mapped else mapped
+    resolved_port = default_port if port is None else port
+    netloc = f"{host_part}:{resolved_port}" if resolved_port is not None else host_part
+    return urlunparse((parsed.scheme, netloc, parsed.path.rstrip("/"), "", "", ""))
 
 
 def resolve_ollama_url(cfg: GlobalConfig | None = None, env: Mapping[str, str] | None = None) -> str:
@@ -162,41 +191,55 @@ def resolve_ollama_url(cfg: GlobalConfig | None = None, env: Mapping[str, str] |
     if prepared is None:
         return _DEFAULT_OLLAMA_URL
     candidate, had_scheme = prepared
-    try:
-        parsed = urlparse(candidate)
-        port = parsed.port
-    except ValueError:
-        return _DEFAULT_OLLAMA_URL
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return _DEFAULT_OLLAMA_URL
-    hostname = (parsed.hostname or "").lower()
-    mapped = "localhost" if hostname in _WILDCARD_HOSTS else hostname
-    host_part = f"[{mapped}]" if ":" in mapped else mapped
-    if port is None and not had_scheme:
-        port = 11434
-    netloc = f"{host_part}:{port}" if port is not None else host_part
-    clean_path = parsed.path.rstrip("/")
-    return urlunparse((parsed.scheme, netloc, clean_path, "", "", ""))
+    normalized = _normalize_host_and_port(candidate, default_port=None if had_scheme else 11434)
+    return normalized or _DEFAULT_OLLAMA_URL
 
 
-def _validate_base_url(url: str) -> str:
+def _validate_base_url(url: str, *, label: str = "runtime base_url") -> str:
     clean = url.strip()
-    if not clean or any(ord(c) < 0x20 or c == "\x7f" or c.isspace() for c in clean):
-        raise ConfigError(f"Invalid Ollama base_url: {url!r}")
-    try:
-        parsed = urlparse(clean)
-        _ = parsed.port
-    except ValueError as exc:
-        raise ConfigError(f"Invalid Ollama base_url: {url!r}") from exc
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ConfigError(f"Ollama base_url must be a valid http(s) URL: {url!r}")
-    return clean.rstrip("/")
+    normalized = _normalize_host_and_port(clean, default_port=None)
+    if normalized is None:
+        raise ConfigError(f"Invalid {label}: {url!r}")
+    return normalized
+
+
+def normalize_openai_v1_url(url: str) -> str:
+    """Validate an OpenAI-compatible runtime URL and ensure it ends cleanly with `/v1`."""
+    clean = _validate_base_url(url, label="OpenAI-compatible base_url")
+    path = urlparse(clean).path.rstrip("/")
+    return clean if (path == "/v1" or path.endswith("/v1")) else f"{clean}/v1"
 
 
 class OllamaConfig(BaseModel):
     base_url: str = "http://localhost:11434"
     connect_timeout_s: float = 3.0  # short: fail fast on wrong Tailscale IP / stopped server
     read_timeout_s: float = 60.0  # max silence BETWEEN streamed chunks, not total wall time
+
+
+class LocalRuntimeConfig(BaseModel):
+    """Local LLM runtime selector (`ollama`, `openai_compat`, or `none`) plus optional split embed server."""
+
+    backend: Literal["ollama", "openai_compat", "none"] = "ollama"
+    base_url: str = ""
+    api_key_env: str = ""
+    embed_backend: Literal["same", "ollama", "openai_compat", "disabled"] = "same"
+    embed_base_url: str = ""
+
+    @model_validator(mode="after")
+    def _validate_runtime_fields(self) -> LocalRuntimeConfig:
+        if self.base_url.strip():
+            self.base_url = _validate_base_url(self.base_url, label="local_runtime.base_url")
+        else:
+            self.base_url = ""
+        if self.embed_base_url.strip():
+            self.embed_base_url = _validate_base_url(self.embed_base_url, label="local_runtime.embed_base_url")
+        else:
+            self.embed_base_url = ""
+        clean_env = self.api_key_env.strip()
+        if clean_env and not _ENV_VAR_NAME_RE.match(clean_env):
+            raise ValueError(f"Invalid env var name for local_runtime.api_key_env: {self.api_key_env!r}")
+        self.api_key_env = clean_env
+        return self
 
 
 class ModelProfile(BaseModel):
@@ -247,7 +290,7 @@ class RoutingConfig(BaseModel):
 
 
 class ProviderConfig(BaseModel):
-    adapter: str  # "anthropic" | "gemini" | "ollama"
+    adapter: str  # "anthropic" | "gemini" | "ollama" | "openai_compat"
     base_url: str = ""  # optional override of the adapter default
     model: str = ""
     api_key_env: str = ""  # defaults: ANTHROPIC_API_KEY / GEMINI_API_KEY / none
@@ -281,6 +324,7 @@ class DashboardConfig(BaseModel):
 class GlobalConfig(BaseModel):
     default_profile: str = "6gb"
     ollama: OllamaConfig = Field(default_factory=OllamaConfig)
+    local_runtime: LocalRuntimeConfig = Field(default_factory=LocalRuntimeConfig)
     profiles: dict[str, ModelProfile] = Field(default_factory=default_profiles)
     proxy: ProxyConfig = Field(default_factory=ProxyConfig)
     routing: RoutingConfig = Field(default_factory=RoutingConfig)
@@ -322,6 +366,14 @@ default_profile = "6gb"
 base_url = "http://localhost:11434"
 connect_timeout_s = 3
 read_timeout_s = 60  # inter-chunk silence cap (streaming), NOT total wall time
+
+# --- Optional local runtime override (`llama-server` / OpenAI-compat / none) ---
+# [local_runtime]
+# backend = "ollama"                # ollama | openai_compat | none
+# base_url = "http://127.0.0.1:8080"
+# api_key_env = ""                  # env var name only; set secret in credentials.env
+# embed_backend = "same"            # same | ollama | openai_compat | disabled
+# embed_base_url = ""               # optional split embedding endpoint URL
 
 # Profile for CPU-only machines or <4 GB VRAM
 [profiles.cpu]
@@ -414,6 +466,72 @@ def global_home() -> Path:
 
 def global_config_path() -> Path:
     return global_home() / "config.toml"
+
+
+def credentials_path() -> Path:
+    return global_home() / "credentials.env"
+
+
+def load_credentials() -> dict[str, str]:
+    path = credentials_path()
+    creds: dict[str, str] = {}
+    if not path.exists():
+        return creds
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        clean_val = value.strip().strip('"').strip("'")
+        if key.strip() and clean_val:
+            creds[key.strip()] = clean_val
+    return creds
+
+
+def api_key_for(env_name: str) -> str | None:
+    """Resolve one secret by env var name; real env wins over credentials.env. None if unset."""
+    clean = env_name.strip()
+    if not clean:
+        return None
+    val = os.environ.get(clean)
+    return val if val else load_credentials().get(clean)
+
+
+def resolve_runtime_url(cfg: GlobalConfig | None = None, env: Mapping[str, str] | None = None) -> str:
+    """Resolve the active local runtime chat endpoint URL (`''` when backend='none')."""
+    if cfg is None or cfg.local_runtime.backend == "ollama":
+        return resolve_ollama_url(cfg, env)
+    if cfg.local_runtime.backend == "openai_compat":
+        raw = cfg.local_runtime.base_url.strip()
+        return _validate_base_url(raw, label="local_runtime.base_url") if raw else _DEFAULT_OPENAI_COMPAT_URL
+    return ""
+
+
+def resolve_embed_runtime(
+    cfg: GlobalConfig | None = None,
+    env: Mapping[str, str] | None = None,
+) -> tuple[Literal["ollama", "openai_compat"], str, str] | None:
+    """Resolve `(effective_backend, url, api_key_env)` for local embeddings, or None if disabled."""
+    main_backend = cfg.local_runtime.backend if cfg is not None else "ollama"
+    eb = cfg.local_runtime.embed_backend if cfg is not None else "same"
+    if eb == "disabled" or (eb == "same" and main_backend == "none"):
+        return None
+    eff_backend: Literal["ollama", "openai_compat"] = main_backend if eb == "same" else eb  # type: ignore[assignment]
+    explicit_embed_url = cfg.local_runtime.embed_base_url.strip() if cfg is not None else ""
+    if explicit_embed_url:
+        url = _validate_base_url(explicit_embed_url, label="local_runtime.embed_base_url")
+    elif eff_backend == "ollama":
+        url = resolve_ollama_url(cfg, env)
+    elif eb == "same":
+        url = resolve_runtime_url(cfg, env)
+    else:
+        url = _DEFAULT_OPENAI_COMPAT_URL
+    key_env = (
+        cfg.local_runtime.api_key_env
+        if (cfg is not None and eff_backend == "openai_compat" and eb == "same" and not explicit_embed_url)
+        else ""
+    )
+    return eff_backend, url, key_env
 
 
 def load_global_config() -> GlobalConfig:
@@ -597,6 +715,102 @@ def save_profile_selection(
         if updates:
             text = _patch_toml_section(text, f"profiles.{clean_name}", updates)
         return _write_validated_global_toml(path, text, required_profile=clean_name if set_default else None)
+
+
+def _validated_url_pair(
+    raw: str | None,
+    *,
+    allowed: bool,
+    label: str,
+    disabled_msg: str,
+) -> str | None:
+    if raw is None:
+        return None
+    clean = raw.strip()
+    if clean and not allowed:
+        raise ConfigError(disabled_msg)
+    return _validate_base_url(clean, label=label) if clean else ""
+
+
+def _validate_runtime_updates(
+    cur: LocalRuntimeConfig,
+    *,
+    backend: str | None,
+    base_url: str | None,
+    api_key_env: str | None,
+    embed_backend: str | None,
+    embed_base_url: str | None,
+) -> dict[str, object]:
+    updates: dict[str, object] = {}
+    eff_backend = backend.strip() if backend is not None else cur.backend
+    if eff_backend not in ("ollama", "openai_compat", "none"):
+        raise ConfigError(f"Unknown local_runtime backend '{eff_backend}'. Choose from ollama, openai_compat, none.")
+    if backend is not None:
+        updates["backend"] = eff_backend
+
+    eff_eb = embed_backend.strip() if embed_backend is not None else cur.embed_backend
+    if eff_eb not in ("same", "ollama", "openai_compat", "disabled"):
+        raise ConfigError(f"Unknown embed_backend '{eff_eb}'. Choose from same, ollama, openai_compat, disabled.")
+    if embed_backend is not None:
+        updates["embed_backend"] = eff_eb
+
+    new_url = _validated_url_pair(
+        base_url,
+        allowed=(eff_backend == "openai_compat"),
+        label="local_runtime.base_url",
+        disabled_msg="local_runtime.base_url applies only when backend is 'openai_compat'.",
+    )
+    if new_url is not None:
+        updates["base_url"] = new_url
+    elif backend is not None and eff_backend != "openai_compat" and cur.base_url:
+        updates["base_url"] = ""
+
+    if api_key_env is not None:
+        clean_key = api_key_env.strip()
+        if clean_key and not _ENV_VAR_NAME_RE.match(clean_key):
+            raise ConfigError(f"Invalid env var name for local_runtime.api_key_env: {api_key_env!r}")
+        updates["api_key_env"] = clean_key
+
+    embed_enabled = not (eff_eb == "disabled" or (eff_eb == "same" and eff_backend == "none"))
+    new_eurl = _validated_url_pair(
+        embed_base_url,
+        allowed=embed_enabled,
+        label="local_runtime.embed_base_url",
+        disabled_msg="local_runtime.embed_base_url cannot be set when embeddings are disabled.",
+    )
+    if new_eurl is not None:
+        updates["embed_base_url"] = new_eurl
+    return updates
+
+
+def save_local_runtime(
+    *,
+    backend: str | None = None,
+    base_url: str | None = None,
+    api_key_env: str | None = None,
+    embed_backend: str | None = None,
+    embed_base_url: str | None = None,
+) -> Path:
+    """Persist `[local_runtime]` overrides atomically under global lock (CLI/TOML-only)."""
+    path = global_config_path()
+    with _global_config_lock():
+        if not path.exists():
+            _write_global_config_unlocked()
+        try:
+            text = path.read_text(encoding="utf-8")
+            cur_cfg = GlobalConfig.model_validate(tomllib.loads(text))
+        except (OSError, tomllib.TOMLDecodeError, ValidationError) as exc:
+            raise ConfigError(f"Invalid global config in {path}: {exc}") from exc
+        updates = _validate_runtime_updates(
+            cur_cfg.local_runtime,
+            backend=backend,
+            base_url=base_url,
+            api_key_env=api_key_env,
+            embed_backend=embed_backend,
+            embed_base_url=embed_base_url,
+        )
+        new_text = _patch_toml_section(text, "local_runtime", updates) if updates else text
+        return _write_validated_global_toml(path, new_text)
 
 
 def repo_config_path(repo_root: Path) -> Path:

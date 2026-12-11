@@ -206,3 +206,41 @@ def test_status_json_rich_escape_check_and_cache_cli(git_repo: Path) -> None:
 
     c_stale = runner.invoke(app, ["cache", "clear", "--path", str(git_repo), "--stale", "--model", "nomic-embed-text"])
     assert c_stale.exit_code == 0 and "Cleared 0" in c_stale.output
+
+    # `ai-wrap models runtime` read-only, updates, "" clear, dead-flag error, and plain `models` rendering
+    rt_read = runner.invoke(app, ["models", "runtime", "--path", str(git_repo), "--json"])
+    assert rt_read.exit_code == 0, rt_read.output
+    assert json.loads(rt_read.output)["backend"] == "ollama"
+
+    rt_set = runner.invoke(
+        app,
+        [
+            "models",
+            "runtime",
+            "--backend",
+            "openai_compat",
+            "--url",
+            "http://127.0.0.1:8080",
+            "--api-key-env",
+            "LLAMA_KEY",
+            "--embed-backend",
+            "disabled",
+            "--json",
+        ],
+    )
+    assert rt_set.exit_code == 0, rt_set.output
+    rt_set_data = json.loads(rt_set.output)
+    assert rt_set_data["ok"] is True and rt_set_data["backend"] == "openai_compat"
+    assert rt_set_data["api_key_env"] == "LLAMA_KEY" and rt_set_data["embed_backend"] == "disabled"
+
+    rt_clear = runner.invoke(app, ["models", "runtime", "--api-key-env", "", "--backend", "none"])
+    assert rt_clear.exit_code == 0, rt_clear.output
+    assert "Updated local_runtime:" in rt_clear.output and "backend=none" in rt_clear.output
+
+    m_plain = runner.invoke(app, ["models", "--path", str(git_repo), "--no-ollama"])
+    assert m_plain.exit_code == 0, m_plain.output
+    assert "Backend: none" in m_plain.output
+
+    rt_dead = runner.invoke(app, ["models", "runtime", "--backend", "none", "--url", "http://127.0.0.1:8080", "--json"])
+    assert rt_dead.exit_code == 1
+    assert json.loads(rt_dead.output)["ok"] is False

@@ -21,8 +21,9 @@ from aiorch.cache.semantic import (
     store_qa,
 )
 from aiorch.cli import app
+from aiorch.compress.backend import OpenAICompatBackend
 from aiorch.compress.ollama_client import ModelNotFoundError, OllamaClient, OllamaError, canonical_ollama_tag
-from aiorch.config import save_profile_selection
+from aiorch.config import save_local_runtime, save_profile_selection
 from aiorch.state.store import init_context
 from aiorch.status import roi_metrics
 from aiorch.telemetry.db import daily_savings, db_path
@@ -298,3 +299,68 @@ def test_partition_isolation_model_prefixes_and_pruning(git_repo: Path) -> None:
     assert cache_stats(git_repo)["stale_entries"] == 1
     assert clear_cache(git_repo, stale_only=True) == 1
     assert MAX_CACHE_ROWS == 500
+
+
+def test_exact_only_cache_when_embeddings_disabled(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    init_context(git_repo)
+    called = {"n": 0}
+    for cls_name in ("OllamaBackend", "OpenAICompatBackend"):
+        monkeypatch.setattr(
+            f"aiorch.compress.service.{cls_name}",
+            lambda *a, **kw: called.__setitem__("n", called["n"] + 1),
+        )
+
+    for mode in ({"backend": "none", "embed_backend": "same"}, {"backend": "ollama", "embed_backend": "disabled"}):
+        save_local_runtime(**mode)
+        row_id = store_qa(git_repo, "What is port?", "8787")
+        assert row_id > 0
+        stats = cache_stats(git_repo)
+        assert stats["active_model"] == "exact_only"
+        assert stats["prefix_scheme"] == "exact_only"
+
+        exact = lookup_qa(git_repo, "  what IS port?! ")
+        assert exact is not None and exact.match_type == "exact" and exact.answer == "8787"
+        assert lookup_qa(git_repo, "something completely different") is None
+        assert called["n"] == 0
+        assert clear_cache(git_repo, model="exact_only") >= 1
+
+
+def test_split_embed_no_token_leak_and_openai_compat_partition_alignment(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    init_context(git_repo)
+    monkeypatch.setenv("LOCAL_LLM_KEY", "secret-token")
+    save_local_runtime(
+        backend="openai_compat",
+        base_url="http://127.0.0.1:8080",
+        api_key_env="LOCAL_LLM_KEY",
+        embed_backend="openai_compat",
+        embed_base_url="http://127.0.0.1:8081",
+    )
+    from aiorch.compress.service import make_embed_runtime
+
+    built = make_embed_runtime()
+    assert built is not None
+    eff_backend, runtime = built
+    assert eff_backend == "openai_compat"
+    assert isinstance(runtime, OpenAICompatBackend)
+    assert "authorization" not in {k.lower() for k in runtime._client.headers}
+    runtime.close()
+
+    # Single-model resolution via /v1/models aligns both store_qa and lookup_qa partitions
+    seen_inputs: list[tuple[str, str]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "nomic-embed-text-v1.5.gguf"}]})
+        body = json.loads(req.content)
+        seen_inputs.append((str(body["model"]), str(body["input"])))
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [0.8, 0.6]}]})
+
+    with OpenAICompatBackend("http://127.0.0.1:8081", transport=httpx.MockTransport(handler)) as emb_client:
+        store_qa(git_repo, "How does proxy bind?", "Loopback only.", client=emb_client)
+        hit = lookup_qa(git_repo, "proxy binding details?", threshold=0.5, client=emb_client)
+    assert hit is not None and hit.match_type == "semantic" and hit.model == "nomic-embed-text-v1.5.gguf"
+    assert seen_inputs[0] == ("nomic-embed-text-v1.5.gguf", "search_document: How does proxy bind?")
+    assert seen_inputs[1] == ("nomic-embed-text-v1.5.gguf", "search_query: proxy binding details?")
+    assert clear_cache(git_repo, model="nomic-embed-text-v1.5.gguf") == 1

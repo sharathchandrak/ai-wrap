@@ -11,7 +11,7 @@ from pathlib import Path
 
 from aiorch import __version__
 from aiorch.cache.semantic import prefix_scheme_for_model
-from aiorch.compress.ollama_client import canonical_ollama_tag
+from aiorch.compress.backend import build_capabilities, canonical_model_id
 from aiorch.compress.service import resolve_active_profile
 from aiorch.config import (
     GlobalConfig,
@@ -19,7 +19,9 @@ from aiorch.config import (
     is_local_adapter,
     load_global_config,
     local_provider_names,
+    resolve_embed_runtime,
     resolve_ollama_url,
+    resolve_runtime_url,
 )
 from aiorch.state import gitinfo
 from aiorch.state.brief import load_last_verification
@@ -147,12 +149,13 @@ def _build_providers(root: Path, cfg: GlobalConfig, coder_model: str, active_coo
             "caps": {"hourly_requests": p.hourly_request_cap, "hourly_tokens": p.hourly_token_cap},
             "window": {"requests": requests, "tokens": tokens},
         }
-    providers["local"] = {
-        "model": coder_model,
-        "cooldown_until": get_cooldown(root, "local"),
-        "usage_ratio": 0.0,
-        "caps": {"hourly_requests": 0, "hourly_tokens": 0},
-    }
+    if cfg.local_runtime.backend != "none":
+        providers["local"] = {
+            "model": coder_model,
+            "cooldown_until": get_cooldown(root, "local"),
+            "usage_ratio": 0.0,
+            "caps": {"hourly_requests": 0, "hourly_tokens": 0},
+        }
     for item in active_cooldowns:
         pname = item["provider"]
         if pname in providers:
@@ -188,7 +191,17 @@ def _build_handoff(root: Path) -> dict | None:
 
 
 def _models_summary(cfg: GlobalConfig, profile_name: str, profile: ModelProfile, profile_source: str) -> dict:
-    canon_embed = canonical_ollama_tag(profile.embed_model)
+    embed_spec = resolve_embed_runtime(cfg)
+    if embed_spec is None:
+        cache_partition = {"model": "exact_only", "prefix_scheme": "exact_only"}
+        embed_backend = "disabled"
+        embed_base_url = ""
+    else:
+        embed_backend, embed_base_url, _ = embed_spec
+        cache_partition = {
+            "model": canonical_model_id(profile.embed_model, embed_backend),
+            "prefix_scheme": prefix_scheme_for_model(profile.embed_model),
+        }
     return {
         "active_profile": profile_name,
         "profile_source": profile_source,
@@ -197,10 +210,12 @@ def _models_summary(cfg: GlobalConfig, profile_name: str, profile: ModelProfile,
         "heavy": profile.heavy,
         "embed_model": profile.embed_model,
         "ollama_base_url": resolve_ollama_url(cfg),
-        "cache_partition": {
-            "model": canon_embed,
-            "prefix_scheme": prefix_scheme_for_model(canon_embed),
-        },
+        "backend": cfg.local_runtime.backend,
+        "base_url": resolve_runtime_url(cfg),
+        "embed_backend": embed_backend,
+        "embed_base_url": embed_base_url,
+        "capabilities": build_capabilities(cfg).to_dict(),
+        "cache_partition": cache_partition,
     }
 
 
