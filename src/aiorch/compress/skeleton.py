@@ -40,8 +40,15 @@ FAILURE_ANCHOR_RES: tuple[re.Pattern[str], ...] = tuple(
     )
 )
 
-_Cluster = tuple[int, int, int]  # (start_idx, end_idx_inclusive, repeat_count), 0-based
+_Cluster = tuple[int, int, int, tuple[tuple[int, int], ...]]  # (lo, hi, repeat_count, extra_spans), 0-based
 _HEADER_CAP = 160
+_EXTRA_SPAN_CAP = 10
+_VOLATILE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b"), "<TS>"),
+    (re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"), "<UUID>"),
+    (re.compile(r"\b0x[0-9a-fA-F]{4,}\b"), "<HEX>"),
+    (re.compile(r"\b\d+(?:\.\d+)?\s*(?:ms|s)\b"), "<DUR>"),
+)
 
 
 def is_failure_line(line: str) -> bool:
@@ -163,23 +170,46 @@ def _anchor_clusters(lines: list[str], before: int, after: int) -> list[tuple[in
     return spans
 
 
+def _template_key(lines: list[str], lo: int, hi: int) -> str:
+    """Normalize volatile tokens across ``lines[lo : hi + 1]``, preserving locations and error types."""
+    body = "\n".join(line.rstrip() for line in lines[lo : hi + 1])
+    for rx, repl in _VOLATILE_PATTERNS:
+        body = rx.sub(repl, body)
+    return body
+
+
 def _dedupe(lines: list[str], spans: list[tuple[int, int]]) -> list[_Cluster]:
-    """Collapse clusters whose bodies are identical (ignoring trailing whitespace) into one with a count."""
+    """Collapse clusters sharing a normalized template key, keeping the first verbatim plus up to 10 extra spans."""
     seen: dict[str, int] = {}
-    out: list[list[int]] = []
+    first_spans: list[tuple[int, int]] = []
+    counts: list[int] = []
+    extras: list[list[tuple[int, int]]] = []
     for lo, hi in spans:
-        key = "\n".join(line.rstrip() for line in lines[lo : hi + 1])
+        key = _template_key(lines, lo, hi)
         if key in seen:
-            out[seen[key]][2] += 1
+            idx = seen[key]
+            counts[idx] += 1
+            if len(extras[idx]) < _EXTRA_SPAN_CAP:
+                extras[idx].append((lo, hi))
         else:
-            seen[key] = len(out)
-            out.append([lo, hi, 1])
-    return [(lo, hi, n) for lo, hi, n in out]
+            seen[key] = len(first_spans)
+            first_spans.append((lo, hi))
+            counts.append(1)
+            extras.append([])
+    return [(lo, hi, count, tuple(extra)) for (lo, hi), count, extra in zip(first_spans, counts, extras, strict=True)]
 
 
 def _render_cluster(lines: list[str], cluster: _Cluster, capture_path: str | None, cap: CaptureSlice | None) -> str:
-    lo, hi, repeat = cluster
-    header = _label(lo + 1, hi + 1, capture_path, cap) + (f" repeated {repeat} times" if repeat > 1 else "")
+    lo, hi, repeat, extra_spans = cluster
+    header = _label(lo + 1, hi + 1, capture_path, cap)
+    if repeat > 1:
+        header += f" repeated {repeat} times"
+        if extra_spans:
+            coords = ", ".join(_label(e_lo + 1, e_hi + 1, capture_path, cap) for e_lo, e_hi in extra_spans)
+            header += f"; also at {coords}"
+            extra_omitted = (repeat - 1) - len(extra_spans)
+            if extra_omitted > 0:
+                header += f"; +{extra_omitted} more"
     return "\n".join([header, *lines[lo : hi + 1]])
 
 

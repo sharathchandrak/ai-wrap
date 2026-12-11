@@ -976,3 +976,49 @@ def test_multi_ecosystem_fidelity_gate_rust_and_vitest_logs() -> None:
         raw_est_tokens=400,
         pre_trim_overlay_tokens=40,
     ) == ([], [])
+
+
+def _worker_timeout_block(idx: int) -> str:
+    uuid = f"550e8400-e29b-41d4-a716-4466554400{idx:02d}"
+    ptr = f"0x7f9a1c{idx - 1:02x}"
+    ts = f"2026-12-12T01:00:{idx:02d}Z"
+    dur = f"{12 + (idx - 1) * 13}ms"
+    return (
+        f"{ts} FAILED tests/test_worker.py:42\nTimeoutError: request req={uuid} timed out after {dur} at object {ptr}"
+    )
+
+
+def test_log_skeleton_template_folds_volatile_tokens_while_preserving_verbatim_exemplar() -> None:
+    spacer = "\n" + "ok\n" * 10
+    log3 = "ok\nok\n" + spacer.join(_worker_timeout_block(i) for i in range(1, 4)) + spacer
+    out, _ = build_log_skeleton(log3, budget_tokens=1000, capture_path=None)
+    assert "550e8400-e29b-41d4-a716-446655440001" in out
+    assert "550e8400-e29b-41d4-a716-446655440002" not in out
+    assert "repeated 3 times" in out
+    assert "; also at " in out
+    assert out.count("TimeoutError:") == 1
+    out.encode("cp1252")
+
+    log14 = "ok\nok\n" + spacer.join(_worker_timeout_block(i) for i in range(1, 15)) + spacer
+    out14, _ = build_log_skeleton(log14, budget_tokens=1000, capture_path=None)
+    header14 = out14.splitlines()[0]
+    assert "repeated 14 times" in header14
+    assert header14.count("[lines ") == 11  # first exemplar + at most 10 extra coordinates
+    assert "; +3 more" in header14
+    assert out14.count("TimeoutError:") == 1
+
+
+def test_log_skeleton_template_folding_never_merges_distinct_lines_or_errors() -> None:
+    spacer = "\n" + "ok\n" * 10
+    log = spacer.join(
+        [
+            "src/a.py:12: ValueError: bad id",
+            "src/a.py:88: ValueError: bad id",
+            "src/a.py:12: KeyError: 'x'",
+        ]
+    )
+    out, _ = build_log_skeleton(log, budget_tokens=1000, capture_path=None)
+    assert "repeated" not in out
+    assert ":12" in out and ":88" in out
+    assert "KeyError" in out
+    assert out.count("ValueError: bad id") == 2
