@@ -6,7 +6,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from aiorch.hooks import handle_session_start, handle_stop, run_hook_cli
+import pytest
+
+from aiorch.hooks import _resolve_run_prefix, handle_pre_tool, handle_session_start, handle_stop, run_hook_cli
 from aiorch.state.ide_sync import sync_ide_shims
 from aiorch.state.store import init_context, load_state, save_state
 from aiorch.system.ide_wire import (
@@ -500,3 +502,182 @@ def test_corrupted_nul_byte_path_in_warm_context_fails_open(tmp_path: Path) -> N
 
     assert build_hot_symbols_snippet(tmp_path, ["bad\x00.py"]) == ""
     assert _dirty_stats(tmp_path, [("??", "bad\x00.py")]) == []
+
+
+# --------------------------------------------------------------------------- Cycle 2 Task 3: PreToolUse shell guard
+
+
+def _agy_cmd(cmd: str, *, cwd: str = "") -> dict:
+    payload: dict = {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}
+    if cwd:
+        payload["cwd"] = cwd
+    return payload
+
+
+def _claude_cmd(cmd: str, *, cwd: str = "") -> dict:
+    payload: dict = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}}
+    if cwd:
+        payload["cwd"] = cwd
+    return payload
+
+
+def test_pre_tool_split_allow_for_readonly_and_ask_for_code_executing(tmp_path: Path, monkeypatch) -> None:
+    _bare_context(tmp_path)
+    receipt_path = tmp_path / ".ai-context" / "local" / "last_hook.json"
+    assert not receipt_path.exists()
+
+    for cmd in (
+        "git diff --stat",
+        "git diff -w",
+        "git --no-pager diff --stat",
+        "ruff check src/",
+        "uv run ruff format --check .",
+        "uv run --offline ruff check src/",
+        "git log -n 5",
+    ):
+        out = handle_pre_tool(_agy_cmd(cmd, cwd=str(tmp_path)), fmt="auto")
+        assert out["decision"] == "allow", cmd
+        assert out["overwrite"]["CommandLine"].endswith(f"run -- {cmd}"), cmd
+
+    for cmd in ("git status -s", "ruff check .", "uv run ruff check src/"):
+        out = handle_pre_tool(_claude_cmd(cmd, cwd=str(tmp_path)), fmt="auto")
+        spec = out["hookSpecificOutput"]
+        assert spec["hookEventName"] == "PreToolUse", cmd
+        assert spec["permissionDecision"] == "allow", cmd
+        assert spec["updatedInput"]["command"].endswith(f"run -- {cmd}"), cmd
+
+    # Auto-detect Claude Code PreToolUse even when hook_event_name/session_id are omitted
+    minimal_claude = handle_pre_tool({"tool_name": "Bash", "tool_input": {"command": "git status"}}, fmt="auto")
+    assert minimal_claude["hookSpecificOutput"]["permissionDecision"] == "allow"
+
+    for cmd in (
+        "pytest tests/test_foo.py",
+        r"pytest tests\test_foo.py",
+        'pytest -k "test_a or (test_b and test_c)"',
+        "uv run pytest -q",
+        "npm test",
+        "pnpm test",
+        "vitest run",
+        "vitest --run",
+        "cargo test",
+        "go test ./...",
+        "go test -count=1 ./...",
+    ):
+        out = handle_pre_tool(_agy_cmd(cmd, cwd=str(tmp_path)), fmt="antigravity")
+        assert out["decision"] == "ask", cmd
+        assert out["overwrite"]["CommandLine"].endswith(f"run -- {cmd}"), cmd
+
+    for cmd in ("pytest -q", "npm test"):
+        out = handle_pre_tool(_claude_cmd(cmd, cwd=str(tmp_path)), fmt="claude")
+        spec = out["hookSpecificOutput"]
+        assert spec["hookEventName"] == "PreToolUse", cmd
+        assert spec.get("permissionDecision") != "allow", cmd
+        assert spec["updatedInput"]["command"].endswith(f"run -- {cmd}"), cmd
+
+    # Contract 4: PreToolUse must never create or modify last_hook.json
+    assert not receipt_path.exists()
+    handle_session_start({"cwd": str(tmp_path)}, fmt="antigravity")
+    before_receipt = receipt_path.read_text(encoding="utf-8")
+    handle_pre_tool(_agy_cmd("git status", cwd=str(tmp_path)), fmt="antigravity")
+    assert receipt_path.read_text(encoding="utf-8") == before_receipt
+
+    # Fallback prefix when ai-wrap is not on PATH and quoted path with spaces
+    monkeypatch.setattr("aiorch.hooks.shutil.which", lambda _name: None)
+    assert _resolve_run_prefix() == f'"{sys.executable}" -m aiorch.entrypoint'
+    monkeypatch.setattr("aiorch.hooks.shutil.which", lambda _name: "/usr/local/bin/ai-wrap")
+    assert _resolve_run_prefix() == "ai-wrap"
+    monkeypatch.setattr("aiorch.hooks.shutil.which", lambda _name: "/opt/my tools/ai-wrap")
+    quoted_prefix = _resolve_run_prefix()
+    assert "ai-wrap" in quoted_prefix and quoted_prefix != "ai-wrap"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git diff --ext-diff",
+        "git diff --ext-diff=sh",
+        'git diff "--ext-diff"',
+        'git diff -"-ext-diff"',
+        r"git diff \--ext-diff",
+        "git -c core.pager=sh diff",
+        "git -ccore.pager=sh diff",
+        "git --config-env=GIT_PAGER=sh diff",
+        "git --exec-path=/tmp/evil status",
+        "git diff --output=/tmp/x",
+        "git diff --no-index a b",
+        "go test -exec sh ./...",
+        "go test -o evil.exe ./...",
+        "go test -c ./...",
+        "pytest -o cache_dir=x",
+        "ruff check --fix",
+        "ruff check --fix-only",
+        "ruff check --watch",
+        "ruff check -w",
+        "uv run ruff check --unsafe-fixes",
+        "uv run ruff format .",
+        "ruff format . -- --check",
+        "ruff format --check --write .",
+        "uv run --with evil-pkg ruff check .",
+        "uv run --with evil-pkg pytest",
+        "vitest",
+        "vitest run --watch",
+        "vitest --run -w",
+        "vitest dev",
+        "vitest foo.test.ts -- --run",
+        "AI_WRAP_RAW=1 pytest",
+        "FOO=bar AI_WRAP_RAW=1 git status",
+        "ai-wrap run -- pytest",
+        "python -m aiorch.entrypoint run -- pytest",
+        "./evil/git status",
+        "/tmp/evil/pytest -q",
+        "pytest | head",
+        "pytest && echo ok",
+        "pytest & calc",
+        "pytest\nrm -rf /",
+        "pytest\rdir",
+        "echo $(id) && pytest",
+        "$env:FOO='bar'; pytest",
+        "echo %PATH% && git status",
+        "pytest `whoami`",
+        "pytest ^& calc",
+        "git status (calc)",
+        'git diff "unbalanced',
+        'pytest "C:\\My Dir\\"',
+        "git commit -m hi",
+        "rm -rf build",
+        "",
+        "   ",
+    ],
+)
+def test_pre_tool_adversarial_bailout_returns_empty_dict(cmd: str) -> None:
+    assert handle_pre_tool(_agy_cmd(cmd), fmt="antigravity") == {}
+    assert handle_pre_tool(_claude_cmd(cmd), fmt="claude") == {}
+
+
+def test_pre_tool_ignores_non_shell_tools_and_other_formats() -> None:
+    assert handle_pre_tool({"toolCall": {"name": "read_file", "args": {"AbsolutePath": "a.py"}}}) == {}
+    assert handle_pre_tool({"tool_name": "Read", "tool_input": {"file_path": "a.py"}}) == {}
+    assert handle_pre_tool({"toolCall": {"name": "run_command", "args": {}}}, fmt="antigravity") == {}
+    assert handle_pre_tool(_agy_cmd("git status"), fmt="cursor") == {}
+    assert handle_pre_tool(_agy_cmd("git status"), fmt="codex") == {}
+    assert handle_pre_tool({"toolCall": {"name": "run_command", "args": {"CommandLine": 123}}}) == {}
+
+
+def test_pre_tool_cli_entrypoint_handles_stdin_and_fails_open(monkeypatch, capsys) -> None:
+    import io
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(_agy_cmd("git status"))))
+    assert run_hook_cli(["pre-tool", "--format", "antigravity"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["decision"] == "allow"
+    assert out["overwrite"]["CommandLine"].endswith("run -- git status")
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("{not valid json"))
+    assert run_hook_cli(["pre-tool", "--format", "antigravity"]) == 0
+    assert json.loads(capsys.readouterr().out) == {}
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(_claude_cmd("pytest -q"))))
+    assert run_hook_cli(["pre-tool", "--format", "claude"]) == 0
+    claude_out = json.loads(capsys.readouterr().out)
+    assert "permissionDecision" not in claude_out["hookSpecificOutput"]
+    assert claude_out["hookSpecificOutput"]["updatedInput"]["command"].endswith("run -- pytest -q")

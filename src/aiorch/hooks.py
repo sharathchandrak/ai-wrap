@@ -11,6 +11,8 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -248,7 +250,9 @@ def _detect_format(payload: dict, fmt: str) -> str:
         return fmt
     if "workspace_roots" in payload or payload.get("hook_event_name") in {"sessionStart", "stop"}:
         return "cursor"
-    if "hook_event_name" in payload or "session_id" in payload:
+    if "toolCall" in payload:
+        return "antigravity"
+    if "hook_event_name" in payload or "session_id" in payload or "tool_name" in payload or "tool_input" in payload:
         return "claude"
     return "antigravity"
 
@@ -562,10 +566,258 @@ def _parse_stdin_json() -> dict:
         return {}
 
 
+_SHELL_METACHAR_SET = frozenset("\n\r\x00&|$%><;`^")
+_BANNED_SHELL_FLAGS = frozenset(
+    {
+        "--ext-diff",
+        "--output",
+        "--output-file",
+        "--no-index",
+        "-exec",
+        "--exec",
+        "--exec-path",
+        "--upload-pack",
+        "--receive-pack",
+        "--fix",
+        "--fix-only",
+        "--unsafe-fixes",
+        "--apply",
+        "--delete",
+        "--force",
+        "--config",
+        "--config-file",
+        "--config-env",
+        "--override-ini",
+        "--write",
+    }
+)
+_GIT_SAFE_PRE_FLAGS = frozenset(
+    {
+        "--no-pager",
+        "--no-optional-locks",
+        "--literal-pathspecs",
+        "--glob-pathspecs",
+        "--noglob-pathspecs",
+        "--icase-pathspecs",
+    }
+)
+_UV_SAFE_RUN_FLAGS = frozenset({"--offline", "--frozen", "--no-sync", "--locked", "-q", "--quiet"})
+_TEST_SUBCMD_TOOLS = frozenset({"npm", "pnpm", "cargo", "go"})
+
+
+def _extract_shell_command(payload: dict, resolved_fmt: str) -> str | None:
+    if not isinstance(payload, dict):
+        return None
+    if resolved_fmt == "antigravity":
+        tc = payload.get("toolCall")
+        if not isinstance(tc, dict) or tc.get("name") not in (None, "", "run_command"):
+            return None
+        args, key = tc.get("args"), "CommandLine"
+    elif resolved_fmt == "claude" and payload.get("tool_name") in (None, "", "Bash"):
+        args, key = payload.get("tool_input"), "command"
+    else:
+        return None
+    return args.get(key) if isinstance(args, dict) and isinstance(args.get(key), str) else None
+
+
+def _has_ambiguous_quotes_or_parens(raw_cmd: str) -> bool:
+    quote: str | None = None
+    for ch in raw_cmd:
+        if quote is None:
+            if ch in "(){}":
+                return True
+            if ch in ('"', "'"):
+                quote = ch
+        elif ch == quote:
+            quote = None
+        elif quote == "'" and ch == '"':
+            return True
+    return quote is not None
+
+
+def _has_shell_metachars(raw_cmd: str) -> bool:
+    if not isinstance(raw_cmd, str) or not raw_cmd.strip():
+        return True
+    if any(ch in _SHELL_METACHAR_SET or (ch != "\t" and (ord(ch) < 32 or ord(ch) == 127)) for ch in raw_cmd):
+        return True
+    if '\\"' in raw_cmd or "\\'" in raw_cmd or raw_cmd.rstrip().endswith("\\"):
+        return True
+    if "AI_WRAP_RAW=1" in raw_cmd:
+        return True
+    return _has_ambiguous_quotes_or_parens(raw_cmd)
+
+
+def _tokenize_shell_command(raw_cmd: str) -> tuple[list[str], list[str]] | None:
+    try:
+        tokens = shlex.split(raw_cmd, posix=True)
+        raw_tokens = shlex.split(raw_cmd, posix=False)
+    except ValueError:
+        return None
+    return (tokens, raw_tokens) if tokens and raw_tokens else None
+
+
+def _is_clean_bare_token(tok: str) -> bool:
+    return bool(tok) and not any(ch in tok for ch in "/\\:\"'")
+
+
+def _is_clean_word(tok: str) -> bool:
+    return bool(tok) and not any(ch in tok for ch in "\\\"'")
+
+
+def _strip_win_ext(name: str) -> str:
+    return name[:-4] if name.endswith((".exe", ".cmd")) else name
+
+
+def _is_banned_flag(tok: str, *, is_go: bool) -> bool:
+    if tok in _BANNED_SHELL_FLAGS or any(tok.startswith(f"{flag}=") for flag in _BANNED_SHELL_FLAGS):
+        return True
+    if tok == "-o" or tok.startswith("-o"):
+        return True
+    if tok == "-c" or tok.startswith("-c="):
+        return True
+    return not is_go and tok.startswith("-c")
+
+
+def _has_any_banned_flag(tokens: list[str], raw_tokens: list[str], *, is_go: bool) -> bool:
+    if any(_is_banned_flag(tok, is_go=is_go) for tok in tokens):
+        return True
+    return any(_is_banned_flag(tok.strip("\"'"), is_go=is_go) for tok in raw_tokens)
+
+
+def _is_already_wrapped(cmd: str, tokens: list[str]) -> bool:
+    if cmd == "ai-wrap" or "aiorch.entrypoint" in tokens or "aiorch.hooks" in tokens:
+        return True
+    return cmd.startswith("python") and "-m" in tokens
+
+
+def _classify_git(args: list[str], raw_args: list[str]) -> Literal["readonly"] | None:
+    for idx, tok in enumerate(args):
+        raw_tok = raw_args[idx] if idx < len(raw_args) else tok
+        if not _is_clean_word(raw_tok):
+            return None
+        if tok.startswith("-"):
+            if tok not in _GIT_SAFE_PRE_FLAGS:
+                return None
+            continue
+        return "readonly" if tok in {"status", "diff", "log"} else None
+    return None
+
+
+def _pre_double_dash(args: list[str]) -> list[str]:
+    return args[: args.index("--")] if "--" in args else args
+
+
+def _classify_ruff(args: list[str], raw_args: list[str]) -> Literal["readonly"] | None:
+    if not args or not raw_args or not _is_clean_word(raw_args[0]):
+        return None
+    if "--watch" in args or "-w" in args or any(tok.startswith("--watch=") for tok in args):
+        return None
+    if args[0] == "check":
+        return "readonly"
+    if args[0] == "format" and "--check" in _pre_double_dash(args[1:]):
+        return "readonly"
+    return None
+
+
+def _classify_vitest(args: list[str], raw_args: list[str]) -> Literal["test"] | None:
+    if not args or not raw_args:
+        return None
+    if any(tok in {"--watch", "-w", "--ui"} or tok.startswith("--watch=") for tok in args):
+        return None
+    if args[0] in {"watch", "dev", "bench", "init"}:
+        return None
+    if args[0] == "run":
+        return "test" if _is_clean_word(raw_args[0]) else None
+    return "test" if "--run" in _pre_double_dash(args) else None
+
+
+def _classify_uv(args: list[str], raw_args: list[str]) -> Literal["readonly", "test"] | None:
+    idx = 0
+    while idx < len(args) and args[idx] in _UV_SAFE_RUN_FLAGS:
+        idx += 1
+    if idx >= len(args) or idx >= len(raw_args) or args[idx] != "run" or not _is_clean_word(raw_args[idx]):
+        return None
+    idx += 1
+    while idx < len(args) and args[idx] in _UV_SAFE_RUN_FLAGS:
+        idx += 1
+    if idx >= len(args) or idx >= len(raw_args) or not _is_clean_bare_token(raw_args[idx]):
+        return None
+    runner = _strip_win_ext(args[idx].lower())
+    if runner == "pytest":
+        return "test"
+    if runner == "ruff":
+        return _classify_ruff(args[idx + 1 :], raw_args[idx + 1 :])
+    return None
+
+
+def _classify_test_subcmd(args: list[str], raw_args: list[str]) -> Literal["test"] | None:
+    if args and raw_args and args[0] == "test" and _is_clean_word(raw_args[0]):
+        return "test"
+    return None
+
+
+def _classify_shell_command(tokens: list[str], raw_tokens: list[str]) -> Literal["readonly", "test"] | None:
+    if not tokens or not raw_tokens or not _is_clean_bare_token(raw_tokens[0]):
+        return None
+    cmd = _strip_win_ext(tokens[0].lower())
+    if _is_already_wrapped(cmd, tokens):
+        return None
+    if _has_any_banned_flag(tokens[1:], raw_tokens[1:], is_go=(cmd == "go")):
+        return None
+    if cmd == "pytest":
+        return "test"
+    if cmd in _TEST_SUBCMD_TOOLS:
+        return _classify_test_subcmd(tokens[1:], raw_tokens[1:])
+    handlers = {
+        "git": _classify_git,
+        "ruff": _classify_ruff,
+        "uv": _classify_uv,
+        "vitest": _classify_vitest,
+    }
+    handler = handlers.get(cmd)
+    return handler(tokens[1:], raw_tokens[1:]) if handler is not None else None
+
+
+def _resolve_run_prefix() -> str:
+    """Resolve `ai-wrap` on PATH (quoted if path has spaces) or fallback to `python -m aiorch.entrypoint`."""
+    if exe := shutil.which("ai-wrap"):
+        if not any(ch.isspace() for ch in exe):
+            return "ai-wrap"
+        return f'"{exe}"' if os.name == "nt" else shlex.quote(exe)
+    return f'"{sys.executable}" -m aiorch.entrypoint'
+
+
+def _build_pre_tool_response(resolved_fmt: str, tier: Literal["readonly", "test"], rewritten: str) -> dict:
+    if resolved_fmt == "antigravity":
+        return {"decision": "allow" if tier == "readonly" else "ask", "overwrite": {"CommandLine": rewritten}}
+    hook_out: dict[str, object] = {"hookEventName": "PreToolUse", "updatedInput": {"command": rewritten}}
+    if tier == "readonly":
+        hook_out["permissionDecision"] = "allow"
+    return {"hookSpecificOutput": hook_out}
+
+
+def handle_pre_tool(payload: dict, *, fmt: str = "auto") -> dict:
+    """Rewrite strictly allowlisted shell calls to `ai-wrap run -- <cmd>` (split allow/ask, zero SQLite/receipts)."""
+    resolved_fmt = _detect_format(payload, fmt) if isinstance(payload, dict) else "antigravity"
+    raw_cmd = _extract_shell_command(payload, resolved_fmt)
+    if raw_cmd is None or _has_shell_metachars(raw_cmd):
+        return {}
+    cleaned_cmd = raw_cmd.strip()
+    tokenized = _tokenize_shell_command(cleaned_cmd)
+    if tokenized is None:
+        return {}
+    tokens, raw_tokens = tokenized
+    tier = _classify_shell_command(tokens, raw_tokens)
+    if tier is None:
+        return {}
+    rewritten = f"{_resolve_run_prefix()} run -- {cleaned_cmd}"
+    return _build_pre_tool_response(resolved_fmt, tier, rewritten)
+
+
 def run_hook_cli(argv: list[str] | None = None) -> int:
     """Execute a lifecycle hook command. Always emits valid JSON and exits 0 (fail-open)."""
     parser = argparse.ArgumentParser(prog="ai-wrap hook-event", add_help=True)
-    parser.add_argument("event", choices=["session-start", "stop"])
+    parser.add_argument("event", choices=["session-start", "stop", "pre-tool"])
     parser.add_argument("--format", choices=["auto", "antigravity", "claude", "cursor", "codex"], default="auto")
     try:
         args = parser.parse_args(argv)
@@ -577,8 +829,10 @@ def run_hook_cli(argv: list[str] | None = None) -> int:
         payload = _parse_stdin_json()
         if args.event == "session-start":
             out = handle_session_start(payload, fmt=args.format)
-        else:
+        elif args.event == "stop":
             out = handle_stop(payload, fmt=args.format)
+        else:
+            out = handle_pre_tool(payload, fmt=args.format)
         print(json.dumps(out))
     except Exception as exc:
         _log_hook_error(payload, exc)
