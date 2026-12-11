@@ -147,6 +147,10 @@
     {
       "description": "feat(track-2): add Cursor/Codex lifecycle hooks and OpenAI-compat E2E harness",
       "commit": "2757613"
+    },
+    {
+      "description": "feat(track-3): tune multi-ecosystem compression and freeze 1.x contracts",
+      "commit": "d6435bb"
     }
   ],
   "active_working_set": [],
@@ -155,8 +159,13 @@
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "ba0cc210919d11457042e15f04e71ced32734122",
+  "head_sha": "d6435bb669907db7c1a08d950b21ba2388832c51",
   "recent_commits": [
+    {
+      "sha": "d6435bb",
+      "subject": "feat(track-3): tune multi-ecosystem compression and freeze 1.x contracts",
+      "date": "2026-12-11"
+    },
     {
       "sha": "ba0cc21",
       "subject": "chore: refresh handoff after Track 2",
@@ -176,54 +185,8 @@
       "sha": "cb290c8",
       "subject": "chore: release v0.9.2 — setup/recommender UX guards and Marketplace/Open VSX auto-publish",
       "date": "2026-12-11"
-    },
-    {
-      "sha": "2ea19df",
-      "subject": "fix(setup): guard non-repo workspace prompts and filter base completion models",
-      "date": "2026-12-11"
     }
   ],
-  "working_tree_changes": [
-    {
-      "status": " M",
-      "path": ".ai-context/ARCHITECTURE.md"
-    },
-    {
-      "status": " M",
-      "path": ".ai-context/DECISIONS.md"
-    },
-    {
-      "status": " M",
-      "path": "CHANGELOG.md"
-    },
-    {
-      "status": " M",
-      "path": "README.md"
-    },
-    {
-      "status": " M",
-      "path": "docs/ROADMAP.md"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/compress/fidelity.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/compress/skeleton.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_skeleton_fidelity.py"
-    },
-    {
-      "status": "??",
-      "path": "docs/CONTRACTS.md"
-    },
-    {
-      "status": "??",
-      "path": "tests/test_contracts.py"
-    }
-  ],
-  "updated_at": "2026-12-11T13:17:47.135573Z"
+  "working_tree_changes": [],
+  "updated_at": "2026-12-11T14:02:11.149141Z"
 }
