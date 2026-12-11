@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Track 3 (compression skeleton/fidelity tuning and v1.0.0 contract freeze) implemented on main; ready for v1.0.0 release.",
+  "current_objective": "v1.0.0 released across PyPI, GitHub Releases, VS Code Marketplace, and Open VSX.",
   "guardrails": [
     "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
@@ -151,16 +151,30 @@
     {
       "description": "feat(track-3): tune multi-ecosystem compression and freeze 1.x contracts",
       "commit": "d6435bb"
+    },
+    {
+      "description": "chore: release v1.0.0 — editable handoff staging, multi-IDE hooks, openai_compat E2E, and frozen 1.x contracts",
+      "commit": "aa4d937"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Review Track 3 diff, decide whether to commit and cut v1.0.0 across all 7 manifests.",
+  "next_action": "Monitor v1.0.0 publish workflow, upgrade local CLI/plugin if desired, or pick up Track 1 (Homebrew/Winget).",
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "d6435bb669907db7c1a08d950b21ba2388832c51",
+  "head_sha": "aa4d937757e1ea4e3dabdbe0ff9fc8f20099e58c",
   "recent_commits": [
+    {
+      "sha": "aa4d937",
+      "subject": "chore: release v1.0.0 — editable handoff staging, multi-IDE hooks, openai_compat E2E, and frozen 1.x contracts",
+      "date": "2026-12-11"
+    },
+    {
+      "sha": "e7b1df3",
+      "subject": "chore: refresh handoff after Track 3",
+      "date": "2026-12-11"
+    },
     {
       "sha": "d6435bb",
       "subject": "feat(track-3): tune multi-ecosystem compression and freeze 1.x contracts",
@@ -175,18 +189,8 @@
       "sha": "2757613",
       "subject": "feat(track-2): add Cursor/Codex lifecycle hooks and OpenAI-compat E2E harness",
       "date": "2026-12-11"
-    },
-    {
-      "sha": "426454c",
-      "subject": "chore: refresh handoff after v0.9.2 release",
-      "date": "2026-12-11"
-    },
-    {
-      "sha": "cb290c8",
-      "subject": "chore: release v0.9.2 — setup/recommender UX guards and Marketplace/Open VSX auto-publish",
-      "date": "2026-12-11"
     }
   ],
   "working_tree_changes": [],
-  "updated_at": "2026-12-11T14:02:11.149141Z"
+  "updated_at": "2026-12-11T14:33:52.646757Z"
 }
