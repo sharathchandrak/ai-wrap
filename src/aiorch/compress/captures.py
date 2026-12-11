@@ -1,4 +1,4 @@
-"""Bounded, Windows-safe store for scrubbed raw captures (D5-safe, stdlib + state.store paths).
+"""Bounded, Windows-safe store for scrubbed raw captures (D5-safe, pure stdlib).
 
 A capture is the scrubbed raw diff/log/check output saved under
 ``.ai-context/local/logs/captures/`` so a cloud agent can read a narrow line slice instead of the
@@ -15,8 +15,6 @@ from pathlib import Path
 from typing import Literal
 
 from aiorch.compress.filtering import normalize_newlines
-from aiorch.state.store import LOCAL_DIR, context_dir
-from aiorch.telemetry.db import telemetry_disabled
 
 DEFAULT_MAX_CAPTURE_BYTES = 512_000
 DEFAULT_MAX_CAPTURE_FILES = 50
@@ -24,6 +22,16 @@ DEFAULT_MAX_CAPTURE_TOTAL_BYTES = 10_485_760
 
 _BANNER_RESERVE = 192  # bytes held back for the omission banner (worst case ~110 bytes)
 _POSIX = os.name != "nt"  # module constant so tests can exercise both write branches
+_LOCAL_DIR = "local"
+_TRUTHY_ENV = frozenset({"1", "true", "yes", "on"})
+
+
+def _context_dir(root: Path) -> Path:
+    return root / ".ai-context"
+
+
+def _telemetry_disabled() -> bool:
+    return os.environ.get("AI_WRAP_NO_TELEMETRY", "").strip().lower() in _TRUTHY_ENV
 
 
 @dataclass
@@ -39,7 +47,7 @@ class CaptureSlice:
 
 
 def captures_dir(root: Path) -> Path:
-    return context_dir(root) / LOCAL_DIR / "logs" / "captures"
+    return _context_dir(root) / _LOCAL_DIR / "logs" / "captures"
 
 
 def _byte_clip(raw: bytes, max_bytes: int, total_lines: int) -> CaptureSlice:
@@ -138,7 +146,7 @@ def _write_private(target: Path, text: str) -> None:
 def write_capture(
     root: Path,
     *,
-    kind: Literal["diff", "log", "tier0"],
+    kind: Literal["diff", "log", "tier0", "shell"],
     scrubbed_text: str,
     max_bytes: int = DEFAULT_MAX_CAPTURE_BYTES,
     max_files: int = DEFAULT_MAX_CAPTURE_FILES,
@@ -150,7 +158,7 @@ def write_capture(
     (fail-open). ``slice_info`` is always returned so callers can still label line ranges.
     """
     slice_info = bound_capture_text(scrubbed_text, max_bytes=min(max_bytes, max_total_bytes))
-    if telemetry_disabled() or not context_dir(root).is_dir():
+    if _telemetry_disabled() or not _context_dir(root).is_dir():
         return None, slice_info
     cap_dir = captures_dir(root)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
