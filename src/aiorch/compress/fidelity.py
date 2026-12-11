@@ -13,8 +13,11 @@ from aiorch.compress.schemas import DiffSummary, LogSummary
 from aiorch.compress.skeleton import is_failure_line
 
 _RENAME_FROM_RE = re.compile(r"^rename from (.+)$", re.MULTILINE)
-_CLASS_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception))\b")
+_CLASS_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Z][A-Za-z0-9_]*(?:Error|Exception))\b")
 _CODE_RE = re.compile(r"\b(E\d{4}|TS\d{4}|[A-Z]{1,3}\d{3,4})\b")
+_IGNORED_CODE_RE = re.compile(r"^(?:SHA\d+|ES20\d\d|UTF\d+|ISO\d+|RFC\d+|PY3\d\d|PEP\d+|WIN\d+|ARM\d+|AMD\d+)$")
+_RUST_TEST_RE = re.compile(r"^\s*test\s+(\S+)\s+\.\.\.\s+FAILED\b")
+_ERR_CODE_RE = re.compile(r"\b(ERR_[A-Z0-9_]+)\b")
 _NODE_RE = re.compile(r"(?:\bFAILED|\bFAIL|--- FAIL:)\s+(\S+)")
 _NON_FAILURE_SEVERITIES = frozenset({"info", "ok", "pass", "none", "success", "unknown", "low", ""})
 
@@ -35,9 +38,11 @@ def extract_error_signatures(clean_log: str) -> set[str]:
         if not is_failure_line(line):
             continue
         signatures.update(_CLASS_RE.findall(line))
-        signatures.update(_CODE_RE.findall(line))
+        signatures.update(c for c in _CODE_RE.findall(line) if not _IGNORED_CODE_RE.match(c))
+        signatures.update(_RUST_TEST_RE.findall(line))
+        signatures.update(_ERR_CODE_RE.findall(line))
         signatures.update(_NODE_RE.findall(line))
-        if "panic:" in line:
+        if "panic:" in line or "panicked at" in line:
             signatures.add("panic")
     return signatures
 

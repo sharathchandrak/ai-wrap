@@ -855,3 +855,124 @@ def test_diff_file_summary_flags_files_whose_patch_was_omitted_for_budget() -> N
     partial = diff_file_summary(kept, ["src/a.py"])
     assert partial.splitlines() == ["- src/a.py (+2/-1)", "- src/b.py (+1/-1) (stat only; patch omitted for budget)"]
     assert diff_file_summary([], set()) == ""
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "E       assert 1 == 2",
+        "ValidationError: 1 validation error for Config",
+        "error: could not compile `demo` (lib) due to 2 previous errors",
+        "test core::parse ... FAILED",
+        "thread 'main' panicked at src/main.rs:12:5",
+        "ReferenceError: foo is not defined",
+        "ERR_PNPM_NO_MATCHING_VERSION  No matching version found for pkg@^9.0.0",
+        "FAIL  src/app.test.ts",
+        "FAIL\tgithub.com/org/pkg [build failed]",
+        "::error file=src/app.py,line=12::boom",
+        "Process completed with exit code 1",
+        "fatal: not a git repository (or any of the parent directories): .git",
+        "FATAL database down",
+    ],
+)
+def test_log_skeleton_multi_ecosystem_anchors(line: str) -> None:
+    log = numbered_log(40, {20: line})
+    out, notes = build_log_skeleton(log, budget_tokens=500, capture_path=None)
+    assert line in out
+    assert not any("no failure anchors" in n for n in notes)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "ERROR_COUNT = 0",
+        "Found 0 errors",
+        "Process completed with exit code 0",
+        "test_error_handling PASSED",
+        "test_ValueError PASSED",
+    ],
+)
+def test_log_skeleton_ignores_benign_zero_and_passing_lines(line: str) -> None:
+    log = numbered_log(40, {20: line})
+    _, notes = build_log_skeleton(log, budget_tokens=2000, capture_path=None)
+    assert any("no failure anchors" in n for n in notes)
+
+
+def test_extract_error_signatures_filters_false_positive_codes_and_captures_ecosystems() -> None:
+    log = "\n".join(
+        [
+            "ERROR SHA256 PY312 PEP561 ES2022 mismatch",
+            "test_ValueError PASSED",
+            "test core::parse ... FAILED",
+            "thread 'main' panicked at src/main.rs:12:5",
+            "ERR_PNPM_NO_MATCHING_VERSION bad lock",
+            "ReferenceError: foo is not defined",
+            "ValidationError: invalid config",
+            "error[E0308]: mismatched types",
+            "src/a.ts(3,1): error TS2345: bad arg",
+            "app.py:12:1: F401 unused import",
+        ]
+    )
+    sigs = extract_error_signatures(log)
+    for ignored in ("SHA256", "PY312", "PEP561", "ES2022", "test_ValueError"):
+        assert ignored not in sigs
+    assert {
+        "core::parse",
+        "panic",
+        "ERR_PNPM_NO_MATCHING_VERSION",
+        "ReferenceError",
+        "ValidationError",
+        "E0308",
+        "TS2345",
+        "F401",
+    } <= sigs
+
+
+def test_multi_ecosystem_fidelity_gate_rust_and_vitest_logs() -> None:
+    rust_log = numbered_log(
+        60,
+        {
+            45: "error[E0308]: mismatched types",
+            46: "test core::parse ... FAILED",
+            47: "thread 'main' panicked at src/main.rs:12:5",
+        },
+    )
+    rust_skel, _ = build_log_skeleton(rust_log, budget_tokens=400, capture_path=None)
+    assert "core::parse" in rust_skel and "panicked at" in rust_skel
+    rust_sigs = extract_error_signatures(rust_log)
+    assert {"E0308", "core::parse", "panic"} <= rust_sigs
+    assert check_log_fidelity(
+        log_summary(cause="core::parse failed with E0308", evidence="panicked at src/main.rs:12:5"),
+        error_signatures=rust_sigs,
+        exit_code=101,
+        raw_est_tokens=400,
+        pre_trim_overlay_tokens=40,
+    ) == ([], [])
+    _, bad_rust = check_log_fidelity(
+        log_summary(cause="Build issue", evidence="something went wrong"),
+        error_signatures=rust_sigs,
+        exit_code=101,
+        raw_est_tokens=400,
+        pre_trim_overlay_tokens=40,
+    )
+    assert bad_rust == ["missing_error_signature"]
+
+    vitest_log = numbered_log(
+        60,
+        {
+            40: "FAIL  src/app.test.ts",
+            41: "ReferenceError: foo is not defined",
+            42: "ERR_PNPM_NO_MATCHING_VERSION missing",
+        },
+    )
+    vitest_skel, _ = build_log_skeleton(vitest_log, budget_tokens=400, capture_path=None)
+    assert "ReferenceError" in vitest_skel and "src/app.test.ts" in vitest_skel
+    vitest_sigs = extract_error_signatures(vitest_log)
+    assert {"src/app.test.ts", "ReferenceError", "ERR_PNPM_NO_MATCHING_VERSION"} <= vitest_sigs
+    assert check_log_fidelity(
+        log_summary(cause="ReferenceError in src/app.test.ts", evidence="foo is not defined"),
+        error_signatures=vitest_sigs,
+        exit_code=1,
+        raw_est_tokens=400,
+        pre_trim_overlay_tokens=40,
+    ) == ([], [])

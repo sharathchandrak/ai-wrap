@@ -266,6 +266,7 @@ Repo-level overrides live in `.ai-context/config.toml` (`stack`, optional `profi
 ## Documentation & Governance
 
 - Architecture & locked decisions: [docs/adr-001-unified-architecture.md](docs/adr-001-unified-architecture.md) and [.ai-context/DECISIONS.md](.ai-context/DECISIONS.md)
+- Frozen `1.x` machine contracts: [docs/CONTRACTS.md](docs/CONTRACTS.md)
 - Roadmap & upcoming tracks: [docs/ROADMAP.md](docs/ROADMAP.md)
 - Design docs: [docs/designs/](docs/designs/)
 - Security & threat model: [SECURITY.md](SECURITY.md)

@@ -1,6 +1,6 @@
 # Architecture — ai-wrap
 
-> Stack preset: `python` · Updated for Track 2 (`v0.9.3`-ready) — Spine A (Phases A1–A3), Spine B (`AGENTS.md` opt-in shim, automated VS Code `.vsix` CI/release pipeline, 7-manifest lockstep), `v0.9.1`/`v0.9.2` CLI/UI/setup/CI polish, and Track 2 multi-IDE hooks + `openai_compat` E2E verification.
+> Stack preset: `python` · Updated for Track 3 (`v1.0.0`-ready) — Spine A (Phases A1–A3), Spine B (`AGENTS.md` opt-in shim, automated VS Code `.vsix` CI/release pipeline, 7-manifest lockstep), `v0.9.1`/`v0.9.2` polish, Track 2 multi-IDE hooks + `openai_compat` E2E, and Track 3 compression tuning + `1.x` contract freeze (`docs/CONTRACTS.md`).
 > Human-owned: ai-wrap never overwrites this file after init. Keep it current —
 > every AI agent (any IDE, any provider) reads this first.
 
@@ -18,6 +18,7 @@ proxy (`ai-wrap[proxy]`) for API-key workloads.
 ai-wrap/
 ├── pyproject.toml                 # uv/hatchling metadata; core (4 deps) + optional [proxy] extra
 ├── docs/adr-001-unified-architecture.md
+├── docs/CONTRACTS.md              # Frozen 1.x machine contracts (SESSION_STATE, status --json, 25-tool MCP, hooks)
 ├── docs/ROADMAP.md                # Shipped milestones + queued incremental tracks
 ├── docs/designs/                  # RFCs: verifiable-local-offload.md (Spine A umbrella), phase-a1-*, phase-a2-*, phase-a3-*, spine-b-*
 ├── .github/workflows/             # Node 24 CI matrix (ruff check/format, pytest, .vsix ZIP verify) + PyPI & vsix-release
@@ -117,6 +118,8 @@ Implementation status: **Phase A3 (Spine A complete)** (`docs/designs/phase-a3-o
 - **Automated `.vsix` CI & release pipeline:** `extensions/vscode/` ships MIT `LICENSE`, 128×128 RGBA `media/icon.png`, recursive `.vscodeignore` globs (`**/*.ts`, `**/*.map`, `**/*.vsix`), and Marketplace metadata (`publisher = "ai-wrap"`). `.github/workflows/ci.yml` (`node-checks`, Node `22`) runs `@vscode/vsce@4.1.1 package --no-dependencies` and Python `zipfile` integrity checks; `.github/workflows/release.yml` enforces top-level `permissions: { contents: read }`, verifies tag parity across all **7** manifests + rebuilt `status_app.html` (`'version:"<tag>"'`), always attaches `.vsix` to GitHub Releases in `vsix-release`, and publishes to VS Code Marketplace (`VSCE_PAT`) and Open VSX (`ovsx@1.5.0` via `OVSX_PAT`) with `--skip-duplicate`. Both workflows run on Node 24-compatible action majors (`checkout@v7`, `setup-node@v7`, `upload-artifact@v7`, `download-artifact@v8`, `setup-uv@v10.4.2`).
 - **3-surface Handoff card details & CLI/setup parity (`v0.9.1`–`v0.9.2`):** `_build_handoff()` projects `branch`, `head_sha`, `guardrails`, `active_working_set`, and `known_issues` into collapsible `<details>` drawers across MCP App, VS Code webview, and `/dashboard`. CLI adds `--version`/`-V`, `handoff update --guardrail`/`--working-set`/`--issue` (`--clear-*`), `doctor` Antigravity plugin version drift detection, non-repo `setup` workspace prompt/write guards (`[y/N]` outside git repos), and base completion model filtering (`starcoder*`, `santacoder*`, `-Base`) in `recommender.py`.
 - **Multi-IDE lifecycle hooks & `openai_compat` E2E (`Track 2`, `D-0014`):** `hooks.py` (`--format auto|antigravity|claude|cursor|codex`), `probe.py` (`codex` detection respecting `$CODEX_HOME`), `ide_wire.py` (`wire_cursor_hooks`, `wire_codex_hooks`, `supports_mcp_wiring`), and `wizard.py` (`setup` / `--remove-hooks`) wire deterministic `SessionStart`/`Stop` handoff hooks across Antigravity, Claude Code, Cursor (`~/.cursor/hooks.json`, `loop_count` guard), and Codex CLI (`~/.codex/hooks.json`, hooks-only); OpenCode stays on the opt-in `AGENTS.md` shim. `scripts/e2e_lifecycle.py` includes Phase 8 (stdlib loopback single-slot `openai_compat` chat + split multi-model embeddings + Cursor/Codex hook checks in default `--strict` runs) and optional Phase 9 (`--live-openai-compat <url>` / `--live-embed-url <url>`).
+
+- **Multi-ecosystem compression tuning & `1.x` contract freeze (`Track 3`, `D-0015`):** Expanded `compress/skeleton.py` (`FAILURE_ANCHOR_RES`) and `compress/fidelity.py` (`extract_error_signatures`, `_IGNORED_CODE_RE`) across pytest, Rust/Cargo, JS/TS/pnpm/Vitest, Go, and CI annotations while filtering false positives (`SHA256`, `PY312`, `PEP561`, `ES2022`, `test_ValueError`). Published [`docs/CONTRACTS.md`](docs/CONTRACTS.md) and executable locks in `tests/test_contracts.py` (including AST-verified `D5` isolation and pure-stdlib top-level imports in `hooks.py` and `filtering.py`).
 
 - **Lockstep manifests (`0.9.2`):** `pyproject.toml`, `src/aiorch/__init__.py`, `plugins/antigravity/plugin.json`, `src/aiorch/plugins/antigravity/plugin.json`, `extensions/vscode/package.json`, `ui/mcp-app/package.json`, `ui/mcp-app/src/app.ts`, and rebuilt `src/aiorch/mcp/assets/status_app.html`. See `docs/ROADMAP.md` for upcoming tracks.
 

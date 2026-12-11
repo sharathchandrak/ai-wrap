@@ -19,17 +19,22 @@ FAILURE_ANCHOR_RES: tuple[re.Pattern[str], ...] = tuple(
         r"Traceback \(most recent call last\):",
         r"^\s*(?:FAILED|FAIL)\s+\S",
         r"--- FAIL:",
+        r"^\s*test\s+\S+\s+\.\.\.\s+FAILED\b",
         r"^\s*panic:",
+        r"\bpanicked at\b",
         r"^\s*npm ERR!",
-        r"\b(?:AssertionError|SyntaxError|TypeError|ValueError|RuntimeError|KeyError|AttributeError"
-        r"|ImportError|ModuleNotFoundError|FileNotFoundError|OSError)\b",
-        r"\bException:",
+        r"\bERR_[A-Z0-9_]+\b",
+        r"(?:^|[\s:(])[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?::|\s|$)",
+        r"^E\s+\S",
         r"\berror\[E\d+\]",
         r"\berror TS\d+",
         r":\d+:\d+:\s+[A-Z]+\d+\b",  # ruff / flake8
         r":\d+:(?:\d+:)?\s+error:",  # mypy / eslint / tsc
-        r"(?:^|\s)ERROR(?:\s|:|\[|$)",
+        r"^\s*(?:error|fatal):\s+\S",
+        r"^::error(?:\s+[^:]*)?::",
+        r"(?:^|\s)(?:ERROR|FATAL)(?:\s|:|\[|$)",
         r"^\s*Found [1-9]\d* errors?\b",
+        r"\bexit(?:ed)?(?:\s+with)?\s+code\s+[1-9]\d*\b",
         r"Command not found",
         r"timed out",
     )
