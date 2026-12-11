@@ -184,6 +184,10 @@
     {
       "description": "feat(tier0): collapse captured noisy passing runs and record capture excerpts",
       "commit": "684b0e2"
+    },
+    {
+      "description": "fix(cycle-1): force warm refresh in save_state, re-check inside lock, and fail-open on ValueError paths",
+      "commit": "ef0cb09"
     }
   ],
   "active_working_set": [],
@@ -192,8 +196,18 @@
   "active_provider": "local",
   "ai_brief": "",
   "branch": "feat/v1.1-cycle1-warm-resume",
-  "head_sha": "684b0e2996a601a97e8403e01542917d391dac15",
+  "head_sha": "ef0cb09b67f0467373fecd1c6b702d3b1a626e27",
   "recent_commits": [
+    {
+      "sha": "ef0cb09",
+      "subject": "fix(cycle-1): force warm refresh in save_state, re-check inside lock, and fail-open on ValueError paths",
+      "date": "2026-12-12"
+    },
+    {
+      "sha": "72aa529",
+      "subject": "chore: update Cycle 1 handoff with worktree guardrail",
+      "date": "2026-12-12"
+    },
     {
       "sha": "684b0e2",
       "subject": "feat(tier0): collapse captured noisy passing runs and record capture excerpts",
@@ -208,18 +222,8 @@
       "sha": "81aa2e2",
       "subject": "feat(state): add lock-guarded warm mid-feature context builder",
       "date": "2026-12-12"
-    },
-    {
-      "sha": "63fc9c3",
-      "subject": "feat(repomap): add hotness ranking, untracked files, and Lstart-Lend anchors",
-      "date": "2026-12-12"
-    },
-    {
-      "sha": "b28a426",
-      "subject": "docs: add v1.1 zero-click context engine spec and Cycle 1 plan",
-      "date": "2026-12-12"
     }
   ],
   "working_tree_changes": [],
-  "updated_at": "2026-12-11T19:25:19.144795Z"
+  "updated_at": "2026-12-11T19:34:09.113279Z"
 }
