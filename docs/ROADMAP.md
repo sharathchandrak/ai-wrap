@@ -12,6 +12,7 @@ Living status and upcoming tracks for `ai-wrap` (governed by [D-0007](../.ai-con
 | **Spine A (Phases A1–A3)** | `v0.9.0` | Deterministic-first diff/log/Tier 0 skeletons, secret scrubbing & bounded captures, fidelity gate, SQLite v3 telemetry, two-plane `offload.repo` / `offload.global` accounting, model-partitioned cache v2, `[local_runtime]` (`ollama`, `openai_compat` / `llama-server`, `none`), split embeddings, capability-gated 3-surface UIs, and `last_hook.json` receipts. | [verifiable-local-offload.md](designs/verifiable-local-offload.md) |
 | **Spine B (Interop & Distribution)** | `v0.9.0` | Opt-in `AGENTS.md` shim (`--target agents`), automated VS Code `.vsix` CI verification & GitHub Release attachment, PyPI Trusted Publishing, and `v0.9.0` documentation overhaul. | [spine-b-distribution-and-docs.md](designs/spine-b-distribution-and-docs.md) |
 | **Daily-Driver Polish & CI Hygiene** | `v0.9.1` | Collapsible Handoff card sub-sections (`branch`, `head_sha`, `guardrails`, `active_working_set`, `known_issues`) across MCP App, VS Code webview, and `/dashboard`; `ai-wrap --version`/`-V`; `handoff update` list flags (`--guardrail`, `--working-set`, `--issue`); `doctor` Antigravity plugin version drift check; Node 24 GitHub Actions upgrade; and Ruff `format --check` CI enforcement. | [CHANGELOG.md](../CHANGELOG.md) |
+| **Setup & Registry Release Polish** | `v0.9.2` | Non-repo `ai-wrap setup` workspace prompt/write guard (`[y/N]` outside git repos), base completion model filtering (`starcoder*`, `santacoder*`, `-Base`) in `recommender.py`, idempotent `--skip-duplicate` VS Code Marketplace & Open VSX auto-publishing (`VSCE_PAT` / `OVSX_PAT`), and `0.9.2` lockstep. | [CHANGELOG.md](../CHANGELOG.md) |
 
 ---
 
@@ -19,12 +20,8 @@ Living status and upcoming tracks for `ai-wrap` (governed by [D-0007](../.ai-con
 
 Picked up incrementally based on real daily-driver usage:
 
-### Next Patch (v0.9.2 Queue — Implemented on `main`, Pending Release)
-- **Non-repo `ai-wrap setup` workspace guard *(implemented)*:** Default workspace prompts (`Initialize .ai-context/` and workspace `.vscode/mcp.json`) to `[y/N]` (and skip non-interactive workspace writes) when `cwd` is not a git repository (e.g., `C:\Windows\System32` or `$HOME`), preventing stray workspace files in system or home directories.
-- **Instruction-tuned `coder` model filtering *(implemented)*:** Exclude base code-completion models (such as `starcoder2`, `santacoder`, and `-Base` variants) from both `router` and `coder` recommendations in `src/aiorch/system/recommender.py` so `ai-wrap setup` recommends models capable of structured JSON diff/log overlays.
-
 ### Track 1 — Distribution & Package Managers
-- **VS Code Marketplace & Open VSX auto-publishing:** Configure `VSCE_PAT` and `OVSX_PAT` repository secrets (plus one-time `ovsx create-namespace ai-wrap`) so tagged releases automatically publish `.vsix` to both registries alongside GitHub Releases.
+- **VS Code Marketplace & Open VSX auto-publishing *(shipped in `v0.9.2`)*:** `VSCE_PAT` and `OVSX_PAT` secrets configured (`ai-wrap` publisher/namespace); tagged releases attach `.vsix` to GitHub Releases and auto-publish to both registries with `--skip-duplicate`.
 - **Homebrew & Winget manifests:** Publish `Formula/ai-wrap.rb` and Winget manifests pointing at GitHub Release / PyPI artifacts once `0.9.x` stabilizes.
 
 ### Track 2 — Live Runtime & Multi-IDE Verification

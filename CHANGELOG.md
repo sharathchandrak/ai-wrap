@@ -2,6 +2,15 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [0.9.2] — 2026-12-11
+
+### Fixed
+- **Non-repo `ai-wrap setup` workspace guard:** `ai-wrap setup` now defaults `.ai-context/` initialization and VS Code workspace `.vscode/mcp.json` prompts to `[y/N]` (and skips non-interactive workspace writes while preserving global IDE wiring) when run outside a git repository.
+- **Instruction-tuned `coder` model filtering:** `recommender.py` now excludes non-instruction-tuned base completion models (`starcoder*`, `santacoder*`, and `-Base` variants) from both `router` and `coder` recommendations so `ai-wrap setup` picks models capable of structured JSON diff/log overlays.
+
+### Changed
+- **Idempotent Marketplace & Open VSX publishing:** Added `--skip-duplicate` to `@vscode/vsce@4.1.1` and `ovsx@1.5.0` publish steps in `.github/workflows/release.yml`, and bumped all 7 manifests + rebuilt `src/aiorch/mcp/assets/status_app.html` lockstep to `0.9.2`.
+
 ## [0.9.1] — 2026-12-11
 
 ### Added

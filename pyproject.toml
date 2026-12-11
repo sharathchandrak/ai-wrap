@@ -1,6 +1,6 @@
 [project]
 name = "ai-wrap"
-version = "0.9.1"
+version = "0.9.2"
 description = "Local-first AI development workflow orchestration: git-tracked .ai-context/ handoffs, Ollama compression CLI, MCP stdio server, and optional localhost failover proxy."
 readme = "README.md"
 license = { text = "MIT" }

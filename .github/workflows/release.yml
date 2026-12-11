@@ -113,7 +113,7 @@ jobs:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
         run: |
           if [ -n "${VSCE_PAT:-}" ]; then
-            npx --yes @vscode/vsce@4.1.1 publish --packagePath "$VSIX_PATH" --no-dependencies
+            npx --yes @vscode/vsce@4.1.1 publish --packagePath "$VSIX_PATH" --no-dependencies --skip-duplicate
           else
             echo "VSCE_PAT not configured; skipping VS Code Marketplace publish."
           fi
@@ -123,7 +123,7 @@ jobs:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
           if [ -n "${OVSX_PAT:-}" ]; then
-            npx --yes ovsx@1.5.0 publish "$VSIX_PATH"
+            npx --yes ovsx@1.5.0 publish "$VSIX_PATH" --skip-duplicate
           else
             echo "OVSX_PAT not configured; skipping Open VSX publish."
           fi
