@@ -34,6 +34,7 @@ from aiorch.config import (
     save_local_runtime,
     save_profile_selection,
     set_global_preset,
+    set_shell_guard,
     write_global_config,
 )
 
@@ -348,3 +349,36 @@ def test_save_local_runtime_round_trip_and_guards() -> None:
     path.write_text("broken = [", encoding="utf-8")
     with pytest.raises(ConfigError, match="Invalid global config"):
         save_local_runtime(backend="none")
+
+
+def test_setup_config_default_and_set_shell_guard_preserves_sections() -> None:
+    assert GlobalConfig().setup.shell_guard is False
+
+    cfg_path = global_config_path()
+    # Creates default global config when absent and persists [setup].shell_guard = true
+    assert set_shell_guard(True) == cfg_path
+    assert load_global_config().setup.shell_guard is True
+
+    # Preserves comments, [profiles.*], [local_runtime], and [routing] when toggling
+    cfg_path.write_text(
+        '# keep top comment\ndefault_profile = "12gb"\n\n'
+        '[local_runtime]\nbackend = "openai_compat"\nbase_url = "http://127.0.0.1:8080"\n\n'
+        '[profiles.custom]\nrouter = "llama3.2:latest"\n\n'
+        '[routing]\npreset = "quota_saver"\n',
+        encoding="utf-8",
+    )
+    set_shell_guard(True)
+    updated_on = cfg_path.read_text(encoding="utf-8")
+    parsed_on = tomllib.loads(updated_on)
+    assert parsed_on["setup"]["shell_guard"] is True
+    assert parsed_on["local_runtime"]["base_url"] == "http://127.0.0.1:8080"
+    assert parsed_on["profiles"]["custom"]["router"] == "llama3.2:latest"
+    assert parsed_on["routing"]["preset"] == "quota_saver"
+    assert "# keep top comment" in updated_on
+    assert load_global_config().setup.shell_guard is True
+
+    set_shell_guard(False)
+    parsed_off = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    assert parsed_off["setup"]["shell_guard"] is False
+    assert parsed_off["local_runtime"]["backend"] == "openai_compat"
+    assert load_global_config().setup.shell_guard is False

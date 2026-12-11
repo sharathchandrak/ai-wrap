@@ -362,6 +362,11 @@ def setup(
     skip_ide: bool = typer.Option(False, "--skip-ide", help="Skip IDE MCP configuration prompts."),
     pull_models: bool | None = typer.Option(None, "--pull-models/--no-pull-models", help="Pull missing Ollama models."),
     remove_hooks: bool = typer.Option(False, "--remove-hooks", help="Remove installed IDE lifecycle hooks."),
+    shell_guard: bool | None = typer.Option(
+        None,
+        "--shell-guard/--no-shell-guard",
+        help="Enable or disable opt-in PreToolUse auto-compression hooks (Antigravity + Claude Code).",
+    ),
 ) -> None:
     """Guided out-of-the-box setup: scan hardware, pick models, init repo, and wire IDEs."""
     result = run_setup_wizard(
@@ -375,6 +380,7 @@ def setup(
         skip_ide=skip_ide,
         pull_models=pull_models,
         remove_hooks=remove_hooks,
+        shell_guard=shell_guard,
     )
     if not result["healthy"] and not dry_run:
         raise typer.Exit(1)

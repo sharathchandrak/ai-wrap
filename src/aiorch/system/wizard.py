@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -26,6 +27,7 @@ from aiorch.config import (
     resolve_embed_runtime,
     resolve_runtime_url,
     save_profile_selection,
+    set_shell_guard,
 )
 from aiorch.state import gitinfo
 from aiorch.state.ide_sync import sync_ide_shims
@@ -466,13 +468,19 @@ def _wire_hooks_for_ide(
     write_ide: bool,
     dry_run: bool,
     wired_mcp: bool,
+    shell_guard: bool = False,
 ) -> dict | None:
     if ide_id == "antigravity":
         prompt = "Install Antigravity lifecycle hooks plugin (auto SessionStart/Stop handoffs)?"
         confirm = typer.confirm(prompt, default=True) if interactive else write_ide
         if not confirm:
             return None
-        res = wire_antigravity_plugin(config_path.parent / "plugins", include_mcp=not wired_mcp, dry_run=dry_run)
+        res = wire_antigravity_plugin(
+            config_path.parent / "plugins",
+            include_mcp=not wired_mcp,
+            shell_guard=shell_guard,
+            dry_run=dry_run,
+        )
         verb = "Would install" if dry_run else "Installed"
         console.print(f"  [green]{verb}[/green] Antigravity hooks plugin -> {res['path']}")
         return res
@@ -480,7 +488,7 @@ def _wire_hooks_for_ide(
         "claude_code": (
             config_path.parent / ".claude" / "settings.json",
             "Claude Code SessionStart/Stop hooks",
-            wire_claude_hooks,
+            partial(wire_claude_hooks, shell_guard=shell_guard),
             "",
         ),
         "cursor": (
@@ -521,6 +529,7 @@ def _wire_detected_ides(
     interactive: bool,
     write_ide: bool,
     dry_run: bool,
+    shell_guard: bool = False,
 ) -> list[dict]:
     detected = [i for i in report.ides if i.detected]
     if not detected:
@@ -553,6 +562,7 @@ def _wire_detected_ides(
             write_ide=write_ide,
             dry_run=dry_run,
             wired_mcp=confirmed,
+            shell_guard=shell_guard,
         ):
             wired.append(hook_res)
     return wired
@@ -631,6 +641,43 @@ def _bootstrap_repo_step(console: Console, resolved: Path, *, interactive: bool,
     return initialized
 
 
+def _resolve_effective_shell_guard(shell_guard: bool | None, *, dry_run: bool) -> bool:
+    if shell_guard is not None:
+        if not dry_run:
+            set_shell_guard(shell_guard)
+        return shell_guard
+    try:
+        return load_global_config().setup.shell_guard
+    except ConfigError:
+        return False
+
+
+def _apply_shell_guard_toggle(console: Console, *, enabled: bool, dry_run: bool) -> dict:
+    if not dry_run:
+        set_shell_guard(enabled)
+    home = Path.home()
+    wired_hooks: list[dict] = []
+    agy_cfg_dir = home / ".gemini" / "config"
+    agy_plugins_dir = agy_cfg_dir / "plugins"
+    if agy_cfg_dir.is_dir() or agy_plugins_dir.is_dir() or (home / ".gemini" / "antigravity").is_dir():
+        wired_hooks.append(
+            wire_antigravity_plugin(agy_plugins_dir, include_mcp=False, shell_guard=enabled, dry_run=dry_run)
+        )
+    claude_dir = home / ".claude"
+    claude_settings = claude_dir / "settings.json"
+    if claude_dir.is_dir() or (home / ".claude.json").is_file() or claude_settings.is_file():
+        wired_hooks.append(wire_claude_hooks(claude_settings, shell_guard=enabled, dry_run=dry_run))
+
+    verb = "Would update" if dry_run else "Updated"
+    state_label = "enabled" if enabled else "disabled"
+    console.print(f"[green]{verb}[/green] shell_guard = {enabled} ({state_label})")
+    for item in wired_hooks:
+        console.print(f"  [green]{verb}[/green] {item['ide']} -> {item['path']}")
+    if not wired_hooks:
+        console.print("[dim]No Antigravity or Claude Code directories found.[/dim]")
+    return {"shell_guard": enabled, "wired_hooks": wired_hooks, "healthy": True, "dry_run": dry_run}
+
+
 def run_setup_wizard(
     root: Path,
     *,
@@ -643,6 +690,7 @@ def run_setup_wizard(
     skip_ide: bool = False,
     pull_models: bool | None = None,
     remove_hooks: bool = False,
+    shell_guard: bool | None = None,
 ) -> dict:
     """Guided machine scan, model selection (llmfit/builtin), config write, and per-IDE wiring."""
     resolved = root.resolve()
@@ -660,6 +708,8 @@ def run_setup_wizard(
         if not removed:
             console.print("[dim]No installed ai-wrap IDE hooks found.[/dim]")
         return {"removed_hooks": removed, "healthy": True, "dry_run": dry_run}
+    if shell_guard is not None and not write_ide and pull_models is None and not no_ollama:
+        return _apply_shell_guard_toggle(console, enabled=shell_guard, dry_run=dry_run)
     interactive = sys.stdin.isatty() and not yes and not dry_run
     report = probe_machine(resolved, check_ollama=not no_ollama)
 
@@ -683,12 +733,19 @@ def run_setup_wizard(
         use_llmfit=use_llmfit,
         pull_models=pull_models,
     )
+    effective_guard = _resolve_effective_shell_guard(shell_guard, dry_run=dry_run)
     repo_initialized = _bootstrap_repo_step(console, resolved, interactive=interactive, dry_run=dry_run)
     wired_ides = (
         []
         if skip_ide
         else _wire_detected_ides(
-            console, resolved, report, interactive=interactive, write_ide=write_ide, dry_run=dry_run
+            console,
+            resolved,
+            report,
+            interactive=interactive,
+            write_ide=write_ide,
+            dry_run=dry_run,
+            shell_guard=effective_guard,
         )
     )
 

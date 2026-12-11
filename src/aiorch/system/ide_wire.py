@@ -107,32 +107,44 @@ def resolve_hook_command(event: str, *, fmt: str | None = None) -> str:
     return f"{quoted} -m aiorch.hooks {event}{suffix}"
 
 
-def _build_antigravity_hooks_json() -> str:
-    payload = {
-        "ai-wrap-handoff": {
-            "SessionStart": [
-                {
-                    "type": "command",
-                    "command": resolve_hook_command("session-start", fmt="antigravity"),
-                    "timeout": 10,
-                }
-            ],
-            "Stop": [
-                {
-                    "type": "command",
-                    "command": resolve_hook_command("stop"),
-                    "timeout": 10,
-                }
-            ],
-        }
+def _build_antigravity_hooks_json(*, shell_guard: bool = False) -> str:
+    hooks: dict[str, list[dict]] = {
+        "SessionStart": [
+            {
+                "type": "command",
+                "command": resolve_hook_command("session-start", fmt="antigravity"),
+                "timeout": 10,
+            }
+        ],
+        "Stop": [
+            {
+                "type": "command",
+                "command": resolve_hook_command("stop"),
+                "timeout": 10,
+            }
+        ],
     }
-    return json.dumps(payload, indent=2) + "\n"
+    if shell_guard:
+        hooks["PreToolUse"] = [
+            {
+                "matcher": "run_command",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": resolve_hook_command("pre-tool", fmt="antigravity"),
+                        "timeout": 5,
+                    }
+                ],
+            }
+        ]
+    return json.dumps({"ai-wrap-handoff": hooks}, indent=2) + "\n"
 
 
 def wire_antigravity_plugin(
     plugins_root: Path,
     *,
     include_mcp: bool = False,
+    shell_guard: bool = False,
     dry_run: bool = False,
 ) -> dict:
     """Install packaged Antigravity plugin (hooks, rules, skills) into plugins_root/ai-wrap."""
@@ -140,7 +152,7 @@ def wire_antigravity_plugin(
     pkg = importlib.resources.files("aiorch.plugins.antigravity")
     files_map: dict[str, str] = {
         "plugin.json": (pkg / "plugin.json").read_text(encoding="utf-8"),
-        "hooks.json": _build_antigravity_hooks_json(),
+        "hooks.json": _build_antigravity_hooks_json(shell_guard=shell_guard),
         "rules/AGENTS.md": (pkg / "rules" / "AGENTS.md").read_text(encoding="utf-8"),
         "skills/ai-wrap-workflow/SKILL.md": (pkg / "skills" / "ai-wrap-workflow" / "SKILL.md").read_text(
             encoding="utf-8"
@@ -194,7 +206,15 @@ def _load_json_dict(path: Path) -> tuple[dict, str, bool]:
 
 
 def _update_claude_hook_event(
-    hooks_section: dict, key: str, event: str, *, fmt: str = "claude", remove: bool, settings_path: Path
+    hooks_section: dict,
+    key: str,
+    event: str,
+    *,
+    fmt: str = "claude",
+    remove: bool,
+    settings_path: Path,
+    matcher: str | None = None,
+    timeout: int = 10,
 ) -> None:
     existing_list = hooks_section.get(key)
     if existing_list is None:
@@ -204,7 +224,12 @@ def _update_claude_hook_event(
     else:
         raise ValueError(f"Expected 'hooks.{key}' to be a JSON list in {settings_path}")
     if not remove:
-        groups.append({"hooks": [{"type": "command", "command": resolve_hook_command(event, fmt=fmt), "timeout": 10}]})
+        group: dict[str, object] = {
+            "hooks": [{"type": "command", "command": resolve_hook_command(event, fmt=fmt), "timeout": timeout}]
+        }
+        if matcher is not None:
+            group = {"matcher": matcher, **group}
+        groups.append(group)
     if groups:
         hooks_section[key] = groups
     else:
@@ -216,6 +241,8 @@ def _wire_claude_style_hooks(
     *,
     ide_label: str,
     fmt: str,
+    manage_pre_tool: bool = False,
+    shell_guard: bool = False,
     dry_run: bool = False,
     remove: bool = False,
 ) -> dict:
@@ -228,6 +255,17 @@ def _wire_claude_style_hooks(
 
     for key, event in (("SessionStart", "session-start"), ("Stop", "stop")):
         _update_claude_hook_event(hooks_section, key, event, fmt=fmt, remove=remove, settings_path=settings_path)
+    if manage_pre_tool:
+        _update_claude_hook_event(
+            hooks_section,
+            "PreToolUse",
+            "pre-tool",
+            fmt=fmt,
+            remove=(remove or not shell_guard),
+            settings_path=settings_path,
+            matcher="Bash",
+            timeout=5,
+        )
 
     if hooks_section:
         data["hooks"] = hooks_section
@@ -253,12 +291,19 @@ def _wire_claude_style_hooks(
 def wire_claude_hooks(
     settings_path: Path,
     *,
+    shell_guard: bool = False,
     dry_run: bool = False,
     remove: bool = False,
 ) -> dict:
-    """Idempotently install or remove ai-wrap SessionStart/Stop hooks in Claude Code settings.json."""
+    """Idempotently install or remove ai-wrap SessionStart/Stop/PreToolUse hooks in Claude Code settings.json."""
     return _wire_claude_style_hooks(
-        settings_path, ide_label="claude_code_hooks", fmt="claude", dry_run=dry_run, remove=remove
+        settings_path,
+        ide_label="claude_code_hooks",
+        fmt="claude",
+        manage_pre_tool=True,
+        shell_guard=shell_guard,
+        dry_run=dry_run,
+        remove=remove,
     )
 
 

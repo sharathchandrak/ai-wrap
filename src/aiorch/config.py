@@ -321,6 +321,10 @@ class DashboardConfig(BaseModel):
     cost_per_mtok: float = 3.0  # USD per million tokens, for the ROI savings heuristic
 
 
+class SetupConfig(BaseModel):
+    shell_guard: bool = False
+
+
 class GlobalConfig(BaseModel):
     default_profile: str = "6gb"
     ollama: OllamaConfig = Field(default_factory=OllamaConfig)
@@ -331,6 +335,7 @@ class GlobalConfig(BaseModel):
     providers: dict[str, ProviderConfig] = Field(default_factory=dict)  # empty = local-only
     subscriptions: dict[str, SubscriptionConfig] = Field(default_factory=dict)
     dashboard: DashboardConfig = Field(default_factory=DashboardConfig)
+    setup: SetupConfig = Field(default_factory=SetupConfig)
 
     def profile(self, name: str | None = None) -> ModelProfile:
         key = name or self.default_profile
@@ -424,6 +429,9 @@ keep_alive = "30m"
 
 # [dashboard]
 # cost_per_mtok = 3.0         # heuristic USD per million tokens for ROI display
+
+# [setup]
+# shell_guard = false         # opt-in PreToolUse auto-compression hooks (Antigravity + Claude Code)
 
 # --- Optional cloud / remote providers (keys go in credentials.env, never here) ---
 
@@ -650,6 +658,20 @@ def set_global_preset(preset: str) -> Path:
         if not path.exists():
             _write_global_config_unlocked()
         new_text = _patch_toml_section(path.read_text(encoding="utf-8"), "routing", {"preset": preset})
+        return _write_validated_global_toml(path, new_text)
+
+
+def set_shell_guard(enabled: bool) -> Path:
+    """Persist `[setup].shell_guard` in ~/.ai-wrap/config.toml via section-scoped patching."""
+    path = global_config_path()
+    with _global_config_lock():
+        if not path.exists():
+            _write_global_config_unlocked()
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ConfigError(f"Invalid global config in {path}: {exc}") from exc
+        new_text = _patch_toml_section(text, "setup", {"shell_guard": bool(enabled)})
         return _write_validated_global_toml(path, new_text)
 
 

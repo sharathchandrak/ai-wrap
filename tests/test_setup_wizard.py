@@ -502,3 +502,174 @@ def test_setup_wires_cursor_and_codex_hooks_and_remove_hooks_cleans_all(tmp_path
     assert rem.exit_code == 0, rem.output
     assert json.loads(cursor_hooks.read_text(encoding="utf-8")) == {"version": 1}
     assert json.loads(codex_hooks.read_text(encoding="utf-8")) == {}
+
+
+def test_wire_antigravity_and_claude_shell_guard_pre_tool_use(tmp_path: Path) -> None:
+    from aiorch.system.ide_wire import resolve_hook_command, wire_antigravity_plugin, wire_claude_hooks
+
+    plugins_root = tmp_path / "plugins"
+    wire_antigravity_plugin(plugins_root, include_mcp=False, shell_guard=False)
+    agy_hooks_path = plugins_root / "ai-wrap" / "hooks.json"
+    agy_off = json.loads(agy_hooks_path.read_text(encoding="utf-8"))["ai-wrap-handoff"]
+    assert set(agy_off) == {"SessionStart", "Stop"}
+
+    wire_antigravity_plugin(plugins_root, include_mcp=False, shell_guard=True)
+    agy_on = json.loads(agy_hooks_path.read_text(encoding="utf-8"))["ai-wrap-handoff"]
+    assert set(agy_on) == {"SessionStart", "Stop", "PreToolUse"}
+    assert agy_on["PreToolUse"] == [
+        {
+            "matcher": "run_command",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": resolve_hook_command("pre-tool", fmt="antigravity"),
+                    "timeout": 5,
+                }
+            ],
+        }
+    ]
+
+    wire_antigravity_plugin(plugins_root, include_mcp=False, shell_guard=False)
+    agy_reverted = json.loads(agy_hooks_path.read_text(encoding="utf-8"))["ai-wrap-handoff"]
+    assert set(agy_reverted) == {"SessionStart", "Stop"}
+
+    claude_settings = tmp_path / ".claude" / "settings.json"
+    claude_settings.parent.mkdir(parents=True)
+    user_pre_tool = {"matcher": "Write", "hooks": [{"type": "command", "command": "echo user-write-guard"}]}
+    user_session = {"hooks": [{"type": "command", "command": "echo user-session"}]}
+    claude_settings.write_text(
+        json.dumps({"hooks": {"SessionStart": [user_session], "PreToolUse": [user_pre_tool]}}),
+        encoding="utf-8",
+    )
+
+    wire_claude_hooks(claude_settings, shell_guard=False)
+    c_off = json.loads(claude_settings.read_text(encoding="utf-8"))["hooks"]
+    assert c_off["PreToolUse"] == [user_pre_tool]
+    assert len(c_off["SessionStart"]) == 2 and len(c_off["Stop"]) == 1
+
+    wire_claude_hooks(claude_settings, shell_guard=True)
+    wire_claude_hooks(claude_settings, shell_guard=True)
+    c_on = json.loads(claude_settings.read_text(encoding="utf-8"))["hooks"]
+    assert len(c_on["PreToolUse"]) == 2
+    assert c_on["PreToolUse"][0] == user_pre_tool
+    assert c_on["PreToolUse"][1] == {
+        "matcher": "Bash",
+        "hooks": [
+            {
+                "type": "command",
+                "command": resolve_hook_command("pre-tool", fmt="claude"),
+                "timeout": 5,
+            }
+        ],
+    }
+
+    wire_claude_hooks(claude_settings, shell_guard=False)
+    c_toggled_off = json.loads(claude_settings.read_text(encoding="utf-8"))["hooks"]
+    assert c_toggled_off["PreToolUse"] == [user_pre_tool]
+    assert len(c_toggled_off["SessionStart"]) == 2 and len(c_toggled_off["Stop"]) == 1
+
+    wire_claude_hooks(claude_settings, shell_guard=True, remove=True)
+    c_removed = json.loads(claude_settings.read_text(encoding="utf-8"))["hooks"]
+    assert c_removed["PreToolUse"] == [user_pre_tool]
+    assert c_removed["SessionStart"] == [user_session]
+    assert "Stop" not in c_removed
+
+
+def test_setup_shell_guard_standalone_and_upgrade_preservation(git_repo: Path, tmp_path: Path, monkeypatch) -> None:
+    from aiorch.state.ide_sync import sync_ide_shims
+    from aiorch.state.store import init_context
+    from aiorch.system.ide_wire import resolve_hook_command
+    from aiorch.system.probe import DetectedIde
+
+    home = tmp_path / "home"
+    (home / ".gemini" / "config").mkdir(parents=True)
+    (home / ".claude").mkdir(parents=True)
+    user_pre_tool = {"matcher": "Edit", "hooks": [{"type": "command", "command": "echo keep-edit-hook"}]}
+    claude_settings = home / ".claude" / "settings.json"
+    claude_settings.write_text(json.dumps({"hooks": {"PreToolUse": [user_pre_tool]}}), encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: home))
+
+    def fail_probe(*_args, **_kwargs):
+        raise AssertionError("standalone --shell-guard must not probe machine or Ollama")
+
+    monkeypatch.setattr("aiorch.cli.probe_machine", fail_probe)
+    monkeypatch.setattr("aiorch.system.wizard.probe_machine", fail_probe)
+
+    dry = runner.invoke(app, ["setup", "--shell-guard", "--dry-run"])
+    assert dry.exit_code == 0, dry.output
+    assert load_global_config().setup.shell_guard is False
+    agy_hooks = home / ".gemini" / "config" / "plugins" / "ai-wrap" / "hooks.json"
+    assert not agy_hooks.exists()
+
+    enabled = runner.invoke(app, ["setup", "--shell-guard"])
+    assert enabled.exit_code == 0, enabled.output
+    assert load_global_config().setup.shell_guard is True
+    assert not (git_repo / ".ai-context").exists()
+    agy_data = json.loads(agy_hooks.read_text(encoding="utf-8"))["ai-wrap-handoff"]
+    assert "PreToolUse" in agy_data
+    claude_data = json.loads(claude_settings.read_text(encoding="utf-8"))["hooks"]
+    assert user_pre_tool in claude_data["PreToolUse"]
+    assert any(
+        h.get("hooks", [{}])[0].get("command") == resolve_hook_command("pre-tool", fmt="claude")
+        for h in claude_data["PreToolUse"]
+    )
+
+    # Full `setup --yes --no-ollama --write-ide` upgrade preserves previously enabled shell_guard
+    fake_report = MachineReport(
+        os_name="Linux",
+        arch="x86_64",
+        python_version="3.12.0",
+        total_ram_gb=16.0,
+        gpus=[],
+        recommended_profile="cpu",
+        tools={"git": True, "uv": True, "llmfit": False, "ollama": False},
+        git_version="git version 2.44.0",
+        package_manager="apt-get",
+        proxy_installed=False,
+        cloud_keys_present={"ANTHROPIC_API_KEY": False, "GEMINI_API_KEY": False},
+        ollama=OllamaStatus(binary_found=False, base_url="http://localhost:11434", reachable=False),
+        ides=[
+            DetectedIde(
+                id="antigravity",
+                name="Antigravity",
+                config_path=str(home / ".gemini" / "config" / "mcp_config.json"),
+                detected=True,
+                reason="test",
+            ),
+            DetectedIde(
+                id="claude_code",
+                name="Claude Code",
+                config_path=str(home / ".claude.json"),
+                detected=True,
+                reason="test",
+            ),
+        ],
+        install_commands={"ollama": "curl", "llmfit": "curl", "uv": "curl"},
+    )
+    monkeypatch.setattr("aiorch.cli.probe_machine", lambda root, **kw: fake_report)
+    monkeypatch.setattr("aiorch.system.wizard.probe_machine", lambda root, **kw: fake_report)
+
+    upgraded = runner.invoke(app, ["setup", "--path", str(git_repo), "--yes", "--no-ollama", "--write-ide"])
+    assert upgraded.exit_code == 0, upgraded.output
+    assert load_global_config().setup.shell_guard is True
+    assert "PreToolUse" in json.loads(agy_hooks.read_text(encoding="utf-8"))["ai-wrap-handoff"]
+    claude_after_upgrade = json.loads(claude_settings.read_text(encoding="utf-8"))["hooks"]
+    assert len(claude_after_upgrade["PreToolUse"]) == 2
+
+    # Standalone `--no-shell-guard` strips ai-wrap PreToolUse while keeping SessionStart/Stop and user hooks
+    monkeypatch.setattr("aiorch.cli.probe_machine", fail_probe)
+    monkeypatch.setattr("aiorch.system.wizard.probe_machine", fail_probe)
+    disabled = runner.invoke(app, ["setup", "--no-shell-guard"])
+    assert disabled.exit_code == 0, disabled.output
+    assert load_global_config().setup.shell_guard is False
+    agy_after_disable = json.loads(agy_hooks.read_text(encoding="utf-8"))["ai-wrap-handoff"]
+    assert set(agy_after_disable) == {"SessionStart", "Stop"}
+    claude_after_disable = json.loads(claude_settings.read_text(encoding="utf-8"))["hooks"]
+    assert claude_after_disable["PreToolUse"] == [user_pre_tool]
+    assert len(claude_after_disable["SessionStart"]) == 1 and len(claude_after_disable["Stop"]) == 1
+
+    # Generated IDE shim mentions `ai-wrap run -- <cmd>` alongside `ai-wrap check`
+    init_context(git_repo)
+    sync_ide_shims(git_repo, targets=["claude"])
+    shim_text = (git_repo / ".claude" / "CLAUDE.local.md").read_text(encoding="utf-8")
+    assert "ai-wrap check <name>" in shim_text and "ai-wrap run -- <cmd>" in shim_text
