@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 from pathlib import Path
 
 from aiorch.compress.filtering import scrub_secrets
 from aiorch.state import gitinfo
 from aiorch.state.store import StateError, handoff_path, load_state
+from aiorch.state.warm_context import format_warm_block, warm_context_path
 from aiorch.telemetry.db import db_path, get_runtime_state
 
 MARKER = "<ai-wrap-handoff"
 BRIEF_CHAR_CAP = 3200  # ~800 tokens
+WARM_BLOCK_CAP = 1200
+WARM_BRIEF_TOTAL_CAP = 4400
 _CLOSE_TAG_RE = re.compile(r"</ai-wrap-handoff\s*>", re.IGNORECASE)
 
 
@@ -89,7 +94,74 @@ def _git_context_sections(root: Path, state) -> list[str]:
     return parts
 
 
-def build_handoff_prompt(root: Path) -> str:
+def _format_verification_line(ver: dict) -> str:
+    outcome = "PASS" if ver.get("ok") else "FAIL"
+    ts = str(ver.get("ts", ""))[:19]
+    line = (
+        f"Last Tier 0 check: {ver.get('check', '?')} {outcome} "
+        f"(exit {ver.get('returncode', '?')}, {ver.get('duration_ms', 0)}ms, {ts}Z)"
+    )
+    if cap := str(ver.get("capture_path") or "").strip():
+        line += f" | capture: {cap}"
+    if exc := " ".join(str(ver.get("excerpt") or "").split()):
+        line += f" | excerpt: {exc[:240]}"
+    return line
+
+
+def _warm_entry_drifted(root: Path, item: object) -> bool:
+    if not isinstance(item, dict):
+        return True
+    rel = str(item.get("path") or "").strip()
+    if not rel:
+        return True
+    try:
+        st = os.stat(root / rel)
+    except OSError:
+        return True
+    return not stat.S_ISREG(st.st_mode) or st.st_mtime_ns != item.get("mtime_ns") or st.st_size != item.get("size")
+
+
+def _warm_dirty_stale(root: Path, state, warm: dict) -> bool:
+    if str(warm.get("head_sha") or "") != str(state.head_sha or ""):
+        return True
+    dirty_files = warm.get("dirty_files")
+    if not isinstance(dirty_files, list):
+        return True
+    return any(_warm_entry_drifted(root, item) for item in dirty_files)
+
+
+def _sanitize_warm_payload(warm: dict) -> dict:
+    sanitized = dict(warm)
+    for key in ("hot_symbols", "diff_skeleton"):
+        if key in sanitized and sanitized[key] is not None:
+            sanitized[key] = _sanitize_brief(str(sanitized[key]))
+    topics = sanitized.get("cached_qa_topics")
+    if isinstance(topics, list):
+        sanitized["cached_qa_topics"] = [
+            {**t, "question": _sanitize_brief(str(t.get("question") or ""))} if isinstance(t, dict) else t
+            for t in topics
+        ]
+    return sanitized
+
+
+def _load_warm_section(root: Path, state, max_chars: int) -> str:
+    if max_chars <= 0:
+        return ""
+    try:
+        warm = json.loads(warm_context_path(root).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(warm, dict):
+        return ""
+    stale = _warm_dirty_stale(root, state, warm)
+    block = format_warm_block(_sanitize_warm_payload(warm), stale=stale, max_chars=max_chars)
+    if not block:
+        return ""
+    cleaned = _sanitize_brief(block)
+    return cleaned if len(cleaned) <= max_chars else cleaned[:max_chars].rstrip()
+
+
+def build_handoff_prompt(root: Path, *, include_warm: bool = False) -> str:
     """Render an up-to-date, repo-context-tagged brief for MCP `prompts/get`."""
     try:
         state = load_state(root)
@@ -97,20 +169,22 @@ def build_handoff_prompt(root: Path) -> str:
         return "No .ai-context/ found in this repository. Run `ai-wrap init` first."
 
     parts = _state_sections(state)
-    ver = load_last_verification(root)
-    if ver:
-        outcome = "PASS" if ver.get("ok") else "FAIL"
-        ts = str(ver.get("ts", ""))[:19]
-        parts.append(
-            f"Last Tier 0 check: {ver.get('check', '?')} {outcome} "
-            f"(exit {ver.get('returncode', '?')}, {ver.get('duration_ms', 0)}ms, {ts}Z)"
-        )
+    if ver := load_last_verification(root):
+        parts.append(_format_verification_line(ver))
     parts.extend(_git_context_sections(root, state))
 
     if ai_brief := state.ai_brief.strip():
         parts.append(f"Diff brief:\n{ai_brief}")
 
-    body = _sanitize_brief("\n\n".join(parts))
-    if len(body) > BRIEF_CHAR_CAP:
-        body = body[:BRIEF_CHAR_CAP] + "\n... (handoff truncated by ai-wrap)"
+    human_body = _sanitize_brief("\n\n".join(parts))
+    if len(human_body) > BRIEF_CHAR_CAP:
+        human_body = human_body[:BRIEF_CHAR_CAP] + "\n... (handoff truncated by ai-wrap)"
+
+    body = human_body
+    if include_warm:
+        wrapper_len = len(f'{MARKER} source="HANDOFF.md" trust="repo-context">\n\n</ai-wrap-handoff>')
+        warm_budget = min(WARM_BLOCK_CAP, max(0, WARM_BRIEF_TOTAL_CAP - len(human_body) - 2 - wrapper_len))
+        if warm_block := _load_warm_section(root, state, warm_budget):
+            body = f"{human_body}\n\n{warm_block}"
+
     return f'{MARKER} source="HANDOFF.md" trust="repo-context">\n{body}\n</ai-wrap-handoff>'

@@ -379,7 +379,7 @@ def _app_prepare_resume(root: Path, args: dict) -> ToolResult:
         save_state(root, updated, trigger="resume")
         refreshed_shims = ensure_default_shims(root)
 
-    brief = build_handoff_prompt(root)
+    brief = build_handoff_prompt(root, include_warm=True)
     report = status_report(root)
     report["resume_brief"] = brief
     report["refreshed_shims"] = refreshed_shims
@@ -875,7 +875,7 @@ def build_server(root: Path) -> McpServer:
             "handoff_brief",
             "Current compact <ai-wrap-handoff> brief with live git delta for cross-IDE continuity.",
             [],
-            lambda args: build_handoff_prompt(root),
+            lambda args: build_handoff_prompt(root, include_warm=True),
         )
     }
     return McpServer(tools=tools, resources=resources, prompts=prompts)

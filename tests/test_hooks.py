@@ -373,3 +373,94 @@ def test_wire_cursor_and_codex_hooks_idempotent_and_remove_all(tmp_path: Path) -
     assert len(after_cur["hooks"]["sessionStart"]) == 1 and "stop" not in after_cur["hooks"]
     after_codex = json.loads(codex_hooks.read_text(encoding="utf-8"))
     assert len(after_codex["hooks"]["SessionStart"]) == 1 and "Stop" not in after_codex["hooks"]
+
+
+def test_session_start_injects_warm_context_detects_dirty_edit_staleness_and_stop_refreshes_without_shims(
+    git_repo: Path,
+) -> None:
+    from aiorch.state.store import init_context, load_state, save_state
+    from aiorch.state.warm_context import warm_context_path
+
+    init_context(git_repo)
+    (git_repo / "app.py").write_text("def greet() -> str:\n    return 'v1'\n", encoding="utf-8")
+    state = load_state(git_repo)
+    state.current_objective = "Warm resume test"
+    save_state(git_repo, state, trigger="update")
+
+    # 1. SessionStart injects human objective + warm symbols without truncating human block
+    out1 = handle_session_start({"cwd": str(git_repo)}, fmt="antigravity")
+    msg1 = out1["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "Warm resume test" in msg1
+    assert "def greet() -> str [L1-2]" in msg1
+    assert "stale warm snapshot" not in msg1.lower()
+    assert _receipt(git_repo)["session_start"]["truncated"] is False
+
+    # 2. Mutating dirty app.py makes warm_context stale -> SessionStart flags it via fast os.stat check
+    (git_repo / "app.py").write_text(
+        "def greet() -> str:\n    return 'v2_longer_body'\n\ndef extra() -> None:\n    pass\n",
+        encoding="utf-8",
+    )
+    out2 = handle_session_start({"cwd": str(git_repo)}, fmt="antigravity")
+    msg2 = out2["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "stale warm snapshot" in msg2.lower()
+
+    # 3. Stop hook WITH ZERO SHIMS still refreshes warm_context.json when dirty files drifted!
+    assert handle_stop({"cwd": str(git_repo)}, fmt="antigravity") == {}
+    wdata = json.loads(warm_context_path(git_repo).read_text(encoding="utf-8"))
+    assert "def extra() -> None [L4-5]" in wdata["hot_symbols"]
+    out3 = handle_session_start({"cwd": str(git_repo)}, fmt="antigravity")
+    msg3 = out3["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "stale warm snapshot" not in msg3.lower()
+
+
+def test_session_start_oversized_warm_context_never_truncates_human_handoff(tmp_path: Path) -> None:
+    _bare_context(tmp_path, objective="Keep human objective intact")
+    warm = tmp_path / ".ai-context" / "local" / "warm_context.json"
+    warm.parent.mkdir(parents=True, exist_ok=True)
+    warm.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "head_sha": "",
+                "dirty_hash": "abc",
+                "dirty_files": [],
+                "hot_symbols": "y\n" * 3000,
+                "diff_skeleton": "",
+                "cached_qa_topics": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    out = handle_session_start({"cwd": str(tmp_path)}, fmt="antigravity")
+    msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "Keep human objective intact" in msg
+    assert "warm truncated" in msg.lower()
+    assert _receipt(tmp_path)["session_start"]["truncated"] is False
+
+
+def test_last_verification_surfaces_capture_and_excerpt_and_corrupt_warm_fails_open(tmp_path: Path) -> None:
+    _bare_context(tmp_path, objective="Inspect verification excerpt")
+    set_runtime_state(
+        tmp_path,
+        "last_verification",
+        json.dumps(
+            {
+                "check": "tests",
+                "ok": False,
+                "returncode": 1,
+                "duration_ms": 19,
+                "ts": "2026-12-11T18:00:00+00:00",
+                "capture_path": ".ai-context/local/logs/captures/tier0-1.log",
+                "excerpt": "AssertionError: bad\n  at test_app.py:12",
+            }
+        ),
+    )
+    warm = tmp_path / ".ai-context" / "local" / "warm_context.json"
+    warm.parent.mkdir(parents=True, exist_ok=True)
+    warm.write_text("{corrupt json", encoding="utf-8")
+
+    out = handle_session_start({"cwd": str(tmp_path)}, fmt="antigravity")
+    msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "Inspect verification excerpt" in msg
+    assert "| capture: .ai-context/local/logs/captures/tier0-1.log" in msg
+    assert "| excerpt: AssertionError: bad at test_app.py:12" in msg

@@ -394,7 +394,7 @@ def resume_cmd(
 
     has_ctx = context_dir(resolved).is_dir()
     refreshed_shims = _sync_for_resume(resolved, distill=distill, warnings=warnings, as_json=as_json) if has_ctx else []
-    brief = build_handoff_prompt(resolved)
+    brief = build_handoff_prompt(resolved, include_warm=True)
     active_cd = list_active_cooldowns()
     clip_status = ""
     if copy:

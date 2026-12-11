@@ -43,7 +43,7 @@ def _validate_targets(targets: Sequence[str] | None, *, default_all: bool = Fals
 
 
 def _render_shim(root: Path, target: str) -> str:
-    brief = build_handoff_prompt(root)
+    brief = build_handoff_prompt(root, include_warm=(target == "cline"))
     body = "\n".join(
         [
             MANAGED_MARKER,

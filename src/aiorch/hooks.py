@@ -7,10 +7,12 @@ execution outside `.ai-context/` repositories exits in milliseconds.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -20,9 +22,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from aiorch.compress.filtering import scrub_secrets
+from aiorch.compress.filtering import normalize_path, scrub_secrets
 
 _BRIEF_CHAR_CAP = 3200
+_WARM_CHAR_CAP = 2800
+_WARM_TRUNCATION_SUFFIX = "\n... (warm truncated)"
+_MAX_WARM_DIRTY_FILES = 40
+_AUTO_STATE_PATHS = frozenset({".ai-context/HANDOFF.md", ".ai-context/SESSION_STATE.json"})
 _CLOSE_TAG_RE = re.compile(r"</ai-wrap-handoff\s*>", re.IGNORECASE)
 _MANAGED_MARKER = "<!-- ai-wrap:managed -->"
 _SHIM_CANDIDATES: tuple[tuple[str, bool], ...] = (
@@ -95,10 +101,15 @@ def _read_last_verification(root: Path) -> str:
         return ""
     outcome = "PASS" if data.get("ok") else "FAIL"
     ts = str(data.get("ts", ""))[:19]
-    return (
+    line = (
         f"Last Tier 0 check: {data.get('check', '?')} {outcome} "
         f"(exit {data.get('returncode', '?')}, {data.get('duration_ms', 0)}ms, {ts}Z)"
     )
+    if cap := str(data.get("capture_path") or "").strip():
+        line += f" | capture: {cap}"
+    if exc := " ".join(str(data.get("excerpt") or "").split()):
+        line += f" | excerpt: {exc[:240]}"
+    return line
 
 
 def _format_working_set(entries: object) -> str:
@@ -135,19 +146,100 @@ def _build_brief_parts(root: Path, state: dict) -> list[str]:
     return parts
 
 
+def _load_json_dict(path: Path) -> dict | None:
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return loaded if isinstance(loaded, dict) else None
+
+
+def _dirty_entry_drifted(root: Path, item: object) -> bool:
+    if not isinstance(item, dict):
+        return True
+    rel = str(item.get("path") or "").strip()
+    if not rel:
+        return True
+    try:
+        st = os.stat(root / rel)
+    except OSError:
+        return True
+    return not stat.S_ISREG(st.st_mode) or st.st_mtime_ns != item.get("mtime_ns") or st.st_size != item.get("size")
+
+
+def _warm_is_stale(root: Path, state: dict, warm: dict) -> bool:
+    if str(warm.get("head_sha") or "") != str(state.get("head_sha") or ""):
+        return True
+    dirty_files = warm.get("dirty_files")
+    if not isinstance(dirty_files, list):
+        return True
+    return any(_dirty_entry_drifted(root, item) for item in dirty_files)
+
+
+def _clip_warm_text(text: str, max_chars: int) -> str:
+    if max_chars <= 0:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= len(_WARM_TRUNCATION_SUFFIX):
+        return _WARM_TRUNCATION_SUFFIX.lstrip("\n")[:max_chars]
+    budget = max_chars - len(_WARM_TRUNCATION_SUFFIX)
+    kept: list[str] = []
+    used = 0
+    for line in text.splitlines():
+        add_len = len(line) + (1 if kept else 0)
+        if used + add_len > budget:
+            break
+        kept.append(line)
+        used += add_len
+    if not kept:
+        return text[:budget].rstrip() + _WARM_TRUNCATION_SUFFIX
+    return "\n".join(kept) + _WARM_TRUNCATION_SUFFIX
+
+
+def _format_warm_topics(topics: object) -> str:
+    if not isinstance(topics, list):
+        return ""
+    lines = [
+        f"- #{t['id']}: {t['question']}"
+        for t in topics
+        if isinstance(t, dict) and "id" in t and str(t.get("question") or "").strip()
+    ]
+    return ("Warm Q&A cache topics:\n" + "\n".join(lines)) if lines else ""
+
+
+def _format_warm_section(root: Path, state: dict) -> str:
+    warm = _load_json_dict(root / ".ai-context" / "local" / "warm_context.json")
+    if warm is None:
+        return ""
+    stale = _warm_is_stale(root, state, warm)
+    sections: list[str] = []
+    if hot_symbols := str(warm.get("hot_symbols") or "").strip():
+        sections.append(f"Hot symbols:\n{hot_symbols}")
+    if diff_skeleton := str(warm.get("diff_skeleton") or "").strip():
+        sections.append(f"Uncommitted diff skeleton:\n{diff_skeleton}")
+    if topic_block := _format_warm_topics(warm.get("cached_qa_topics")):
+        sections.append(topic_block)
+    if not sections and not stale:
+        return ""
+    header = "Warm mid-feature context:"
+    if stale:
+        header = f"{header}\n[stale warm snapshot \u2014 verify lines]"
+    full = "\n\n".join([header, *sections]) if sections else header
+    return _clip_warm_text(_sanitize_text(full), _WARM_CHAR_CAP)
+
+
 def _format_session_brief(root: Path) -> tuple[str, bool]:
     """Return ``(brief, truncated)``; ``brief`` is empty when no usable state exists."""
-    state_file = root / ".ai-context" / "SESSION_STATE.json"
-    try:
-        state = json.loads(state_file.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+    state = _load_json_dict(root / ".ai-context" / "SESSION_STATE.json")
+    if state is None:
         return "", False
-    if not isinstance(state, dict):
-        return "", False
-    body = _sanitize_text("\n\n".join(_build_brief_parts(root, state)))
-    truncated = len(body) > _BRIEF_CHAR_CAP
+    human_body = _sanitize_text("\n\n".join(_build_brief_parts(root, state)))
+    truncated = len(human_body) > _BRIEF_CHAR_CAP
     if truncated:
-        body = body[:_BRIEF_CHAR_CAP] + "\n... (handoff truncated by ai-wrap)"
+        human_body = human_body[:_BRIEF_CHAR_CAP] + "\n... (handoff truncated by ai-wrap)"
+    warm_body = _format_warm_section(root, state)
+    body = "\n\n".join(part for part in (human_body, warm_body) if part)
     return f'<ai-wrap-handoff source="HANDOFF.md" trust="repo-context">\n{body}\n</ai-wrap-handoff>', truncated
 
 
@@ -337,15 +429,80 @@ def _git_drifted(root: Path, state: dict) -> bool:
     return live_paths != sorted(saved_entries)
 
 
+def _parse_porcelain_changes(status_out: str) -> list[tuple[str, str]]:
+    changes: list[tuple[str, str]] = []
+    entries = status_out.split("\0")
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        if len(entry) >= 4:
+            status, raw_path = entry[:2], entry[3:]
+            if raw_path.replace("\\", "/") not in _AUTO_STATE_PATHS:
+                changes.append((status, normalize_path(raw_path, case_fold=False)))
+            if "R" in status or "C" in status:
+                i += 1
+        i += 1
+    return changes
+
+
+def _dirty_stats(root: Path, sorted_changes: list[tuple[str, str]]) -> list[tuple[str, int, int]]:
+    stats: list[tuple[str, int, int]] = []
+    for status, norm_path in sorted_changes[:_MAX_WARM_DIRTY_FILES]:
+        if "D" in status or not norm_path:
+            continue
+        try:
+            st = os.stat(root / norm_path)
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode):
+            stats.append((norm_path, st.st_mtime_ns, st.st_size))
+    return stats
+
+
+def _live_dirty_fingerprint(root: Path) -> tuple[str, str] | None:
+    status_out = _run_git_ro(root, ["status", "--porcelain=v1", "-z"])
+    if status_out is None:
+        return None
+    head_out = _run_git_ro(root, ["rev-parse", "HEAD"])
+    head_sha = head_out.strip() if head_out is not None else ""
+    sorted_changes = sorted(_parse_porcelain_changes(status_out), key=lambda item: (item[1], item[0]))
+    stats = _dirty_stats(root, sorted_changes)
+    digest_payload = {
+        "status": [[status, norm_path] for status, norm_path in sorted_changes],
+        "stats": [[path, mtime_ns, size] for path, mtime_ns, size in stats],
+    }
+    dirty_hash = hashlib.sha256(json.dumps(digest_payload, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return head_sha, dirty_hash
+
+
+def _maybe_refresh_warm_context(root: Path) -> bool:
+    """Refresh warm_context.json lazily only when git HEAD or dirty file fingerprints drifted."""
+    live = _live_dirty_fingerprint(root)
+    if live is None:
+        return False
+    head_sha, dirty_hash = live
+    warm = _load_json_dict(root / ".ai-context" / "local" / "warm_context.json")
+    if (
+        warm is not None
+        and warm.get("schema_version") == 1
+        and str(warm.get("head_sha") or "") == head_sha
+        and str(warm.get("dirty_hash") or "") == dirty_hash
+    ):
+        return False
+    try:
+        from aiorch.state.warm_context import refresh_warm_context
+
+        return refresh_warm_context(root) is not None
+    except Exception:
+        return False
+
+
 def _maybe_refresh_shims(root: Path) -> bool:
     """Refresh gitignored IDE shims when git state drifted; True only if shims were actually refreshed."""
     if not _managed_shim_paths(root):
         return False
-    try:
-        state = json.loads((root / ".ai-context" / "SESSION_STATE.json").read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return False
-    if not isinstance(state, dict) or not _git_drifted(root, state):
+    state = _load_json_dict(root / ".ai-context" / "SESSION_STATE.json")
+    if state is None or not _git_drifted(root, state):
         return False
     from aiorch.state.ide_sync import refresh_existing_shims
 
@@ -353,7 +510,7 @@ def _maybe_refresh_shims(root: Path) -> bool:
 
 
 def handle_stop(payload: dict, *, fmt: str = "auto") -> dict:
-    """Deterministic Stop hook: refresh existing gitignored IDE shims if git state drifted; record a receipt."""
+    """Deterministic Stop hook: refresh warm context and existing managed shims on drift; record a receipt."""
     loop_count = payload.get("loop_count")
     if (
         payload.get("stop_hook_active")
@@ -364,6 +521,7 @@ def handle_stop(payload: dict, *, fmt: str = "auto") -> dict:
     root = find_context_root(_resolve_cwd(payload))
     if root is None:
         return {}
+    _maybe_refresh_warm_context(root)
     refreshed = _maybe_refresh_shims(root)
     _update_hook_receipt(
         root,

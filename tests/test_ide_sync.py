@@ -214,3 +214,81 @@ def test_hooks_shim_candidates_match_shim_targets() -> None:
     from aiorch.state.ide_sync import SHIM_TARGETS
 
     assert set(SHIM_TARGETS.values()) == {path for path, _ in hooks._SHIM_CANDIDATES}
+
+
+def test_sync_ide_shims_injects_warm_context_into_cline_only(git_repo: Path) -> None:
+    from aiorch.state.store import load_state, save_state
+
+    init_context(git_repo)
+    (git_repo / "app.py").write_text("def cline_target() -> str:\n    return 'ok'\n", encoding="utf-8")
+    state = load_state(git_repo)
+    save_state(git_repo, state, trigger="update")
+
+    sync_ide_shims(git_repo, targets=["cline", "claude"])
+    cline_text = (git_repo / ".clinerules" / "ai-wrap.md").read_text(encoding="utf-8")
+    claude_text = (git_repo / ".claude" / "CLAUDE.local.md").read_text(encoding="utf-8")
+    assert "def cline_target() -> str [L1-2]" in cline_text
+    assert len(cline_text) <= 4900  # brief <= 4400 plus short shim header
+    assert "def cline_target()" not in claude_text
+
+
+def test_warm_brief_total_cap_and_resume_mcp_prompt_integration(git_repo: Path) -> None:
+    import json
+
+    from aiorch.mcp.tools import build_server
+    from aiorch.state.brief import WARM_BRIEF_TOTAL_CAP, build_handoff_prompt
+    from aiorch.state.store import load_state, save_state
+    from aiorch.telemetry.db import set_runtime_state
+
+    init_context(git_repo)
+    (git_repo / "app.py").write_text("def resume_symbol() -> int:\n    return 42\n", encoding="utf-8")
+    set_runtime_state(
+        git_repo,
+        "last_verification",
+        json.dumps(
+            {
+                "check": "tests",
+                "ok": False,
+                "returncode": 1,
+                "duration_ms": 11,
+                "ts": "2026-12-11T18:00:00+00:00",
+                "capture_path": ".ai-context/local/logs/captures/tier0-2.log",
+                "excerpt": "FAILED tests/test_app.py::test_x",
+            }
+        ),
+    )
+    state = load_state(git_repo)
+    state.current_objective = "Verify warm resume"
+    save_state(git_repo, state, trigger="update")
+
+    # 1. MCP prompt handoff_brief, app_prepare_resume, and CLI resume all include warm symbols & capture metadata
+    srv = build_server(git_repo)
+    prompt_res = srv.handle_message(
+        {"jsonrpc": "2.0", "id": 1, "method": "prompts/get", "params": {"name": "handoff_brief"}}
+    )
+    prompt_text = prompt_res["result"]["messages"][0]["content"]["text"]
+    assert "def resume_symbol() -> int [L1-2]" in prompt_text
+    assert "| capture: .ai-context/local/logs/captures/tier0-2.log" in prompt_text
+    assert "| excerpt: FAILED tests/test_app.py::test_x" in prompt_text
+
+    prep = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "app_prepare_resume", "arguments": {}},
+        }
+    )
+    assert "def resume_symbol() -> int [L1-2]" in prep["result"]["structuredContent"]["resume_brief"]
+
+    cli_res = runner.invoke(app, ["resume", "--path", str(git_repo), "--json"])
+    assert cli_res.exit_code == 0, cli_res.output
+    assert "def resume_symbol() -> int [L1-2]" in json.loads(cli_res.output)["brief"]
+
+    # 2. Oversized objective + warm context stays strictly within WARM_BRIEF_TOTAL_CAP (4400)
+    state = load_state(git_repo)
+    state.current_objective = "z" * 4000
+    save_state(git_repo, state, trigger="update")
+    capped = build_handoff_prompt(git_repo, include_warm=True)
+    assert len(capped) <= WARM_BRIEF_TOTAL_CAP
+    assert "Warm mid-feature context:" in capped
