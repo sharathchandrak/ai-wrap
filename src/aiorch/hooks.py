@@ -566,7 +566,7 @@ def _parse_stdin_json() -> dict:
         return {}
 
 
-_SHELL_METACHAR_SET = frozenset("\n\r\x00&|$%><;`^")
+_SHELL_METACHAR_SET = frozenset("\n\r\x00&|$%><;`^#")
 _BANNED_SHELL_FLAGS = frozenset(
     {
         "--ext-diff",
@@ -581,6 +581,9 @@ _BANNED_SHELL_FLAGS = frozenset(
         "--fix",
         "--fix-only",
         "--unsafe-fixes",
+        "--add-noqa",
+        "--add-ignore",
+        "--cache-dir",
         "--apply",
         "--delete",
         "--force",
@@ -589,6 +592,8 @@ _BANNED_SHELL_FLAGS = frozenset(
         "--config-env",
         "--override-ini",
         "--write",
+        "--o",
+        "--c",
     }
 )
 _GIT_SAFE_PRE_FLAGS = frozenset(
@@ -707,39 +712,57 @@ def _pre_double_dash(args: list[str]) -> list[str]:
     return args[: args.index("--")] if "--" in args else args
 
 
+def _has_ruff_unsafe_flag(args: list[str], raw_args: list[str]) -> bool:
+    for tok in (*args, *(t.strip("\"'") for t in raw_args)):
+        if tok in {"--watch", "-w"} or tok.startswith("--watch="):
+            return True
+        if tok.startswith("-") and not tok.startswith("--") and any(ch in tok[1:] for ch in ("o", "w")):
+            return True
+    return False
+
+
 def _classify_ruff(args: list[str], raw_args: list[str]) -> Literal["readonly"] | None:
     if not args or not raw_args or not _is_clean_word(raw_args[0]):
         return None
-    if "--watch" in args or "-w" in args or any(tok.startswith("--watch=") for tok in args):
+    if _has_ruff_unsafe_flag(args, raw_args):
         return None
     if args[0] == "check":
         return "readonly"
-    if args[0] == "format" and "--check" in _pre_double_dash(args[1:]):
+    if args[0] == "format" and "--check" in _pre_double_dash(args[1:]) and "--check" in _pre_double_dash(raw_args[1:]):
         return "readonly"
     return None
 
 
+def _has_vitest_unsafe_flag(args: list[str], raw_args: list[str]) -> bool:
+    for tok in (*args, *(t.strip("\"'") for t in raw_args)):
+        if tok in {"--watch", "-w", "--ui"} or tok.startswith(("--watch=", "--ui=")):
+            return True
+    return False
+
+
 def _classify_vitest(args: list[str], raw_args: list[str]) -> Literal["test"] | None:
-    if not args or not raw_args:
-        return None
-    if any(tok in {"--watch", "-w", "--ui"} or tok.startswith("--watch=") for tok in args):
+    if not args or not raw_args or _has_vitest_unsafe_flag(args, raw_args):
         return None
     if args[0] in {"watch", "dev", "bench", "init"}:
         return None
     if args[0] == "run":
         return "test" if _is_clean_word(raw_args[0]) else None
-    return "test" if "--run" in _pre_double_dash(args) else None
+    if "--run" in _pre_double_dash(args) and "--run" in _pre_double_dash(raw_args):
+        return "test"
+    return None
+
+
+def _skip_uv_safe_flags(args: list[str], raw_args: list[str], idx: int) -> int:
+    while idx < len(args) and idx < len(raw_args) and args[idx] in _UV_SAFE_RUN_FLAGS and _is_clean_word(raw_args[idx]):
+        idx += 1
+    return idx
 
 
 def _classify_uv(args: list[str], raw_args: list[str]) -> Literal["readonly", "test"] | None:
-    idx = 0
-    while idx < len(args) and args[idx] in _UV_SAFE_RUN_FLAGS:
-        idx += 1
+    idx = _skip_uv_safe_flags(args, raw_args, 0)
     if idx >= len(args) or idx >= len(raw_args) or args[idx] != "run" or not _is_clean_word(raw_args[idx]):
         return None
-    idx += 1
-    while idx < len(args) and args[idx] in _UV_SAFE_RUN_FLAGS:
-        idx += 1
+    idx = _skip_uv_safe_flags(args, raw_args, idx + 1)
     if idx >= len(args) or idx >= len(raw_args) or not _is_clean_bare_token(raw_args[idx]):
         return None
     runner = _strip_win_ext(args[idx].lower())
