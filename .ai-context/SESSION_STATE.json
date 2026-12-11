@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "v1.0.0 released across PyPI, GitHub Releases, VS Code Marketplace, and Open VSX.",
+  "current_objective": "v1.0.1 released across PyPI, GitHub Releases, VS Code Marketplace, and Open VSX.",
   "guardrails": [
     "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
@@ -155,16 +155,30 @@
     {
       "description": "chore: release v1.0.0 — editable handoff staging, multi-IDE hooks, openai_compat E2E, and frozen 1.x contracts",
       "commit": "aa4d937"
+    },
+    {
+      "description": "chore: release v1.0.1 — Tier 0 savings credit, actionable offload rules, and Switch & Cooldown UX",
+      "commit": "acdc738"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Monitor v1.0.0 publish workflow, upgrade local CLI/plugin if desired, or pick up Track 1 (Homebrew/Winget).",
+  "next_action": "Upgrade local CLI/plugin to v1.0.1 or pick up Track 1 (Homebrew/Winget).",
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "aa4d937757e1ea4e3dabdbe0ff9fc8f20099e58c",
+  "head_sha": "acdc7386462059f868a40bca134746bdcd00c480",
   "recent_commits": [
+    {
+      "sha": "acdc738",
+      "subject": "chore: release v1.0.1 — Tier 0 savings credit, actionable offload rules, and Switch & Cooldown UX",
+      "date": "2026-12-11"
+    },
+    {
+      "sha": "52cd4ea",
+      "subject": "chore: refresh handoff after v1.0.0 release",
+      "date": "2026-12-11"
+    },
     {
       "sha": "aa4d937",
       "subject": "chore: release v1.0.0 — editable handoff staging, multi-IDE hooks, openai_compat E2E, and frozen 1.x contracts",
@@ -179,18 +193,8 @@
       "sha": "d6435bb",
       "subject": "feat(track-3): tune multi-ecosystem compression and freeze 1.x contracts",
       "date": "2026-12-11"
-    },
-    {
-      "sha": "ba0cc21",
-      "subject": "chore: refresh handoff after Track 2",
-      "date": "2026-12-11"
-    },
-    {
-      "sha": "2757613",
-      "subject": "feat(track-2): add Cursor/Codex lifecycle hooks and OpenAI-compat E2E harness",
-      "date": "2026-12-11"
     }
   ],
   "working_tree_changes": [],
-  "updated_at": "2026-12-11T14:33:52.646757Z"
+  "updated_at": "2026-12-11T15:42:25.213127Z"
 }
