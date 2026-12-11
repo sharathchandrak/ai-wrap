@@ -4,12 +4,13 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Added AI_WRAP_NO_TELEMETRY=1 opt-out and history prune --metrics-only; reset local telemetry to a clean v1.0.1 baseline.",
+  "current_objective": "Implemented v1.1 Cycle 1 on feat/v1.1-cycle1-warm-resume (hotness-ranked [Lstart-Lend] repomap, warm_context.json, pure-stdlib SessionStart/Stop + Cline warm shim, capture-safe Tier 0 noisy-pass summaries).",
   "guardrails": [
     "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
     "Honor D-0007: passive zero-token observability only; never scrape private IDE databases; offline tests only.",
-    "Keep src/aiorch/hooks.py 100% pure-stdlib, fail-open (exit 0), and zero-SQLite-write."
+    "Keep src/aiorch/hooks.py 100% pure-stdlib, fail-open (exit 0), and zero-SQLite-write.",
+    "Keep main clean; develop all feature work in a separate git worktree until final review is done and approved."
   ],
   "completed_steps": [
     {
@@ -159,91 +160,66 @@
     {
       "description": "chore: release v1.0.1 — Tier 0 savings credit, actionable offload rules, and Switch & Cooldown UX",
       "commit": "acdc738"
+    },
+    {
+      "description": "feat(telemetry): add AI_WRAP_NO_TELEMETRY opt-out and history prune --metrics-only",
+      "commit": "e6ef26f"
+    },
+    {
+      "description": "docs: add v1.1 zero-click context engine spec and Cycle 1 plan",
+      "commit": "b28a426"
+    },
+    {
+      "description": "feat(repomap): add hotness ranking, untracked files, and Lstart-Lend anchors",
+      "commit": "63fc9c3"
+    },
+    {
+      "description": "feat(state): add lock-guarded warm mid-feature context builder",
+      "commit": "81aa2e2"
+    },
+    {
+      "description": "feat(hooks,brief): inject warm mid-feature context in SessionStart, Stop, and Cline shim",
+      "commit": "f01a77a"
+    },
+    {
+      "description": "feat(tier0): collapse captured noisy passing runs and record capture excerpts",
+      "commit": "684b0e2"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Hold for additional adjustments before cutting v1.0.2, or pick up Track 1 (Homebrew/Winget).",
+  "next_action": "Approve final review and merge feat/v1.1-cycle1-warm-resume into main, then plan Cycle 2 (pure-stdlib ai-wrap run + template folding + split allow/ask PreToolUse).",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "main",
-  "head_sha": "8338bff2be54fd7dc3a77b65c54343d8c9c3545e",
+  "branch": "feat/v1.1-cycle1-warm-resume",
+  "head_sha": "684b0e2996a601a97e8403e01542917d391dac15",
   "recent_commits": [
     {
-      "sha": "8338bff",
-      "subject": "chore: refresh handoff after v1.0.1 release",
-      "date": "2026-12-11"
+      "sha": "684b0e2",
+      "subject": "feat(tier0): collapse captured noisy passing runs and record capture excerpts",
+      "date": "2026-12-12"
     },
     {
-      "sha": "acdc738",
-      "subject": "chore: release v1.0.1 — Tier 0 savings credit, actionable offload rules, and Switch & Cooldown UX",
-      "date": "2026-12-11"
+      "sha": "f01a77a",
+      "subject": "feat(hooks,brief): inject warm mid-feature context in SessionStart, Stop, and Cline shim",
+      "date": "2026-12-12"
     },
     {
-      "sha": "52cd4ea",
-      "subject": "chore: refresh handoff after v1.0.0 release",
-      "date": "2026-12-11"
+      "sha": "81aa2e2",
+      "subject": "feat(state): add lock-guarded warm mid-feature context builder",
+      "date": "2026-12-12"
     },
     {
-      "sha": "aa4d937",
-      "subject": "chore: release v1.0.0 — editable handoff staging, multi-IDE hooks, openai_compat E2E, and frozen 1.x contracts",
-      "date": "2026-12-11"
+      "sha": "63fc9c3",
+      "subject": "feat(repomap): add hotness ranking, untracked files, and Lstart-Lend anchors",
+      "date": "2026-12-12"
     },
     {
-      "sha": "e7b1df3",
-      "subject": "chore: refresh handoff after Track 3",
-      "date": "2026-12-11"
+      "sha": "b28a426",
+      "subject": "docs: add v1.1 zero-click context engine spec and Cycle 1 plan",
+      "date": "2026-12-12"
     }
   ],
-  "working_tree_changes": [
-    {
-      "status": " M",
-      "path": ".ai-context/ARCHITECTURE.md"
-    },
-    {
-      "status": " M",
-      "path": "CHANGELOG.md"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/cache/semantic.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/cli_monitors.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/compress/captures.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/state/tier0.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/telemetry/db.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/telemetry/history.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/conftest.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_history_manager.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_telemetry.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_tier0.py"
-    }
-  ],
-  "updated_at": "2026-12-11T16:52:12.133547Z"
+  "working_tree_changes": [],
+  "updated_at": "2026-12-11T19:25:19.144795Z"
 }
