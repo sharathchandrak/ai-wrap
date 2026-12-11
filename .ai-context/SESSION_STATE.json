@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Ship Spine B & v0.9.0 release: opt-in AGENTS.md shim, automated VS Code .vsix CI/release pipeline, v0.9.0 docs refresh, and 7-manifest lockstep bump.",
+  "current_objective": "v0.9.0 released (Spine A Phases A1–A3 + Spine B shipped to PyPI and GitHub Releases with ai-wrap-vscode-0.9.0.vsix).",
   "guardrails": [],
   "completed_steps": [
     {
@@ -110,6 +110,14 @@
     {
       "description": "feat: Phase A3 - OpenAI-compatible local runtime, split embeddings & capability-gated UIs",
       "commit": "5ffee21"
+    },
+    {
+      "description": "feat(spine-b): v0.9.0 — opt-in AGENTS.md shim, .vsix CI/release automation, and docs refresh",
+      "commit": "00aa34d"
+    },
+    {
+      "description": "test: make _replace_with_budget retry test deterministic with fake clock",
+      "commit": "a216dc3"
     }
   ],
   "active_working_set": [
@@ -135,12 +143,22 @@
     }
   ],
   "known_issues": [],
-  "next_action": "Verify CI on main and publish GitHub Release v0.9.0 to trigger PyPI + .vsix release workflow.",
+  "next_action": "Optional follow-ups: configure VSCE_PAT / OVSX_PAT secrets for Marketplace/Open VSX auto-publish, smoke-test released .vsix and uv tool upgrade ai-wrap, or plan post-0.9.x enhancements.",
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "5ffee219fa063859a517aa9729d85dfa4be80daa",
+  "head_sha": "a216dc35be83dc3e8cc51f5046d33b9ee318b17b",
   "recent_commits": [
+    {
+      "sha": "a216dc3",
+      "subject": "test: make _replace_with_budget retry test deterministic with fake clock",
+      "date": "2026-12-11"
+    },
+    {
+      "sha": "00aa34d",
+      "subject": "feat(spine-b): v0.9.0 — opt-in AGENTS.md shim, .vsix CI/release automation, and docs refresh",
+      "date": "2026-12-11"
+    },
     {
       "sha": "5ffee21",
       "subject": "feat: Phase A3 - OpenAI-compatible local runtime, split embeddings & capability-gated UIs",
@@ -155,139 +173,13 @@
       "sha": "7da674c",
       "subject": "docs(context): refresh handoff after Phase A1 commit",
       "date": "2026-12-10"
-    },
-    {
-      "sha": "87540cd",
-      "subject": "feat: implement Phase A1 deterministic-first verifiable offload",
-      "date": "2026-12-10"
-    },
-    {
-      "sha": "4f04525",
-      "subject": "chore: refresh handoff after v0.8.5 release",
-      "date": "2026-12-10"
     }
   ],
   "working_tree_changes": [
     {
-      "status": " M",
-      "path": ".ai-context/ARCHITECTURE.md"
-    },
-    {
-      "status": " M",
-      "path": ".ai-context/DECISIONS.md"
-    },
-    {
-      "status": " M",
-      "path": ".github/workflows/ci.yml"
-    },
-    {
-      "status": " M",
-      "path": ".github/workflows/release.yml"
-    },
-    {
-      "status": " M",
-      "path": "CHANGELOG.md"
-    },
-    {
-      "status": " M",
-      "path": "README.md"
-    },
-    {
-      "status": " M",
-      "path": "docs/designs/verifiable-local-offload.md"
-    },
-    {
-      "status": " M",
-      "path": "extensions/vscode/.vscodeignore"
-    },
-    {
-      "status": " M",
-      "path": "extensions/vscode/README.md"
-    },
-    {
-      "status": " M",
-      "path": "extensions/vscode/package.json"
-    },
-    {
-      "status": " M",
-      "path": "plugins/antigravity/README.md"
-    },
-    {
-      "status": " M",
-      "path": "plugins/antigravity/plugin.json"
-    },
-    {
-      "status": " M",
-      "path": "pyproject.toml"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/__init__.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/cli.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/hooks.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/mcp/assets/status_app.html"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/mcp/tools.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/plugins/antigravity/plugin.json"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/state/ide_sync.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_ide_sync.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_packaging.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_vscode_extension.py"
-    },
-    {
-      "status": " M",
-      "path": "ui/mcp-app/package.json"
-    },
-    {
-      "status": " M",
-      "path": "ui/mcp-app/src/app.ts"
-    },
-    {
-      "status": " M",
-      "path": "uv.lock"
-    },
-    {
       "status": "??",
       "path": ".vscode/"
-    },
-    {
-      "status": "??",
-      "path": "docs/designs/spine-b-distribution-and-docs.md"
-    },
-    {
-      "status": "??",
-      "path": "extensions/vscode/LICENSE"
-    },
-    {
-      "status": "??",
-      "path": "extensions/vscode/media/"
     }
   ],
-  "updated_at": "2026-12-11T07:15:21.204605Z"
+  "updated_at": "2026-12-11T07:28:29.995492Z"
 }
