@@ -201,6 +201,12 @@ def save_state(root: Path, state: SessionState, *, record_checkpoint: bool = Tru
         out_path = handoff_path(root)
         _atomic_write(out_path, handoff_md)
         try:
+            from aiorch.state.warm_context import refresh_warm_context
+
+            refresh_warm_context(root)
+        except Exception:
+            pass
+        try:
             from aiorch.state.ide_sync import refresh_existing_shims
 
             refresh_existing_shims(root)
