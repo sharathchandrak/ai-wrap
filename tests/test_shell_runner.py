@@ -261,3 +261,13 @@ def test_entrypoint_run_subcommand_subprocess_and_old_schema_fail_open(git_repo:
     )
     assert proc_short.returncode == 0
     assert proc_short.stdout.strip() == "hi"
+
+
+def test_bench_v1_1_script_passes_strict_offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts_dir))
+    import bench_v1_1  # type: ignore[import-not-found]
+
+    report = bench_v1_1.run_benchmarks(strict=True)
+    assert report["healthy"] is True, report["checks"]
+    assert all(c["ok"] for c in report["checks"])

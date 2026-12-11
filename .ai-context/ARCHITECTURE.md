@@ -24,15 +24,16 @@ ai-wrap/
 ├── .github/workflows/             # Node 24 CI matrix (ruff check/format, pytest, .vsix ZIP verify) + PyPI & vsix-release
 ├── src/aiorch/
 │   ├── cli.py / cli_monitors.py   # Typer CLI (`ai-wrap`, `--version`/`-V`, `handoff update` list flags) + monitors & `models runtime`
-│   ├── entrypoint.py              # Fast-path dispatcher (routes hook-event to pure-stdlib hooks.py)
-│   ├── hooks.py                   # Pure-stdlib SessionStart/Stop hooks (Antigravity, Claude, Cursor, Codex; no pydantic/httpx/typer/rich)
-│   ├── config.py                  # Global/repo TOML loading, validation, atomic writes, preset patching
+│   ├── entrypoint.py              # Fast-path dispatcher (routes `hook-event` & `run` before importing heavy CLI deps)
+│   ├── hooks.py                   # Pure-stdlib SessionStart/Stop/PreToolUse hooks (Antigravity, Claude, Cursor, Codex; no pydantic/httpx/typer/rich)
+│   ├── config.py                  # Global/repo TOML loading, validation, atomic writes, preset & `[setup].shell_guard` patching
 │   ├── status.py                  # Shared status/ROI aggregation for MCP get_status & /api/status
 │   ├── state/                     # .ai-context/ schema, gitinfo (D9), store, brief, tier0, repomap, warm_context, ide_sync
 │   ├── compress/                  # Deterministic-first offload (see pipeline below)
 │   │   ├── filtering.py           #   pure-stdlib: noise/secret filter, scrub_secrets, strip_ansi, normalize_path, truncate_log
-│   │   ├── captures.py            #   bounded (500KB) scrubbed raw-capture store under .ai-context/local/logs/captures/
-│   │   ├── skeleton.py            #   deterministic diff/log skeletons (failure-anchor clusters, line-range labels)
+│   │   ├── captures.py            #   pure-stdlib bounded (500KB) scrubbed raw-capture store under .ai-context/local/logs/captures/
+│   │   ├── shell_runner.py        #   pure-stdlib <50ms `ai-wrap run -- <cmd>` wrapper + SQLite v3 telemetry (`kind="shell"`)
+│   │   ├── skeleton.py            #   deterministic diff/log skeletons (failure-anchor clusters, volatile template folding, line-range labels)
 │   │   ├── fidelity.py            #   deterministic overlay validators (path grounding, error signatures, polarity)
 │   │   ├── schemas.py / service.py#   Pydantic overlay schemas, budget trim, CompressionOutcome + run_hybrid_overlay
 │   │   └── backend.py / ollama_client.py / *_compressor.py  # LocalRuntime protocol, OllamaClient, OpenAICompatBackend
@@ -42,7 +43,7 @@ ai-wrap/
 │   ├── system/                    # Hardware probe, recommender, doctor, setup, IDE wiring, on-demand 2s models registry (models.py)
 │   ├── router/                    # Heuristic + @tag + resident-aware 6 GB VRAM triage (for [proxy])
 │   └── proxy/                     # Optional FastAPI localhost proxy, OpenAI + Anthropic /v1/messages ingress, dashboard
-├── scripts/                       # OS bootstrap installers (install.sh, install.ps1) + e2e_lifecycle.py (incl. Phase 8 openai_compat stub & --live-openai-compat)
+├── scripts/                       # OS bootstrap installers (install.sh, install.ps1) + e2e_lifecycle.py + bench_v1_1.py (Cycle 1/2 verification)
 ├── ui/mcp-app/                    # TypeScript/esbuild source for pre-bundled ui://ai-wrap/status.html
 ├── extensions/vscode/             # VS Code dashboard/status-bar extension + Marketplace assets & .vsix packaging
 ├── plugins/antigravity/           # Antigravity plugin bundle (MCP, rules, workflow skill)
@@ -122,6 +123,8 @@ Implementation status: **Phase A3 (Spine A complete)** (`docs/designs/phase-a3-o
 - **Multi-ecosystem compression tuning & `1.x` contract freeze (`Track 3`, `D-0015`):** Expanded `compress/skeleton.py` (`FAILURE_ANCHOR_RES`) and `compress/fidelity.py` (`extract_error_signatures`, `_IGNORED_CODE_RE`) across pytest, Rust/Cargo, JS/TS/pnpm/Vitest, Go, and CI annotations while filtering false positives (`SHA256`, `PY312`, `PEP561`, `ES2022`, `test_ValueError`). Published [`docs/CONTRACTS.md`](docs/CONTRACTS.md) and executable locks in `tests/test_contracts.py` (including AST-verified `D5` isolation and pure-stdlib top-level imports in `hooks.py` and `filtering.py`).
 
 - **Zero-click warm resume, `[Lstart-Lend]` repo map & capture-safe Tier 0 (`v1.1` Cycle 1):** `state/repomap.py` unions untracked files (`gitinfo.changed_files`), ranks symbols by hotness (`active_working_set`, dirty/untracked, `gitinfo.recent_touched_files`, clean, tests), and appends `[Lstart-Lend]` / `[Lline]` coordinates plus `build_hot_symbols_snippet()`. `state/warm_context.py` atomically writes `.ai-context/local/warm_context.json` (zero-LLM diff skeleton, hot symbols, dirty `mtime_ns`/`size` fingerprints, read-only HEAD-valid Q&A topics) on `save_state()`, `Stop` drift, and `run_check()`. Pure-stdlib `hooks.py` injects `_WARM_CHAR_CAP=2800` alongside `_BRIEF_CHAR_CAP=3200` (with `<2ms` `os.stat` staleness checks and rich `last_verification` `capture_path`/`excerpt`), while `ide_sync.py` / `brief.py` enable `include_warm=True` (`+1200` chars) for `.clinerules/ai-wrap.md` and interactive `resume`. `state/tier0.py` collapses oversized passes (`> 60` lines or `> 400` tokens) to `<= 50` tokens only when `write_capture()` succeeds (falling back to `truncate_log()` when `capture_path is None`), records `capture_path`/`excerpt` in `last_verification`, and refreshes `warm_context.json` fail-open.
+
+- **Pure-stdlib `ai-wrap run`, template folding & split-approval `PreToolUse` guard (`v1.1` Cycle 2):** `compress/captures.py` is decoupled to pure stdlib (zero `state`/`telemetry`/`pydantic` imports) and paired with `compress/shell_runner.py` (`entrypoint.py` `run` fast path, zero `pydantic`/`typer`/`rich`/`httpx` imports). `run_shell_cli()` passes through small output (`<= 60` lines and `<= 400` tokens) verbatim, collapses capture-backed noisy test/lint passes, emits `build_diff_skeleton` for `git diff` and `build_log_skeleton` for failures/logs, and records `kind="shell"` savings in SQLite v3. `compress/skeleton.py` folds repeated failure clusters across volatile tokens (`<TS>`, `<UUID>`, `<HEX>`, `<DUR>`) while keeping `file:line`, exception types, and first exemplars verbatim with up to `10` extra line coordinates. Pure-stdlib `hooks.py` adds opt-in `hook-event pre-tool` (`allow` for safe read-only `git diff|log|status`/`ruff check`/`ruff format --check`, `ask` for allowlisted test runners, `{}` bailout on metacharacters/banned flags/`AI_WRAP_RAW=1`, zero `last_hook.json` writes), persisted via `[setup].shell_guard` (`config.py`, `ide_wire.py`, `wizard.py`, `setup --shell-guard/--no-shell-guard`). `scripts/bench_v1_1.py` verifies all Cycle 1 + Cycle 2 guarantees offline (`--strict`, `--json`).
 
 - **Lockstep manifests (`1.0.1`):** `pyproject.toml`, `src/aiorch/__init__.py`, `plugins/antigravity/plugin.json`, `src/aiorch/plugins/antigravity/plugin.json`, `extensions/vscode/package.json`, `ui/mcp-app/package.json`, `ui/mcp-app/src/app.ts`, and rebuilt `src/aiorch/mcp/assets/status_app.html`. See `docs/ROADMAP.md` for upcoming tracks.
 
