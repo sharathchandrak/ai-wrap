@@ -1,6 +1,6 @@
 # Architecture — ai-wrap
 
-> Stack preset: `python` · Updated for Spine A (Phases A1, A2, A3: deterministic offload, SQLite v3, scope-separated telemetry, partitioned cache v2, locked config, `LocalRuntime` + OpenAI-compat / split embeddings, capability-gated 3-surface UIs).
+> Stack preset: `python` · Updated for `v0.9.0` — Spine A (Phases A1–A3) + Spine B (`AGENTS.md` opt-in shim, automated VS Code `.vsix` CI/release pipeline, docs refresh, and 7-manifest lockstep).
 > Human-owned: ai-wrap never overwrites this file after init. Keep it current —
 > every AI agent (any IDE, any provider) reads this first.
 
@@ -18,8 +18,8 @@ proxy (`ai-wrap[proxy]`) for API-key workloads.
 ai-wrap/
 ├── pyproject.toml                 # uv/hatchling metadata; core (4 deps) + optional [proxy] extra
 ├── docs/adr-001-unified-architecture.md
-├── docs/designs/                  # RFCs: verifiable-local-offload.md (Spine A umbrella), phase-a1-*, phase-a2-*, phase-a3-*
-├── .github/workflows/             # Cross-platform CI matrix + PyPI Trusted Publishing
+├── docs/designs/                  # RFCs: verifiable-local-offload.md (Spine A umbrella), phase-a1-*, phase-a2-*, phase-a3-*, spine-b-*
+├── .github/workflows/             # Cross-platform CI matrix + .vsix ZIP verify + PyPI Trusted Publishing & vsix-release
 ├── src/aiorch/
 │   ├── cli.py / cli_monitors.py   # Typer CLI entrypoint (`ai-wrap`) + status/history/resume/models runtime commands
 │   ├── entrypoint.py              # Fast-path dispatcher (routes hook-event to pure-stdlib hooks.py)
@@ -42,7 +42,7 @@ ai-wrap/
 │   └── proxy/                     # Optional FastAPI localhost proxy, OpenAI + Anthropic /v1/messages ingress, dashboard
 ├── scripts/                       # OS bootstrap installers (install.sh, install.ps1) + e2e_lifecycle.py
 ├── ui/mcp-app/                    # TypeScript/esbuild source for pre-bundled ui://ai-wrap/status.html
-├── extensions/vscode/             # VS Code status-bar extension (proxy + CLI fallback)
+├── extensions/vscode/             # VS Code dashboard/status-bar extension + Marketplace assets & .vsix packaging
 ├── plugins/antigravity/           # Antigravity plugin bundle (MCP, rules, workflow skill)
 └── tests/                         # 100% offline pytest suite (httpx.MockTransport + TestClient)
 ```
@@ -108,7 +108,13 @@ Implementation status: **Phase A2 implemented** (`docs/designs/phase-a2-telemetr
           +--> status_report() [0-network]: models.capabilities -> capability-gated MCP App / VS Code / CLI
 ```
 
-Implementation status: **Phase A3 (Spine A complete)** (`docs/designs/phase-a3-openai-compat-runtime.md`, ADR `D-0012`). Supports Ollama (default), external `llama-server` / OpenAI-compatible HTTP runtimes (`OpenAICompatBackend`), deterministic `backend = "none"` mode, split embedding endpoints (without token leakage), and capability-gated controls across Antigravity MCP App, VS Code extension, proxy `/dashboard`, `doctor`, and `ai-wrap models runtime`. **Spine B** (VS Code Marketplace / Open VSX `.vsix` automation, `AGENTS.md`, `README.md`) remains deferred in a separate brief.
+Implementation status: **Phase A3 (Spine A complete)** (`docs/designs/phase-a3-openai-compat-runtime.md`, ADR `D-0012`). Supports Ollama (default), external `llama-server` / OpenAI-compatible HTTP runtimes (`OpenAICompatBackend`), deterministic `backend = "none"` mode, split embedding endpoints (without token leakage), and capability-gated controls across Antigravity MCP App, VS Code extension, proxy `/dashboard`, `doctor`, and `ai-wrap models runtime`.
+
+## Distribution, `AGENTS.md` Interop & Release Automation (Spine B, `v0.9.0`)
+
+- **Opt-in `AGENTS.md` shim (`D-0013`):** `SHIM_TARGETS["agents"] = "AGENTS.md"` in `state/ide_sync.py` (excluded from `DEFAULT_TARGETS`; enabled via `ai-wrap sync-ide --target agents` or `--all` and MCP `sync_ide`), `.git/info/exclude` registration, `<!-- ai-wrap:managed -->` guard refusing unmanaged overwrites without `--force`, `context_budget` accounting (`ide_shim:agents`), and `("AGENTS.md", False)` in `hooks.py:_SHIM_CANDIDATES` for pure-stdlib stop-hook refresh.
+- **Automated `.vsix` CI & release pipeline:** `extensions/vscode/` ships MIT `LICENSE`, 128×128 RGBA `media/icon.png`, recursive `.vscodeignore` globs (`**/*.ts`, `**/*.map`, `**/*.vsix`), and Marketplace metadata (`publisher = "ai-wrap"`). `.github/workflows/ci.yml` (`node-checks`, Node `22`) runs `@vscode/vsce@4.1.1 package --no-dependencies` and Python `zipfile` integrity checks; `.github/workflows/release.yml` enforces top-level `permissions: { contents: read }`, verifies tag parity across all **7** manifests + rebuilt `status_app.html` (`'version:"<tag>"'`), always attaches `.vsix` to GitHub Releases in `vsix-release`, and conditionally publishes to VS Code Marketplace (`VSCE_PAT`) and Open VSX (`ovsx@1.5.0` via `OVSX_PAT`).
+- **`v0.9.0` lockstep:** `pyproject.toml`, `src/aiorch/__init__.py`, `plugins/antigravity/plugin.json`, `src/aiorch/plugins/antigravity/plugin.json`, `extensions/vscode/package.json`, `ui/mcp-app/package.json`, `ui/mcp-app/src/app.ts`, and rebuilt `src/aiorch/mcp/assets/status_app.html`.
 
 ## Conventions
 

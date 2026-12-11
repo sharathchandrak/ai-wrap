@@ -113,3 +113,104 @@ def test_ensure_default_shims_bootstraps_and_respects_unmanaged(git_repo: Path) 
     (git_repo / ".clinerules").rmdir()
     (git_repo / ".clinerules").write_text("# legacy\n", encoding="utf-8")
     assert ".clinerules/ai-wrap.md" not in ensure_default_shims(git_repo)
+
+
+def test_agents_md_is_opt_in_managed_and_git_excluded(git_repo: Path) -> None:
+    from aiorch.state.ide_sync import DEFAULT_TARGETS, SHIM_TARGETS
+
+    assert SHIM_TARGETS["agents"] == "AGENTS.md"
+    assert "agents" not in DEFAULT_TARGETS
+
+    init_context(git_repo)
+    default_res = sync_ide_shims(git_repo)
+    assert "AGENTS.md" not in default_res["written"]
+    assert not (git_repo / "AGENTS.md").exists()
+
+    res = sync_ide_shims(git_repo, targets=["agents"])
+    assert res["written"] == ["AGENTS.md"]
+    agents = git_repo / "AGENTS.md"
+    assert MANAGED_MARKER in agents.read_text(encoding="utf-8")
+    exclude_text = (git_repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    assert "AGENTS.md" in exclude_text
+    status = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=git_repo, capture_output=True, text=True, check=True
+    ).stdout
+    assert "AGENTS.md" not in status
+
+
+def test_agents_md_unmanaged_file_requires_force_and_survives_clean(git_repo: Path) -> None:
+    init_context(git_repo)
+    agents = git_repo / "AGENTS.md"
+    agents.write_text("# Hand-written agent rules\n", encoding="utf-8")
+
+    with pytest.raises(IdeSyncError, match="unmanaged"):
+        sync_ide_shims(git_repo, targets=["agents"])
+    assert agents.read_text(encoding="utf-8") == "# Hand-written agent rules\n"
+
+    cleaned = clean_ide_shims(git_repo, targets=["agents"])
+    assert cleaned["removed"] == []
+    assert cleaned["skipped"] == ["AGENTS.md"]
+    assert agents.exists()
+
+    forced = sync_ide_shims(git_repo, targets=["agents"], force=True)
+    assert forced["written"] == ["AGENTS.md"]
+    assert MANAGED_MARKER in agents.read_text(encoding="utf-8")
+
+    cleaned2 = clean_ide_shims(git_repo, targets=["agents"])
+    assert cleaned2["removed"] == ["AGENTS.md"]
+    assert not agents.exists()
+
+
+def test_ensure_default_shims_never_creates_or_clobbers_agents_md(git_repo: Path) -> None:
+    from aiorch.state.ide_sync import ensure_default_shims
+
+    init_context(git_repo)
+    assert "AGENTS.md" not in ensure_default_shims(git_repo)
+    assert not (git_repo / "AGENTS.md").exists()
+
+    agents = git_repo / "AGENTS.md"
+    agents.write_text("# mine\n", encoding="utf-8")
+    assert "AGENTS.md" not in ensure_default_shims(git_repo)
+    assert agents.read_text(encoding="utf-8") == "# mine\n"
+
+    agents.unlink()
+    sync_ide_shims(git_repo, targets=["agents"])
+    assert "AGENTS.md" in ensure_default_shims(git_repo)
+
+
+def test_stop_hook_refreshes_managed_agents_md_only(git_repo: Path) -> None:
+    from aiorch.hooks import _maybe_refresh_shims, handle_stop
+
+    init_context(git_repo, name="agents-repo")
+    subprocess.run(["git", "add", "."], cwd=git_repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "add ai-context"], cwd=git_repo, check=True, capture_output=True)
+
+    # Unmanaged AGENTS.md is ignored by the stop hook even when git has drifted.
+    agents = git_repo / "AGENTS.md"
+    agents.write_text("# mine\n", encoding="utf-8")
+    assert _maybe_refresh_shims(git_repo) is False
+    assert agents.read_text(encoding="utf-8") == "# mine\n"
+    agents.unlink()
+
+    sync_ide_shims(git_repo, targets=["agents"])
+    (git_repo / "new_file.py").write_text("x = 1\n", encoding="utf-8")
+    assert handle_stop({"cwd": str(git_repo)}) == {}
+    text = agents.read_text(encoding="utf-8")
+    assert MANAGED_MARKER in text
+    assert "new_file.py" in text
+
+
+def test_context_budget_measures_agents_shim(git_repo: Path) -> None:
+    from aiorch.state.context_budget import analyze_context_budget
+
+    init_context(git_repo)
+    sync_ide_shims(git_repo, targets=["agents"], git_exclude=False)
+    rep = analyze_context_budget(git_repo, window_tokens=2000)
+    assert "ide_shim:agents" in {i["category"] for i in rep["items"]}
+
+
+def test_hooks_shim_candidates_match_shim_targets() -> None:
+    from aiorch import hooks
+    from aiorch.state.ide_sync import SHIM_TARGETS
+
+    assert set(SHIM_TARGETS.values()) == {path for path, _ in hooks._SHIM_CANDIDATES}

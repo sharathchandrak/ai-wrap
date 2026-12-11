@@ -1,4 +1,4 @@
-"""Opt-in gitignored IDE rule shims projecting .ai-context/ into Claude/Cursor/Copilot.
+"""Opt-in gitignored IDE rule shims projecting .ai-context/ into Claude/Cursor/Cline/Copilot/AGENTS.md.
 
 D5-safe: zero proxy/router imports. Guards unmanaged files via <!-- ai-wrap:managed -->
 and excludes generated shims in .git/info/exclude rather than modifying tracked .gitignore.
@@ -20,6 +20,7 @@ SHIM_TARGETS: dict[str, str] = {
     "cursor": ".cursor/rules/ai-wrap.mdc",
     "cline": ".clinerules/ai-wrap.md",
     "copilot": ".github/copilot-instructions.md",
+    "agents": "AGENTS.md",
 }
 DEFAULT_TARGETS = ("claude", "cursor", "cline")
 

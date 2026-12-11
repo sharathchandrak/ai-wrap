@@ -757,7 +757,8 @@ def build_server(root: Path) -> McpServer:
             "sync_ide",
             (
                 "Write or clean gitignored IDE rule shims "
-                "(.claude/CLAUDE.local.md, .cursor/rules/ai-wrap.mdc, .clinerules/ai-wrap.md)."
+                "(.claude/CLAUDE.local.md, .cursor/rules/ai-wrap.mdc, .clinerules/ai-wrap.md; "
+                "opt-in targets: copilot -> .github/copilot-instructions.md, agents -> AGENTS.md)."
             ),
             _with_path_schema(
                 {

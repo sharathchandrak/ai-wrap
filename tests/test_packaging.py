@@ -1,28 +1,41 @@
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 from pathlib import Path
 
 from aiorch import __version__
 
+EXPECTED_VERSION = "0.9.0"
+
 
 def test_versions_are_in_lockstep() -> None:
     root = Path(__file__).resolve().parents[1]
-    pyproject_ver = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-    plugin_ver = json.loads((root / "plugins" / "antigravity" / "plugin.json").read_text(encoding="utf-8"))["version"]
-    vscode_ver = json.loads((root / "extensions" / "vscode" / "package.json").read_text(encoding="utf-8"))["version"]
-    mcp_app_ver = json.loads((root / "ui" / "mcp-app" / "package.json").read_text(encoding="utf-8"))["version"]
+
+    def load_json(rel: str) -> dict:
+        return json.loads((root / rel).read_text(encoding="utf-8"))
+
+    app_ts = (root / "ui" / "mcp-app" / "src" / "app.ts").read_text(encoding="utf-8")
+    app_match = re.search(r'new App\(\{ name: "ai-wrap-status", version: "([^"]+)" \}\)', app_ts)
+    assert app_match, "ui/mcp-app/src/app.ts App(...) version literal not found"
 
     versions = {
-        "pyproject.toml": pyproject_ver,
+        "pyproject.toml": tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"],
         "aiorch.__version__": __version__,
-        "plugins/antigravity/plugin.json": plugin_ver,
-        "extensions/vscode/package.json": vscode_ver,
-        "ui/mcp-app/package.json": mcp_app_ver,
+        "plugins/antigravity/plugin.json": load_json("plugins/antigravity/plugin.json")["version"],
+        "src/aiorch/plugins/antigravity/plugin.json": load_json("src/aiorch/plugins/antigravity/plugin.json")[
+            "version"
+        ],
+        "extensions/vscode/package.json": load_json("extensions/vscode/package.json")["version"],
+        "ui/mcp-app/package.json": load_json("ui/mcp-app/package.json")["version"],
+        "ui/mcp-app/src/app.ts": app_match.group(1),
     }
     assert len(set(versions.values())) == 1, f"Version mismatch: {versions}"
-    assert pyproject_ver == "0.8.5"
+    assert __version__ == EXPECTED_VERSION
+
+    html = (root / "src" / "aiorch" / "mcp" / "assets" / "status_app.html").read_text(encoding="utf-8")
+    assert f'version:"{EXPECTED_VERSION}"' in html, "status_app.html was not rebuilt for this version"
 
 
 def test_packaged_assets_and_ci_d5_boundary() -> None:
@@ -46,3 +59,6 @@ def test_packaged_assets_and_ci_d5_boundary() -> None:
 
     release = (root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "status_app.html" in release
+    assert "@vscode/vsce" in ci
+    for needle in (".vsix", "gh release upload", "--repo", "VSCE_PAT", "OVSX_PAT", "GITHUB_ENV"):
+        assert needle in release, needle

@@ -2,7 +2,7 @@
 
 * **Author:** Sharath Chandra Rushi Kudikala
 * **Date:** 2026-12-10
-* **Status:** **Spine A Complete:** Phase A1 ([phase-a1-deterministic-offload.md](phase-a1-deterministic-offload.md), commit `87540cd`), Phase A2 ([phase-a2-telemetry-ui-controls.md](phase-a2-telemetry-ui-controls.md), commit `2dffa6f`), and Phase A3 ([phase-a3-openai-compat-runtime.md](phase-a3-openai-compat-runtime.md)) implemented. Spine B (distribution) remains deferred in a separate brief.
+* **Status:** **Spine A & Spine B Implemented:** Phase A1 ([phase-a1-deterministic-offload.md](phase-a1-deterministic-offload.md), commit `87540cd`), Phase A2 ([phase-a2-telemetry-ui-controls.md](phase-a2-telemetry-ui-controls.md), commit `2dffa6f`), and Phase A3 ([phase-a3-openai-compat-runtime.md](phase-a3-openai-compat-runtime.md), commit `5ffee21`) implemented; Spine B ([spine-b-distribution-and-docs.md](spine-b-distribution-and-docs.md)) implemented (`v0.9.0`).
 
 ## Overview
 

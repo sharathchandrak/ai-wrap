@@ -2,6 +2,18 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [0.9.0] — 2026-12-11
+
+### Added
+- **Deterministic-first compression & captures (`Spine A / Phase A1`):** `compress diff`, `compress log`, and Tier 0 checks now produce grounded deterministic skeletons (changed files, hunks, failing tests, error signatures) before optional local LLM overlays, with secret scrubbing, `.ai-context/local/logs/captures/` capture files, fidelity validation with deterministic fallback, SQLite v3 additive schema telemetry, history/capture pruning, and pure-stdlib `last_hook.json` hook receipts.
+- **Two-plane telemetry & 3-role model controls (`Spine A / Phase A2`):** Scope-separated `offload.repo` (`This Repo`) vs. `offload.global` (`All Repos`) telemetry, SQLite v2 model-partitioned semantic cache (`semantic_cache.db`), locked global config updates, `ai-wrap models set` + MCP `app_probe_models` / `app_set_models`, and interactive controls across the MCP App (`ui://ai-wrap/status.html`), VS Code extension webview, and nonced proxy `/dashboard`.
+- **Optional OpenAI-compatible local runtime & split embeddings (`Spine A / Phase A3`):** `[local_runtime]` (`ollama`, `openai_compat` for `llama-server`/LM Studio/vLLM, or deterministic `none`), split `embed_backend` / `embed_base_url` with exact-only cache fallback when disabled, `ai-wrap models runtime`, capability-gated CLI/MCP/UI model pickers, and `ai-wrap usage` / `ai-wrap context` / `ai-wrap history` coverage across 25 MCP tools (18 model-facing + 7 `app_*`).
+- **Opt-in `AGENTS.md` shim (`Spine B`):** `"agents": "AGENTS.md"` in `SHIM_TARGETS` (`ai-wrap sync-ide --target agents` / `--all`, excluded from `DEFAULT_TARGETS`), `.git/info/exclude` registration, `<!-- ai-wrap:managed -->` guard against clobbering unmanaged files, `context_budget` tracking (`ide_shim:agents`), and pure-stdlib stop-hook refresh in `hooks.py`.
+- **Automated VS Code `.vsix` packaging & publishing (`Spine B`):** Marketplace assets (`extensions/vscode/LICENSE`, 128×128 RGBA `media/icon.png`, recursive `.vscodeignore`, `package.json` Marketplace metadata), CI `.vsix` build + Python `zipfile` verification in `.github/workflows/ci.yml`, and `vsix-release` in `.github/workflows/release.yml` attaching `ai-wrap-vscode-<version>.vsix` to GitHub Releases and conditionally publishing to VS Code Marketplace (`VSCE_PAT`) and Open VSX (`OVSX_PAT`).
+
+### Changed
+- **Documentation & `v0.9.0` lockstep:** Rewrote `README.md`, `extensions/vscode/README.md`, and `plugins/antigravity/README.md` for `v0.9.0`; bumped all 7 manifests lockstep from `0.8.5` to `0.9.0` and rebuilt `src/aiorch/mcp/assets/status_app.html`.
+
 ## [0.8.5] — 2026-12-10
 
 ### Added

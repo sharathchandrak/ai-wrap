@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Completed Spine A (Phases A1-A3): optional llama-server / OpenAI-compatible local HTTP runtime, split embeddings, deterministic backend='none', and capability-gated 3-surface UIs.",
+  "current_objective": "Ship Spine B & v0.9.0 release: opt-in AGENTS.md shim, automated VS Code .vsix CI/release pipeline, v0.9.0 docs refresh, and 7-manifest lockstep bump.",
   "guardrails": [],
   "completed_steps": [
     {
@@ -106,37 +106,46 @@
     {
       "description": "feat(phase-a2): scope-separated telemetry, partitioned cache v2, locked config, model controls, and UI updates",
       "commit": "2dffa6f"
+    },
+    {
+      "description": "feat: Phase A3 - OpenAI-compatible local runtime, split embeddings & capability-gated UIs",
+      "commit": "5ffee21"
     }
   ],
   "active_working_set": [
     {
-      "path": "docs/designs/phase-a2-telemetry-ui-controls.md",
-      "purpose": "Phase A2 technical design doc — Stages 1-2 Complete, moving to Stage 3"
+      "path": "docs/designs/spine-b-distribution-and-docs.md",
+      "purpose": "Spine B technical design (7/7 EGM Goldfish PASS; Stages 1-2 implemented, pending commit)"
     },
     {
-      "path": "src/aiorch/system/models.py",
-      "purpose": "Stage 2 Complete (100% branch coverage): fast 2s fail-open probe_local_models & switch_profile_models"
+      "path": "src/aiorch/state/ide_sync.py",
+      "purpose": "Opt-in AGENTS.md shim target in SHIM_TARGETS alongside pure-stdlib hooks.py refresh"
     },
     {
-      "path": "src/aiorch/cli_monitors.py",
-      "purpose": "Stage 2 Complete: ai-wrap models & models set CLI with JSON error envelopes"
+      "path": ".github/workflows/release.yml",
+      "purpose": "7-manifest lockstep guard + vsix-release GitHub Release & conditional VSCE/OVSX publish"
     },
     {
-      "path": "src/aiorch/mcp/tools.py",
-      "purpose": "Stage 2 Complete: app_probe_models & allowlisted app_set_models + offload text summary"
+      "path": "extensions/vscode/package.json",
+      "purpose": "Marketplace metadata, LICENSE, 128x128 RGBA media/icon.png, recursive .vscodeignore, 0.9.0 bump"
     },
     {
-      "path": "ui/mcp-app/src/app.ts",
-      "purpose": "Stage 3 target: in-DOM 3-role chip pickers, #handoff-drawer, scope taxonomy & poll isolation"
+      "path": "README.md",
+      "purpose": "User-facing v0.9.0 documentation covering Spine A & Spine B workflows"
     }
   ],
   "known_issues": [],
-  "next_action": "Plan Spine B (VS Code Marketplace / Open VSX .vsix releases, AGENTS.md, README.md) or prepare next version release.",
+  "next_action": "Verify CI on main and publish GitHub Release v0.9.0 to trigger PyPI + .vsix release workflow.",
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "2dffa6f701d4d0ba9889c99d98669513b6a998b3",
+  "head_sha": "5ffee219fa063859a517aa9729d85dfa4be80daa",
   "recent_commits": [
+    {
+      "sha": "5ffee21",
+      "subject": "feat: Phase A3 - OpenAI-compatible local runtime, split embeddings & capability-gated UIs",
+      "date": "2026-12-11"
+    },
     {
       "sha": "2dffa6f",
       "subject": "feat(phase-a2): scope-separated telemetry, partitioned cache v2, locked config, model controls, and UI updates",
@@ -156,17 +165,112 @@
       "sha": "4f04525",
       "subject": "chore: refresh handoff after v0.8.5 release",
       "date": "2026-12-10"
-    },
-    {
-      "sha": "372fac7",
-      "subject": "feat: v0.8.5 — compact cross-IDE resume brief, native VS Code webview dashboard, and E2E lifecycle harness",
-      "date": "2026-12-10"
     }
   ],
   "working_tree_changes": [
     {
       "status": " M",
+      "path": ".ai-context/ARCHITECTURE.md"
+    },
+    {
+      "status": " M",
+      "path": ".ai-context/DECISIONS.md"
+    },
+    {
+      "status": " M",
+      "path": ".github/workflows/ci.yml"
+    },
+    {
+      "status": " M",
+      "path": ".github/workflows/release.yml"
+    },
+    {
+      "status": " M",
+      "path": "CHANGELOG.md"
+    },
+    {
+      "status": " M",
+      "path": "README.md"
+    },
+    {
+      "status": " M",
       "path": "docs/designs/verifiable-local-offload.md"
+    },
+    {
+      "status": " M",
+      "path": "extensions/vscode/.vscodeignore"
+    },
+    {
+      "status": " M",
+      "path": "extensions/vscode/README.md"
+    },
+    {
+      "status": " M",
+      "path": "extensions/vscode/package.json"
+    },
+    {
+      "status": " M",
+      "path": "plugins/antigravity/README.md"
+    },
+    {
+      "status": " M",
+      "path": "plugins/antigravity/plugin.json"
+    },
+    {
+      "status": " M",
+      "path": "pyproject.toml"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/__init__.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/cli.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/hooks.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/mcp/assets/status_app.html"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/mcp/tools.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/plugins/antigravity/plugin.json"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/state/ide_sync.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_ide_sync.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_packaging.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_vscode_extension.py"
+    },
+    {
+      "status": " M",
+      "path": "ui/mcp-app/package.json"
+    },
+    {
+      "status": " M",
+      "path": "ui/mcp-app/src/app.ts"
+    },
+    {
+      "status": " M",
+      "path": "uv.lock"
     },
     {
       "status": "??",
@@ -174,8 +278,16 @@
     },
     {
       "status": "??",
-      "path": "docs/designs/phase-a3-openai-compat-runtime.md"
+      "path": "docs/designs/spine-b-distribution-and-docs.md"
+    },
+    {
+      "status": "??",
+      "path": "extensions/vscode/LICENSE"
+    },
+    {
+      "status": "??",
+      "path": "extensions/vscode/media/"
     }
   ],
-  "updated_at": "2026-12-11T06:21:32.796110Z"
+  "updated_at": "2026-12-11T07:15:21.204605Z"
 }

@@ -30,6 +30,7 @@ _SHIM_CANDIDATES: tuple[tuple[str, bool], ...] = (
     (".cursor/rules/ai-wrap.mdc", False),
     (".clinerules/ai-wrap.md", True),
     (".github/copilot-instructions.md", False),
+    ("AGENTS.md", False),
 )
 
 

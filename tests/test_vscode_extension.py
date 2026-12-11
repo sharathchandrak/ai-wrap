@@ -3,14 +3,25 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from aiorch import __version__
+
 
 def test_vscode_extension_manifest_and_source() -> None:
     ext_dir = Path(__file__).resolve().parents[1] / "extensions" / "vscode"
     pkg = json.loads((ext_dir / "package.json").read_text(encoding="utf-8"))
 
     assert pkg["name"] == "ai-wrap-vscode"
-    assert pkg["version"] == "0.8.5"
+    assert pkg["version"] == __version__
     assert pkg["main"] == "./out/extension.js"
+
+    # Marketplace / Open VSX metadata and packaged assets
+    assert pkg["icon"] == "media/icon.png"
+    assert "Machine Learning" in pkg["categories"]
+    assert pkg["bugs"]["url"].endswith("/issues")
+    root = ext_dir.parents[1]
+    assert (ext_dir / "LICENSE").read_text(encoding="utf-8") == (root / "LICENSE").read_text(encoding="utf-8")
+    icon = (ext_dir / "media" / "icon.png").read_bytes()
+    assert icon.startswith(b"\x89PNG\r\n\x1a\n")
 
     commands = {c["command"] for c in pkg["contributes"]["commands"]}
     assert {

@@ -219,7 +219,7 @@ def sync_ide_cmd(
     clean: bool = typer.Option(False, "--clean", help="Remove ai-wrap-managed IDE shims."),
     force: bool = typer.Option(False, "--force", help="Overwrite existing unmanaged shim files."),
 ) -> None:
-    """Write gitignored IDE rule shims projecting .ai-context/ into Claude, Cursor, Cline, or Copilot."""
+    """Write gitignored IDE rule shims projecting .ai-context/ into Claude, Cursor, Cline, Copilot, or AGENTS.md."""
     resolved = path.resolve()
     chosen = list(SHIM_TARGETS) if all_targets else target
     try:

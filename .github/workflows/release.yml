@@ -4,6 +4,9 @@ on:
   release:
     types: [published]
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build sdist and wheel
@@ -25,6 +28,29 @@ jobs:
       - name: Verify wheel and sdist integrity
         run: |
           python3 -c "import glob, tarfile, zipfile; whls=glob.glob('dist/*.whl'); sdists=glob.glob('dist/*.tar.gz'); assert len(whls)==1 and len(sdists)==1; wnames=zipfile.ZipFile(whls[0]).namelist(); snames=tarfile.open(sdists[0]).getnames(); assert 'aiorch/mcp/assets/status_app.html' in wnames and 'aiorch/py.typed' in wnames and 'aiorch/plugins/antigravity/hooks.json' in wnames and 'aiorch/plugins/antigravity/plugin.json' in wnames; assert not any('node_modules' in n or '.ai-context/local' in n for n in wnames + snames); print('Verified release artifacts:', whls[0], sdists[0])"
+
+      - name: Verify tag matches all version manifests
+        run: |
+          python3 - <<'PY'
+          import json, os, re, tomllib
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          versions = {
+              "pyproject.toml": tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"],
+              "src/aiorch/__init__.py": re.search(r'__version__\s*=\s*"([^"]+)"', Path("src/aiorch/__init__.py").read_text(encoding="utf-8")).group(1),
+              "plugins/antigravity/plugin.json": json.loads(Path("plugins/antigravity/plugin.json").read_text(encoding="utf-8"))["version"],
+              "src/aiorch/plugins/antigravity/plugin.json": json.loads(Path("src/aiorch/plugins/antigravity/plugin.json").read_text(encoding="utf-8"))["version"],
+              "extensions/vscode/package.json": json.loads(Path("extensions/vscode/package.json").read_text(encoding="utf-8"))["version"],
+              "ui/mcp-app/package.json": json.loads(Path("ui/mcp-app/package.json").read_text(encoding="utf-8"))["version"],
+              "ui/mcp-app/src/app.ts": re.search(r'version:\s*"([^"]+)"', Path("ui/mcp-app/src/app.ts").read_text(encoding="utf-8")).group(1),
+          }
+          bad = {k: v for k, v in versions.items() if v != tag}
+          assert not bad, f"Tag {tag} does not match manifests: {bad}"
+          html = Path("src/aiorch/mcp/assets/status_app.html").read_text(encoding="utf-8")
+          assert f'version:"{tag}"' in html, "status_app.html is not rebuilt for this version"
+          print("Verified tag", tag, "against", len(versions), "manifests + status_app.html")
+          PY
 
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@v4
@@ -50,3 +76,54 @@ jobs:
 
       - name: Publish distribution to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+
+  vsix-release:
+    name: Package & publish VS Code extension
+    needs: [build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build & verify .vsix
+        working-directory: extensions/vscode
+        run: |
+          npm ci
+          npm run typecheck
+          npm run compile
+          VSIX="ai-wrap-vscode-${GITHUB_REF_NAME#v}.vsix"
+          npx --yes @vscode/vsce@4.1.1 package --no-dependencies -o "$VSIX"
+          test -f "$VSIX"
+          VSIX="$VSIX" python3 -c "import os, zipfile; p=os.environ['VSIX']; assert os.path.getsize(p) < 500*1024, os.path.getsize(p); names=[n.lower() for n in zipfile.ZipFile(p).namelist()]; req=['extension/package.json','extension/out/extension.js','extension/out/dashboard.js','extension/readme.md','extension/license.txt','extension/media/icon.png']; missing=[r for r in req if r not in names]; assert not missing, missing; bad=[n for n in names if 'node_modules/' in n or '/src/' in n or n.endswith('.map') or n.endswith('package-lock.json') or n.endswith('tsconfig.json')]; assert not bad, bad; print('Verified .vsix entries:', len(names))"
+          echo "VSIX_PATH=extensions/vscode/$VSIX" >> "$GITHUB_ENV"
+
+      - name: Attach .vsix to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "$VSIX_PATH" --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Publish to VS Code Marketplace (if VSCE_PAT is set)
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          if [ -n "${VSCE_PAT:-}" ]; then
+            npx --yes @vscode/vsce@4.1.1 publish --packagePath "$VSIX_PATH" --no-dependencies
+          else
+            echo "VSCE_PAT not configured; skipping VS Code Marketplace publish."
+          fi
+
+      - name: Publish to Open VSX (if OVSX_PAT is set)
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -n "${OVSX_PAT:-}" ]; then
+            npx --yes ovsx@1.5.0 publish "$VSIX_PATH"
+          else
+            echo "OVSX_PAT not configured; skipping Open VSX publish."
+          fi

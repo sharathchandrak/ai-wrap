@@ -1,8 +1,8 @@
 {
   "name": "ai-wrap-vscode",
   "displayName": "ai-wrap",
-  "description": "Status-bar indicator, preset switcher, cooldown control, and handoff helper for ai-wrap.",
-  "version": "0.8.5",
+  "description": "Status bar, proxy-free dashboard webview, routing presets, rate-limit cooldown controls, capability-gated local model pickers, and handoff/resume actions for ai-wrap.",
+  "version": "0.9.0",
   "publisher": "ai-wrap",
   "license": "MIT",
   "homepage": "https://github.com/sharathchandrak/ai-wrap#readme",
@@ -10,11 +10,30 @@
     "type": "git",
     "url": "https://github.com/sharathchandrak/ai-wrap.git"
   },
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#0d1117",
+    "theme": "dark"
+  },
+  "bugs": {
+    "url": "https://github.com/sharathchandrak/ai-wrap/issues"
+  },
+  "keywords": [
+    "ai",
+    "mcp",
+    "handoff",
+    "ollama",
+    "llama-server",
+    "claude",
+    "cline",
+    "llm"
+  ],
   "engines": {
     "vscode": "^1.90.0"
   },
   "categories": [
-    "Other"
+    "Other",
+    "Machine Learning"
   ],
   "activationEvents": [
     "onStartupFinished"
