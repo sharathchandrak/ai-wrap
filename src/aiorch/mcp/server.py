@@ -153,9 +153,7 @@ class McpServer:
         try:
             raw = tool.handler(arguments)
         except Exception as exc:  # tool failures are protocol-level results, not crashes
-            return self._result(
-                msg_id, {"content": [{"type": "text", "text": f"Error: {exc}"}], "isError": True}
-            )
+            return self._result(msg_id, {"content": [{"type": "text", "text": f"Error: {exc}"}], "isError": True})
         if isinstance(raw, ToolResult):
             payload: dict = {"content": [{"type": "text", "text": raw.text}], "isError": False}
             if raw.structured_content is not None:

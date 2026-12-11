@@ -94,6 +94,6 @@ def test_openai_sse_to_anthropic_text_tools_and_error() -> None:
     assert '"stop_reason": "tool_use"' in out
     assert "event: message_stop" in out
 
-    err_stream = [f'data: {json.dumps({"error": {"message": "boom"}})}\n\n'.encode()]
+    err_stream = [f"data: {json.dumps({'error': {'message': 'boom'}})}\n\n".encode()]
     err_out = b"".join(openai_sse_to_anthropic(iter(err_stream), fallback_model="m1")).decode("utf-8")
     assert "event: error" in err_out and "boom" in err_out

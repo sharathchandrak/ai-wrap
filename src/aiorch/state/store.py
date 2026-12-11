@@ -192,9 +192,7 @@ def load_state(root: Path) -> SessionState:
         raise StateError(f"{path} is not valid JSON: {exc}") from exc
 
 
-def save_state(
-    root: Path, state: SessionState, *, record_checkpoint: bool = True, trigger: str = "update"
-) -> Path:
+def save_state(root: Path, state: SessionState, *, record_checkpoint: bool = True, trigger: str = "update") -> Path:
     state_json = state.model_dump_json(indent=2) + "\n"
     handoff_md = render_handoff(state)
     lock_path = context_dir(root) / LOCAL_DIR / "state.lock"

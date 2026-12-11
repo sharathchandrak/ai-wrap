@@ -62,11 +62,12 @@ uv run ai-wrap --help
 ### 1. Guided machine & repository setup
 
 ```bash
+ai-wrap --version            # print installed ai-wrap version (-V)
 ai-wrap setup                # scans GPU/RAM, picks profile (cpu|6gb|12gb|24gb) + models, inits repo, wires IDEs
-ai-wrap doctor               # read-only check of OS/GPU, local runtime, llmfit, IDEs, and .ai-context/
+ai-wrap doctor               # read-only check of OS/GPU, local runtime, llmfit, IDEs, Antigravity plugin, and .ai-context/
 ai-wrap init --global        # write default config.toml manually
 ai-wrap init                 # inside any repo: scaffolds .ai-context/ (auto-detects stack & Tier 0 tools)
-ai-wrap handoff update       # refresh git facts; set current objective & next action
+ai-wrap handoff update       # refresh git facts; set objective, next action, --guardrail, --working-set, --issue
 ai-wrap status               # show objective, working set, staleness tripwire & local ROI
 ai-wrap status --json        # machine-readable JSON (offload.repo / offload.global telemetry)
 ai-wrap preset [NAME]        # view or persist routing preset (max_quality | balanced | quota_saver)
@@ -154,11 +155,11 @@ Restart your IDE after editing. Exposed MCP surface:
 
 ### Antigravity plugin
 
-An installable plugin bundle (MCP + rules + workflow skill) ships in [`plugins/antigravity/`](plugins/antigravity/README.md).
+An installable plugin bundle (MCP + rules + workflow skill) ships in [`plugins/antigravity/`](plugins/antigravity/README.md). `ai-wrap doctor` checks whether the installed plugin's `plugin.json` version matches the CLI and flags drift after upgrades (`ai-wrap setup` refreshes it).
 
 ### VS Code extension
 
-The `ai-wrap` VS Code extension adds a status-bar item, a proxy-free dashboard webview (preset, handoff, ROI, cooldowns, switch & resume), and capability-gated local model pickers (only the runtimes and models that are actually available are offered). Download `ai-wrap-vscode-<version>.vsix` from the [GitHub Releases](https://github.com/sharathchandrak/ai-wrap/releases) page and install it:
+The `ai-wrap` VS Code extension adds a status-bar item, a proxy-free dashboard webview (preset, handoff with collapsible guardrails/working-set/issues, ROI, cooldowns, switch & resume), and capability-gated local model pickers (only the runtimes and models that are actually available are offered). Download `ai-wrap-vscode-<version>.vsix` from the [GitHub Releases](https://github.com/sharathchandrak/ai-wrap/releases) page and install it:
 
 ```bash
 code --install-extension ai-wrap-vscode-<version>.vsix
@@ -265,6 +266,7 @@ Repo-level overrides live in `.ai-context/config.toml` (`stack`, optional `profi
 ## Documentation & Governance
 
 - Architecture & locked decisions: [docs/adr-001-unified-architecture.md](docs/adr-001-unified-architecture.md) and [.ai-context/DECISIONS.md](.ai-context/DECISIONS.md)
+- Roadmap & upcoming tracks: [docs/ROADMAP.md](docs/ROADMAP.md)
 - Design docs: [docs/designs/](docs/designs/)
 - Security & threat model: [SECURITY.md](SECURITY.md)
 - Contributing & offline test policy: [CONTRIBUTING.md](CONTRIBUTING.md)
@@ -275,6 +277,7 @@ Repo-level overrides live in `.ai-context/config.toml` (`stack`, optional `profi
 
 ```bash
 uv run ruff check .
+uv run ruff format --check src tests
 uv run pytest
 ```
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from rich.markup import escape as rich_escape
 from rich.panel import Panel
 from rich.table import Table
 
+from aiorch import __version__
 from aiorch.compress.ollama_client import OllamaClient, OllamaError, canonical_ollama_tag
 from aiorch.config import (
     ConfigError,
@@ -214,6 +216,43 @@ def _check_runtime_auth_warning(cfg: GlobalConfig) -> dict | None:
     return None
 
 
+def _check_antigravity_plugin_item(report: MachineReport) -> dict | None:
+    agy = next((i for i in report.ides if i.id == "antigravity" and i.detected), None)
+    if agy is None:
+        return None
+    plugin_json = Path(agy.config_path).parent / "plugins" / "ai-wrap" / "plugin.json"
+    if not plugin_json.is_file():
+        return {
+            "name": "Antigravity Plugin",
+            "status": "WARN",
+            "detail": f"Not installed at {plugin_json.parent}",
+            "fix": "Run `ai-wrap setup` to install packaged Antigravity hooks, rules, and skill.",
+        }
+    try:
+        data = json.loads(plugin_json.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return {
+            "name": "Antigravity Plugin",
+            "status": "WARN",
+            "detail": f"Unreadable {plugin_json}: {exc}",
+            "fix": "Run `ai-wrap setup` to refresh Antigravity plugin files (hooks, rules, skill, plugin.json).",
+        }
+    installed_ver = str(data.get("version") or "").strip() if isinstance(data, dict) else ""
+    if installed_ver == __version__:
+        return {
+            "name": "Antigravity Plugin",
+            "status": "PASS",
+            "detail": f"v{installed_ver} in sync ({plugin_json.parent})",
+            "fix": "",
+        }
+    return {
+        "name": "Antigravity Plugin",
+        "status": "WARN",
+        "detail": f"Installed v{installed_ver or 'unknown'} differs from CLI v{__version__}",
+        "fix": "Run `ai-wrap setup` to refresh Antigravity plugin files (hooks, rules, skill, plugin.json).",
+    }
+
+
 def build_doctor_checks(root: Path, report: MachineReport, cfg: GlobalConfig | None = None) -> tuple[list[dict], bool]:
     """Assemble structured PASS/WARN/MISSING readiness checks and overall health flag."""
     active_cfg = cfg or load_global_config()
@@ -262,6 +301,8 @@ def build_doctor_checks(root: Path, report: MachineReport, cfg: GlobalConfig | N
         proxy_item,
         repo_item,
     ]
+    if plugin_item := _check_antigravity_plugin_item(report):
+        checks.append(plugin_item)
     if auth_warn := _check_runtime_auth_warning(active_cfg):
         checks.append(auth_warn)
     healthy = all(c["status"] != "MISSING" for c in checks)

@@ -330,3 +330,53 @@ def test_doctor_checks_zero_network_runtime_and_auth_warnings(tmp_path: Path, mo
     )
     assert c_ol_split["Ollama (local LLM)"]["status"] == "WARN"
     assert "split embed unreachable" in c_ol_split["Ollama (local LLM)"]["detail"]
+
+
+def test_doctor_checks_antigravity_plugin_version_sync(tmp_path: Path) -> None:
+    from aiorch import __version__
+    from aiorch.system.probe import DetectedIde
+
+    cfg_path = tmp_path / ".gemini" / "config" / "mcp_config.json"
+    plugin_json = tmp_path / ".gemini" / "config" / "plugins" / "ai-wrap" / "plugin.json"
+
+    def make_agy_report(detected: bool) -> MachineReport:
+        return MachineReport(
+            os_name="Linux",
+            arch="x86_64",
+            python_version="3.12.0",
+            total_ram_gb=16.0,
+            gpus=[],
+            recommended_profile="cpu",
+            tools={"git": True, "uv": True, "llmfit": False, "ollama": False},
+            git_version="git version 2.44.0",
+            package_manager="apt-get",
+            proxy_installed=False,
+            cloud_keys_present={"ANTHROPIC_API_KEY": False, "GEMINI_API_KEY": False},
+            ollama=OllamaStatus(
+                binary_found=False, base_url="http://localhost:11434", reachable=False, error="skipped"
+            ),
+            ides=[
+                DetectedIde(
+                    id="antigravity", name="Antigravity", config_path=str(cfg_path), detected=detected, reason="test"
+                )
+            ],
+            install_commands={"ollama": "curl", "llmfit": "curl", "uv": "curl"},
+        )
+
+    absent = dict((c["name"], c) for c in build_doctor_checks(tmp_path, make_agy_report(False), GlobalConfig())[0])
+    assert "Antigravity Plugin" not in absent
+
+    missing = dict((c["name"], c) for c in build_doctor_checks(tmp_path, make_agy_report(True), GlobalConfig())[0])
+    assert missing["Antigravity Plugin"]["status"] == "WARN"
+    assert "Not installed" in missing["Antigravity Plugin"]["detail"]
+
+    plugin_json.parent.mkdir(parents=True)
+    plugin_json.write_text(json.dumps({"version": "0.8.1"}), encoding="utf-8")
+    stale = dict((c["name"], c) for c in build_doctor_checks(tmp_path, make_agy_report(True), GlobalConfig())[0])
+    assert stale["Antigravity Plugin"]["status"] == "WARN"
+    assert "0.8.1" in stale["Antigravity Plugin"]["detail"] and __version__ in stale["Antigravity Plugin"]["detail"]
+
+    plugin_json.write_text(json.dumps({"version": __version__}), encoding="utf-8")
+    synced = dict((c["name"], c) for c in build_doctor_checks(tmp_path, make_agy_report(True), GlobalConfig())[0])
+    assert synced["Antigravity Plugin"]["status"] == "PASS"
+    assert __version__ in synced["Antigravity Plugin"]["detail"]

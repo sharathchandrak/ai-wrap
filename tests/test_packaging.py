@@ -7,7 +7,7 @@ from pathlib import Path
 
 from aiorch import __version__
 
-EXPECTED_VERSION = "0.9.0"
+EXPECTED_VERSION = "0.9.1"
 
 
 def test_versions_are_in_lockstep() -> None:

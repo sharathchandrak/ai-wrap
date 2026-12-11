@@ -10,6 +10,7 @@ from rich.console import Console
 from rich.markup import escape as rich_escape
 from rich.panel import Panel
 
+from aiorch import __version__
 from aiorch.cache.semantic import DEFAULT_CACHE_THRESHOLD, cache_stats, clear_cache, lookup_qa, store_qa
 from aiorch.cli_monitors import register_monitor_commands
 from aiorch.compress.diff_compressor import run_diff_compression
@@ -26,7 +27,7 @@ from aiorch.state import gitinfo
 from aiorch.state.gitinfo import GitError
 from aiorch.state.ide_sync import SHIM_TARGETS, IdeSyncError, clean_ide_shims, sync_ide_shims
 from aiorch.state.repomap import DEFAULT_BUDGET_TOKENS, build_repo_map
-from aiorch.state.schema import SessionState, Stack
+from aiorch.state.schema import SessionState, Stack, WorkingSetEntry
 from aiorch.state.store import (
     HOOK_MARKER,
     StateError,
@@ -55,6 +56,26 @@ handoff_app = typer.Typer(help="Handoff protocol commands.", no_args_is_help=Tru
 app.add_typer(handoff_app, name="handoff")
 console = Console()
 register_monitor_commands(app, console)
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        print(f"ai-wrap {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def main_callback(
+    version: bool = typer.Option(
+        False,
+        "--version",
+        "-V",
+        help="Show the installed ai-wrap version and exit.",
+        callback=_version_callback,
+        is_eager=True,
+    ),
+) -> None:
+    """Local-first AI workflow orchestration CLI."""
 
 
 def _load_or_exit(root: Path) -> SessionState:
@@ -144,11 +165,57 @@ def status(
         console.print(f"[dim]Local compression: {roi}[/dim]")
 
 
+def _parse_working_set_entry(raw: str) -> WorkingSetEntry:
+    start = 2 if len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha() else 0
+    idx = raw.find(":", start)
+    if idx == -1:
+        return WorkingSetEntry(path=raw.strip(), purpose="")
+    return WorkingSetEntry(path=raw[:idx].strip(), purpose=raw[idx + 1 :].strip())
+
+
+def _apply_handoff_list_flags(
+    state: SessionState,
+    *,
+    guardrails: list[str] | None,
+    clear_guardrails: bool,
+    working_set: list[str] | None,
+    clear_working_set: bool,
+    issues: list[str] | None,
+    clear_issues: bool,
+) -> None:
+    if clear_guardrails:
+        state.guardrails = []
+    elif guardrails is not None:
+        state.guardrails = [g.strip() for g in guardrails if g.strip()]
+    if clear_working_set:
+        state.active_working_set = []
+    elif working_set is not None:
+        entries = [_parse_working_set_entry(item) for item in working_set if item.strip()]
+        state.active_working_set = [e for e in entries if e.path]
+    if clear_issues:
+        state.known_issues = []
+    elif issues is not None:
+        state.known_issues = [i.strip() for i in issues if i.strip()]
+
+
 @handoff_app.command("update")
 def handoff_update(
     path: Path = typer.Option(Path("."), help="Repository root."),
     objective: str | None = typer.Option(None, "--objective", "-o", help="Set the current objective."),
     next_action: str | None = typer.Option(None, "--next-action", "-n", help="Set the immediate next action."),
+    guardrail: list[str] | None = typer.Option(
+        None, "--guardrail", "-g", help="Set architectural guardrails (repeatable; replaces existing)."
+    ),
+    clear_guardrails: bool = typer.Option(False, "--clear-guardrails", help="Clear all architectural guardrails."),
+    working_set: list[str] | None = typer.Option(
+        None,
+        "--working-set",
+        "-w",
+        help="Set active working set as PATH or PATH:PURPOSE (repeatable; replaces existing).",
+    ),
+    clear_working_set: bool = typer.Option(False, "--clear-working-set", help="Clear the active working set."),
+    issue: list[str] | None = typer.Option(None, "--issue", help="Set known issues (repeatable; replaces existing)."),
+    clear_issues: bool = typer.Option(False, "--clear-issues", help="Clear all known issues."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Non-interactive: accept auto updates."),
     no_commits: bool = typer.Option(False, "--no-commits", help="Do not append new commits to completed steps."),
 ) -> None:
@@ -160,6 +227,15 @@ def handoff_update(
         state.current_objective = objective
     if next_action is not None:
         state.next_action = next_action
+    _apply_handoff_list_flags(
+        state,
+        guardrails=guardrail,
+        clear_guardrails=clear_guardrails,
+        working_set=working_set,
+        clear_working_set=clear_working_set,
+        issues=issue,
+        clear_issues=clear_issues,
+    )
     if interactive:
         state.current_objective = typer.prompt("Current objective", default=state.current_objective)
         state.next_action = typer.prompt("Immediate next action", default=state.next_action)

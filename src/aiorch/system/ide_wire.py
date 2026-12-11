@@ -188,9 +188,7 @@ def _load_json_dict(path: Path) -> tuple[dict, str, bool]:
     return loaded, raw, True
 
 
-def _update_claude_hook_event(
-    hooks_section: dict, key: str, event: str, *, remove: bool, settings_path: Path
-) -> None:
+def _update_claude_hook_event(hooks_section: dict, key: str, event: str, *, remove: bool, settings_path: Path) -> None:
     existing_list = hooks_section.get(key)
     if existing_list is None:
         groups: list = []

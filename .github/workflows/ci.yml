@@ -20,10 +20,10 @@ jobs:
             python-version: "3.13"
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
 
@@ -35,6 +35,9 @@ jobs:
 
       - name: Lint with Ruff
         run: uv run ruff check .
+
+      - name: Check formatting with Ruff
+        run: uv run ruff format --check src tests
 
       - name: Enforce D5 subscription import boundary
         run: |
@@ -50,10 +53,10 @@ jobs:
     name: Build & verify core wheel
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
 
@@ -80,10 +83,10 @@ jobs:
     name: Build MCP App & VS Code extension
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Node 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 

@@ -243,7 +243,7 @@ const PICKER_ROLES: ReadonlyArray<readonly ["router" | "coder" | "embed_model", 
   ["embed_model", "Embedding Model"],
 ];
 
-const app = new App({ name: "ai-wrap-status", version: "0.9.0" });
+const app = new App({ name: "ai-wrap-status", version: "0.9.1" });
 
 let currentReport: StatusReport | null = null;
 let modelsInventory: ModelsInventory | null = null;

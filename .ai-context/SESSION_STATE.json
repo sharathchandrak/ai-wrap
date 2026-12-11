@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "v0.9.x polish: surface guardrails, active working set, and known issues in Handoff cards across all 3 UIs.",
+  "current_objective": "Ship v0.9.1: Handoff card sub-sections across 3 UIs, CLI --version & handoff list flags, doctor Antigravity plugin sync check, Node 24 CI + Ruff format gate, and docs/roadmap refresh.",
   "guardrails": [
     "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
@@ -123,33 +123,50 @@
     {
       "description": "test: make _replace_with_budget retry test deterministic with fake clock",
       "commit": "a216dc3"
+    },
+    {
+      "description": "feat(ui): surface handoff guardrails, working set, and known issues across dashboards",
+      "commit": "ffddacb"
     }
   ],
   "active_working_set": [
     {
-      "path": "src/aiorch/status.py",
-      "purpose": "Additive handoff details projection (branch/head, guardrails, working set, known issues)"
+      "path": "src/aiorch/cli.py",
+      "purpose": "CLI --version/-V and handoff update list flags"
     },
     {
-      "path": "ui/mcp-app/src/app.ts",
-      "purpose": "MCP App collapsible Handoff details card + rebuilt status_app.html"
+      "path": "src/aiorch/system/wizard.py",
+      "purpose": "doctor Antigravity plugin version drift check"
     },
     {
-      "path": "extensions/vscode/src/dashboard.ts",
-      "purpose": "VS Code native webview collapsible Handoff details card"
+      "path": ".github/workflows/ci.yml",
+      "purpose": "Node 24 action majors and Ruff format CI gate"
     },
     {
-      "path": "src/aiorch/proxy/dashboard.py",
-      "purpose": "Local proxy /dashboard collapsible Handoff details"
+      "path": ".github/workflows/release.yml",
+      "purpose": "Node 24 action majors for PyPI and .vsix release"
+    },
+    {
+      "path": "docs/ROADMAP.md",
+      "purpose": "Shipped milestones and queued incremental tracks"
+    },
+    {
+      "path": ".ai-context/ARCHITECTURE.md",
+      "purpose": "Updated v0.9.1 flows, constraints, and status diagrams"
     }
   ],
   "known_issues": [],
-  "next_action": "Review polish diff, smoke-test Handoff details in Antigravity / VS Code, and decide when to commit/release v0.9.1.",
+  "next_action": "Verify offline gates, push to main, verify green CI, and publish GitHub Release v0.9.1.",
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "83b41457db574bd531d13151d5cb7c1589fb9548",
+  "head_sha": "ffddacb9a837df692fdec9df2a9c0187a8afdc41",
   "recent_commits": [
+    {
+      "sha": "ffddacb",
+      "subject": "feat(ui): surface handoff guardrails, working set, and known issues across dashboards",
+      "date": "2026-12-11"
+    },
     {
       "sha": "83b4145",
       "subject": "chore: refresh handoff after v0.9.0 release",
@@ -169,17 +186,48 @@
       "sha": "5ffee21",
       "subject": "feat: Phase A3 - OpenAI-compatible local runtime, split embeddings & capability-gated UIs",
       "date": "2026-12-11"
-    },
-    {
-      "sha": "2dffa6f",
-      "subject": "feat(phase-a2): scope-separated telemetry, partitioned cache v2, locked config, model controls, and UI updates",
-      "date": "2026-12-10"
     }
   ],
   "working_tree_changes": [
     {
       "status": " M",
-      "path": "extensions/vscode/src/dashboard.ts"
+      "path": ".ai-context/ARCHITECTURE.md"
+    },
+    {
+      "status": " M",
+      "path": ".github/workflows/ci.yml"
+    },
+    {
+      "status": " M",
+      "path": ".github/workflows/release.yml"
+    },
+    {
+      "status": " M",
+      "path": "CHANGELOG.md"
+    },
+    {
+      "status": " M",
+      "path": "README.md"
+    },
+    {
+      "status": " M",
+      "path": "extensions/vscode/package.json"
+    },
+    {
+      "status": " M",
+      "path": "plugins/antigravity/plugin.json"
+    },
+    {
+      "status": " M",
+      "path": "pyproject.toml"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/__init__.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/cli.py"
     },
     {
       "status": " M",
@@ -187,23 +235,51 @@
     },
     {
       "status": " M",
-      "path": "src/aiorch/proxy/dashboard.py"
+      "path": "src/aiorch/mcp/server.py"
     },
     {
       "status": " M",
-      "path": "src/aiorch/status.py"
+      "path": "src/aiorch/plugins/antigravity/plugin.json"
     },
     {
       "status": " M",
-      "path": "tests/test_dashboard.py"
+      "path": "src/aiorch/state/context_budget.py"
     },
     {
       "status": " M",
-      "path": "tests/test_status.py"
+      "path": "src/aiorch/state/store.py"
     },
     {
       "status": " M",
-      "path": "tests/test_vscode_extension.py"
+      "path": "src/aiorch/system/ide_wire.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/system/wizard.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_anthropic_ingress.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_cli.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_packaging.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_setup_wizard.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_store.py"
+    },
+    {
+      "status": " M",
+      "path": "ui/mcp-app/package.json"
     },
     {
       "status": " M",
@@ -211,8 +287,12 @@
     },
     {
       "status": " M",
-      "path": "ui/mcp-app/src/template.html"
+      "path": "uv.lock"
+    },
+    {
+      "status": "??",
+      "path": "docs/ROADMAP.md"
     }
   ],
-  "updated_at": "2026-12-11T08:17:13.234832Z"
+  "updated_at": "2026-12-11T08:54:02.166899Z"
 }

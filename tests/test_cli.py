@@ -244,3 +244,66 @@ def test_status_json_rich_escape_check_and_cache_cli(git_repo: Path) -> None:
     rt_dead = runner.invoke(app, ["models", "runtime", "--backend", "none", "--url", "http://127.0.0.1:8080", "--json"])
     assert rt_dead.exit_code == 1
     assert json.loads(rt_dead.output)["ok"] is False
+
+
+def test_cli_version_flags_and_handoff_list_flags(git_repo: Path) -> None:
+    from aiorch import __version__
+
+    for flag in ("--version", "-V"):
+        ver_res = runner.invoke(app, [flag])
+        assert ver_res.exit_code == 0, ver_res.output
+        assert ver_res.output.strip() == f"ai-wrap {__version__}"
+
+    _init(git_repo)
+    upd = runner.invoke(
+        app,
+        [
+            "handoff",
+            "update",
+            "--path",
+            str(git_repo),
+            "--yes",
+            "-g",
+            "Keep 4-dep core",
+            "-g",
+            "Enforce D5",
+            "-w",
+            "src/app.py:Main entry",
+            "-w",
+            r"C:\repo\lib.py:Win path",
+            "-w",
+            "README.md",
+            "--issue",
+            "Open VSX pending",
+        ],
+    )
+    assert upd.exit_code == 0, upd.output
+    state = load_state(git_repo)
+    assert state.guardrails == ["Keep 4-dep core", "Enforce D5"]
+    assert [(w.path, w.purpose) for w in state.active_working_set] == [
+        ("src/app.py", "Main entry"),
+        (r"C:\repo\lib.py", "Win path"),
+        ("README.md", ""),
+    ]
+    assert state.known_issues == ["Open VSX pending"]
+    md = handoff_path(git_repo).read_text(encoding="utf-8")
+    assert "Keep 4-dep core" in md and "src/app.py" in md and "Open VSX pending" in md
+
+    clr = runner.invoke(
+        app,
+        [
+            "handoff",
+            "update",
+            "--path",
+            str(git_repo),
+            "--yes",
+            "--clear-guardrails",
+            "--clear-working-set",
+            "--clear-issues",
+        ],
+    )
+    assert clr.exit_code == 0, clr.output
+    cleared = load_state(git_repo)
+    assert cleared.guardrails == []
+    assert cleared.active_working_set == []
+    assert cleared.known_issues == []

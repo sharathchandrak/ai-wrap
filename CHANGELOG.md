@@ -2,6 +2,18 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [0.9.1] — 2026-12-11
+
+### Added
+- **Collapsible Handoff details across all 3 UIs:** Extended `_build_handoff()` in `status.py` with `branch`, `head_sha`, `guardrails`, `active_working_set`, and `known_issues`, and rendered them in collapsible `<details>` drawers across the MCP App (`ui://ai-wrap/status.html`), VS Code webview (`dashboard.ts`), and local proxy `/dashboard`.
+- **CLI `--version` / `-V` & `handoff update` list flags:** Added eager `--version`/`-V` to `ai-wrap` and `--guardrail`/`-g`, `--working-set`/`-w` (`PATH` or `PATH:PURPOSE`, Windows-drive-safe), `--issue`, and `--clear-*` options to `ai-wrap handoff update`.
+- **`doctor` Antigravity plugin sync check:** `ai-wrap doctor` now verifies installed `~/.gemini/config/plugins/ai-wrap/plugin.json` against the CLI version and warns on missing or stale plugin bundles.
+- **Project Roadmap (`docs/ROADMAP.md`):** Documented shipped milestones and queued incremental tracks alongside updated [ARCHITECTURE.md](.ai-context/ARCHITECTURE.md) and [README.md](README.md).
+
+### Changed
+- **CI Node 24 readiness & Ruff format gate:** Upgraded GitHub Actions in `.github/workflows/ci.yml` and `.github/workflows/release.yml` (`actions/checkout@v7`, `actions/setup-node@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `astral-sh/setup-uv@v10.4.2`), formatted `src/` and `tests/` with Ruff, and added `uv run ruff format --check src tests` to `ci.yml`.
+- **Lockstep bump to `0.9.1`:** Updated all 7 version manifests and rebuilt `src/aiorch/mcp/assets/status_app.html`.
+
 ## [0.9.0] — 2026-12-11
 
 ### Added

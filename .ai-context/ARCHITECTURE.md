@@ -1,6 +1,6 @@
 # Architecture — ai-wrap
 
-> Stack preset: `python` · Updated for `v0.9.0` — Spine A (Phases A1–A3) + Spine B (`AGENTS.md` opt-in shim, automated VS Code `.vsix` CI/release pipeline, docs refresh, and 7-manifest lockstep).
+> Stack preset: `python` · Updated for `v0.9.1` — Spine A (Phases A1–A3), Spine B (`AGENTS.md` opt-in shim, automated VS Code `.vsix` CI/release pipeline, 7-manifest lockstep), and `v0.9.1` daily-driver CLI/UI/CI polish.
 > Human-owned: ai-wrap never overwrites this file after init. Keep it current —
 > every AI agent (any IDE, any provider) reads this first.
 
@@ -18,10 +18,11 @@ proxy (`ai-wrap[proxy]`) for API-key workloads.
 ai-wrap/
 ├── pyproject.toml                 # uv/hatchling metadata; core (4 deps) + optional [proxy] extra
 ├── docs/adr-001-unified-architecture.md
+├── docs/ROADMAP.md                # Shipped milestones + queued incremental tracks
 ├── docs/designs/                  # RFCs: verifiable-local-offload.md (Spine A umbrella), phase-a1-*, phase-a2-*, phase-a3-*, spine-b-*
-├── .github/workflows/             # Cross-platform CI matrix + .vsix ZIP verify + PyPI Trusted Publishing & vsix-release
+├── .github/workflows/             # Node 24 CI matrix (ruff check/format, pytest, .vsix ZIP verify) + PyPI & vsix-release
 ├── src/aiorch/
-│   ├── cli.py / cli_monitors.py   # Typer CLI entrypoint (`ai-wrap`) + status/history/resume/models runtime commands
+│   ├── cli.py / cli_monitors.py   # Typer CLI (`ai-wrap`, `--version`/`-V`, `handoff update` list flags) + monitors & `models runtime`
 │   ├── entrypoint.py              # Fast-path dispatcher (routes hook-event to pure-stdlib hooks.py)
 │   ├── hooks.py                   # Pure-stdlib session-start/stop lifecycle hooks (no pydantic/httpx/typer/rich)
 │   ├── config.py                  # Global/repo TOML loading, validation, atomic writes, preset patching
@@ -75,7 +76,7 @@ ai-wrap/
  compression_runs row (mode, fidelity_status, raw/emitted/net tokens)  [SQLite schema v3]
 ```
 
-Implementation status: **Phase A1 implemented** (see `docs/designs/phase-a1-deterministic-offload.md`). Wired into `compress diff|log` (`--deterministic`), `handoff generate`, `resume --distill`, `ai-wrap check` / MCP `run_tier0` (failure skeleton + single capture + `capture_path`), and MCP `compress_diff|compress_log` (`deterministic` arg). Phases A2 (telemetry UI, cache partitioning, config locking, model pickers), A3 (`llama-server` backend) and Spine B (distribution) are planned in separate design docs.
+Implementation status: **Phase A1 implemented** (`docs/designs/phase-a1-deterministic-offload.md`; Spine A Phases A1–A3 and Spine B complete as of `v0.9.0`). Wired into `compress diff|log` (`--deterministic`), `handoff generate`, `resume --distill`, `ai-wrap check` / MCP `run_tier0` (failure skeleton + single capture + `capture_path`), and MCP `compress_diff|compress_log` (`deterministic` arg).
 
 **Local state added by Phase A1:** `compression_runs` schema v3 (additive `NOT NULL DEFAULT` columns `mode`, `fidelity_status`, `raw_est_tokens`, `emitted_est_tokens`, `net_tokens_saved`, `fidelity_warning`; lock-guarded `BEGIN IMMEDIATE` migration, rollback-safe to v0.8.5); `ai-wrap history prune` also clears `savings_daily` and `.ai-context/local/logs/captures/` (never `hooks.log`); pure-stdlib hooks write a non-clobbering dual-slot receipt `.ai-context/local/last_hook.json` (`session_start`, `stop`).
 
@@ -86,7 +87,7 @@ Implementation status: **Phase A1 implemented** (see `docs/designs/phase-a1-dete
     ├── telemetry/db.py:collect_repo_metrics() --> offload.repo (Tokens Kept Out of Cloud, Checks, Cache)
     ├── telemetry/usage.py (local excluded)    --> offload.global (Tracked Cloud 24h | "Not tracked")
     ├── legacy projection                      --> roi (all 7 numeric keys preserved)
-    ├── state/last_hook.json                   --> handoff.hook_receipt.session_start
+    ├── state/store.py + state/last_hook.json  --> handoff (objective, next, branch/head, guardrails, working set, issues, hook_receipt)
     └── config.toml + resolve_ollama_url()     --> models (active_profile, router, coder, heavy, embed_model)
 
   On-Demand Model Control (CLI `ai-wrap models [set]` + MCP `app_probe_models` / `app_set_models`)
@@ -110,11 +111,12 @@ Implementation status: **Phase A2 implemented** (`docs/designs/phase-a2-telemetr
 
 Implementation status: **Phase A3 (Spine A complete)** (`docs/designs/phase-a3-openai-compat-runtime.md`, ADR `D-0012`). Supports Ollama (default), external `llama-server` / OpenAI-compatible HTTP runtimes (`OpenAICompatBackend`), deterministic `backend = "none"` mode, split embedding endpoints (without token leakage), and capability-gated controls across Antigravity MCP App, VS Code extension, proxy `/dashboard`, `doctor`, and `ai-wrap models runtime`.
 
-## Distribution, `AGENTS.md` Interop & Release Automation (Spine B, `v0.9.0`)
+## Distribution, `AGENTS.md` Interop & `v0.9.x` Polish (Spine B+)
 
 - **Opt-in `AGENTS.md` shim (`D-0013`):** `SHIM_TARGETS["agents"] = "AGENTS.md"` in `state/ide_sync.py` (excluded from `DEFAULT_TARGETS`; enabled via `ai-wrap sync-ide --target agents` or `--all` and MCP `sync_ide`), `.git/info/exclude` registration, `<!-- ai-wrap:managed -->` guard refusing unmanaged overwrites without `--force`, `context_budget` accounting (`ide_shim:agents`), and `("AGENTS.md", False)` in `hooks.py:_SHIM_CANDIDATES` for pure-stdlib stop-hook refresh.
-- **Automated `.vsix` CI & release pipeline:** `extensions/vscode/` ships MIT `LICENSE`, 128×128 RGBA `media/icon.png`, recursive `.vscodeignore` globs (`**/*.ts`, `**/*.map`, `**/*.vsix`), and Marketplace metadata (`publisher = "ai-wrap"`). `.github/workflows/ci.yml` (`node-checks`, Node `22`) runs `@vscode/vsce@4.1.1 package --no-dependencies` and Python `zipfile` integrity checks; `.github/workflows/release.yml` enforces top-level `permissions: { contents: read }`, verifies tag parity across all **7** manifests + rebuilt `status_app.html` (`'version:"<tag>"'`), always attaches `.vsix` to GitHub Releases in `vsix-release`, and conditionally publishes to VS Code Marketplace (`VSCE_PAT`) and Open VSX (`ovsx@1.5.0` via `OVSX_PAT`).
-- **`v0.9.0` lockstep:** `pyproject.toml`, `src/aiorch/__init__.py`, `plugins/antigravity/plugin.json`, `src/aiorch/plugins/antigravity/plugin.json`, `extensions/vscode/package.json`, `ui/mcp-app/package.json`, `ui/mcp-app/src/app.ts`, and rebuilt `src/aiorch/mcp/assets/status_app.html`.
+- **Automated `.vsix` CI & release pipeline:** `extensions/vscode/` ships MIT `LICENSE`, 128×128 RGBA `media/icon.png`, recursive `.vscodeignore` globs (`**/*.ts`, `**/*.map`, `**/*.vsix`), and Marketplace metadata (`publisher = "ai-wrap"`). `.github/workflows/ci.yml` (`node-checks`, Node `22`) runs `@vscode/vsce@4.1.1 package --no-dependencies` and Python `zipfile` integrity checks; `.github/workflows/release.yml` enforces top-level `permissions: { contents: read }`, verifies tag parity across all **7** manifests + rebuilt `status_app.html` (`'version:"<tag>"'`), always attaches `.vsix` to GitHub Releases in `vsix-release`, and conditionally publishes to VS Code Marketplace (`VSCE_PAT`) and Open VSX (`ovsx@1.5.0` via `OVSX_PAT`). Both workflows run on Node 24-compatible action majors (`checkout@v7`, `setup-node@v7`, `upload-artifact@v7`, `download-artifact@v8`, `setup-uv@v10.4.2`).
+- **3-surface Handoff card details & CLI/doctor parity (`v0.9.1`):** `_build_handoff()` projects `branch`, `head_sha`, `guardrails`, `active_working_set`, and `known_issues` into collapsible `<details>` drawers across MCP App, VS Code webview, and `/dashboard`. CLI adds `--version`/`-V`, `handoff update --guardrail`/`--working-set`/`--issue` (`--clear-*`), and `doctor` Antigravity plugin version drift detection.
+- **Lockstep manifests (`0.9.1`):** `pyproject.toml`, `src/aiorch/__init__.py`, `plugins/antigravity/plugin.json`, `src/aiorch/plugins/antigravity/plugin.json`, `extensions/vscode/package.json`, `ui/mcp-app/package.json`, `ui/mcp-app/src/app.ts`, and rebuilt `src/aiorch/mcp/assets/status_app.html`. See `docs/ROADMAP.md` for upcoming tracks.
 
 ## Conventions
 
@@ -128,6 +130,7 @@ Run these before/after any AI-assisted change. They cost zero tokens and catch
 what models miss:
 
 - **Lint & Complexity:** `uv run ruff check .`
+- **Formatting:** `uv run ruff format --check src tests`
 - **Tests:** `uv run pytest`
 - **Context Integrity:** `uv run ai-wrap validate`
 

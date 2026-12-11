@@ -61,9 +61,7 @@ def _collect_ai_context(resolved: Path, warnings: list[str]) -> list[dict]:
                 f".ai-context/HANDOFF.md is {measured['tokens']} tokens (>2500); trim completed steps or brief."
             )
         if fname == DECISIONS_FILE and measured["tokens"] > 4000:
-            warnings.append(
-                f".ai-context/DECISIONS.md is {measured['tokens']} tokens (>4000); keep entries concise."
-            )
+            warnings.append(f".ai-context/DECISIONS.md is {measured['tokens']} tokens (>4000); keep entries concise.")
     return items
 
 
