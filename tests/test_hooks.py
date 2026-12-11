@@ -229,6 +229,19 @@ def test_replace_with_budget_retries_then_raises(tmp_path: Path, monkeypatch) ->
 
     import aiorch.hooks as hooks
 
+    now = {"t": 0.0}
+    sleeps: list[float] = []
+
+    def fake_monotonic() -> float:
+        return now["t"]
+
+    def fake_sleep(dt: float) -> None:
+        sleeps.append(dt)
+        now["t"] += dt
+
+    monkeypatch.setattr(hooks.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(hooks.time, "sleep", fake_sleep)
+
     calls = {"n": 0}
 
     def flaky(src: str, dst: Path) -> None:
@@ -239,9 +252,9 @@ def test_replace_with_budget_retries_then_raises(tmp_path: Path, monkeypatch) ->
     monkeypatch.setattr(hooks.os, "replace", flaky)
     hooks._replace_with_budget("a", tmp_path / "b")
     assert calls["n"] == 3
+    assert len(sleeps) == 2
 
     monkeypatch.setattr(hooks.os, "replace", lambda s, d: (_ for _ in ()).throw(PermissionError("always")))
-    monkeypatch.setattr(hooks, "_RECEIPT_REPLACE_BUDGET_S", 0.0)
     with pytest.raises(PermissionError):
         hooks._replace_with_budget("a", tmp_path / "b")
 
