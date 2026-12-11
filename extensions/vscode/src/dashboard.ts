@@ -31,6 +31,11 @@ export function renderDashboardHtml(nonce: string): string {
   details.preset-details > summary { cursor: pointer; font-size: 0.85em; font-weight: 600; text-transform: uppercase;
     letter-spacing: 0.05em; color: var(--vscode-descriptionForeground); }
   details.preset-details[open] > div { margin-top: 8px; }
+  details.handoff-details { margin: 8px 0; padding-top: 6px; border-top: 1px solid var(--vscode-panel-border); }
+  details.handoff-details > summary { cursor: pointer; font-size: 0.88em; color: var(--vscode-descriptionForeground); }
+  details.handoff-details[open] > div { margin-top: 6px; }
+  .handoff-sub-title { font-size: 0.82em; font-weight: 600; color: var(--vscode-descriptionForeground); margin-top: 4px; }
+  .handoff-list { font-size: 0.9em; margin: 2px 0 6px; padding-left: 18px; }
   .scope-title { font-size: 0.8em; font-weight: 600; color: var(--vscode-descriptionForeground); margin: 6px 0 4px; }
   .sub-panel { border-top: 1px solid var(--vscode-panel-border); padding-top: 8px; margin-top: 8px; }
   .sub-panel:first-of-type { border-top: none; padding-top: 0; margin-top: 0; }
@@ -108,7 +113,8 @@ export function renderDashboardHtml(nonce: string): string {
     modelsInventory: null,
     draftModels: null,
     userToggledPreset: false,
-    lastAutoPresetOpen: null
+    lastAutoPresetOpen: null,
+    handoffDetailsOpen: false
   };
 
   function byId(id) { return document.getElementById(id); }
@@ -261,6 +267,10 @@ export function renderDashboardHtml(nonce: string): string {
     var fresh = h.stale_commits > 0 ? h.stale_commits + " stale" : "fresh";
     line.appendChild(el("span", h.stale_commits > 0 ? "pill warn" : "pill ok", fresh));
     line.appendChild(el("span", "muted", "active: " + h.active_provider));
+    var branchHead = [h.branch, h.head_sha].filter(Boolean).join(" @ ");
+    if (branchHead) {
+      line.appendChild(el("span", "muted mono", " · " + branchHead));
+    }
     card.appendChild(line);
     var ss = h.hook_receipt && h.hook_receipt.session_start;
     var ageLabel = ss ? fmtAge(ss.ts) : null;
@@ -288,6 +298,49 @@ export function renderDashboardHtml(nonce: string): string {
     next.appendChild(el("strong", "", "Next: "));
     next.appendChild(document.createTextNode(h.next_action || "(not set)"));
     card.appendChild(next);
+    var guardrails = Array.isArray(h.guardrails) ? h.guardrails : [];
+    var workingSet = Array.isArray(h.active_working_set) ? h.active_working_set : [];
+    var issues = Array.isArray(h.known_issues) ? h.known_issues : [];
+    if (guardrails.length || workingSet.length || issues.length) {
+      var details = el("details", "handoff-details");
+      details.open = !!state.handoffDetailsOpen;
+      details.addEventListener("toggle", function () {
+        state.handoffDetailsOpen = details.open;
+      });
+      details.appendChild(
+        el(
+          "summary",
+          "",
+          "Guardrails (" + guardrails.length + ") · Working set (" + workingSet.length + ") · Issues (" + issues.length + ")"
+        )
+      );
+      var body = el("div");
+      if (guardrails.length) {
+        body.appendChild(el("div", "handoff-sub-title", "Guardrails"));
+        var gul = el("ul", "handoff-list");
+        guardrails.forEach(function (g) { gul.appendChild(el("li", "", g)); });
+        body.appendChild(gul);
+      }
+      if (workingSet.length) {
+        body.appendChild(el("div", "handoff-sub-title", "Active working set"));
+        var wul = el("ul", "handoff-list");
+        workingSet.forEach(function (w) {
+          var li = el("li");
+          li.appendChild(el("span", "mono", w.path));
+          if (w.purpose) li.appendChild(document.createTextNode(" — " + w.purpose));
+          wul.appendChild(li);
+        });
+        body.appendChild(wul);
+      }
+      if (issues.length) {
+        body.appendChild(el("div", "handoff-sub-title", "Known issues"));
+        var iul = el("ul", "handoff-list");
+        issues.forEach(function (i) { iul.appendChild(el("li", "", i)); });
+        body.appendChild(iul);
+      }
+      details.appendChild(body);
+      card.appendChild(details);
+    }
     card.appendChild(button("Update Handoff", function () { send({ type: "handoffUpdate" }); }));
   }
 

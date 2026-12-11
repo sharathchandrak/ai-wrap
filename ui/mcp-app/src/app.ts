@@ -70,11 +70,21 @@ interface HookReceipt {
   session_start?: HookSessionStartReceipt | null;
 }
 
+interface WorkingSetItem {
+  path: string;
+  purpose?: string;
+}
+
 interface HandoffInfo {
   objective: string;
   next_action: string;
   active_provider: string;
   stale_commits: number;
+  branch?: string;
+  head_sha?: string;
+  guardrails?: string[];
+  known_issues?: string[];
+  active_working_set?: WorkingSetItem[];
   last_verification?: LastVerification | null;
   hook_receipt?: HookReceipt | null;
 }
@@ -245,6 +255,7 @@ let busyActionToken = 0;
 let receivedInitialResult = false;
 let selectedDurationMins = 300;
 let currentHookFresh = false;
+let handoffDetailsOpen = false;
 let pendingHandoffSummary = "";
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -463,13 +474,16 @@ function renderHandoff(handoff: HandoffInfo | null): void {
   container.className = "";
   const badgeClass = handoff.stale_commits > 0 ? "badge warn" : "badge ok";
   const badgeText = handoff.stale_commits > 0 ? `stale (${handoff.stale_commits} commits)` : "fresh";
-  container.appendChild(
-    el("div", { className: "kv" }, [
-      el("span", { className: badgeClass, text: badgeText }),
-      document.createTextNode("  active: "),
-      el("span", { className: "mono", text: handoff.active_provider || "none" }),
-    ]),
-  );
+  const topChildren: (HTMLElement | Text)[] = [
+    el("span", { className: badgeClass, text: badgeText }),
+    document.createTextNode("  active: "),
+    el("span", { className: "mono", text: handoff.active_provider || "none" }),
+  ];
+  const branchHead = [handoff.branch, handoff.head_sha].filter(Boolean).join(" @ ");
+  if (branchHead) {
+    topChildren.push(el("span", { className: "muted mono", text: ` · ${branchHead}` }));
+  }
+  container.appendChild(el("div", { className: "kv" }, topChildren));
   container.appendChild(
     el("div", { className: "kv" }, [
       el("strong", { text: "Objective: " }),
@@ -493,6 +507,58 @@ function renderHandoff(handoff: HandoffInfo | null): void {
         }),
       ]),
     );
+  }
+  const guardrails = handoff.guardrails ?? [];
+  const workingSet = handoff.active_working_set ?? [];
+  const issues = handoff.known_issues ?? [];
+  if (guardrails.length || workingSet.length || issues.length) {
+    const details = el("details", { className: "handoff-details" });
+    details.open = handoffDetailsOpen;
+    details.addEventListener("toggle", () => {
+      handoffDetailsOpen = details.open;
+    });
+    details.appendChild(
+      el("summary", {
+        text: `Guardrails (${guardrails.length}) · Working set (${workingSet.length}) · Issues (${issues.length})`,
+      }),
+    );
+    const body = el("div", { className: "handoff-details-body" });
+    if (guardrails.length) {
+      body.appendChild(el("div", { className: "handoff-sub-title", text: "Guardrails" }));
+      body.appendChild(
+        el(
+          "ul",
+          { className: "handoff-list" },
+          guardrails.map((g) => el("li", { text: g })),
+        ),
+      );
+    }
+    if (workingSet.length) {
+      body.appendChild(el("div", { className: "handoff-sub-title", text: "Active working set" }));
+      body.appendChild(
+        el(
+          "ul",
+          { className: "handoff-list" },
+          workingSet.map((w) => {
+            const kids: (HTMLElement | Text)[] = [el("span", { className: "mono", text: w.path })];
+            if (w.purpose) kids.push(document.createTextNode(` — ${w.purpose}`));
+            return el("li", undefined, kids);
+          }),
+        ),
+      );
+    }
+    if (issues.length) {
+      body.appendChild(el("div", { className: "handoff-sub-title", text: "Known issues" }));
+      body.appendChild(
+        el(
+          "ul",
+          { className: "handoff-list" },
+          issues.map((i) => el("li", { text: i })),
+        ),
+      );
+    }
+    details.appendChild(body);
+    container.appendChild(details);
   }
 }
 

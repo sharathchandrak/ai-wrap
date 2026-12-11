@@ -183,6 +183,11 @@ def _build_handoff(root: Path) -> dict | None:
             "next_action": state.next_action,
             "active_provider": active_provider,
             "stale_commits": len(commits),
+            "branch": state.branch,
+            "head_sha": state.head_sha[:7] if state.head_sha else "",
+            "guardrails": list(state.guardrails),
+            "known_issues": list(state.known_issues),
+            "active_working_set": [{"path": w.path, "purpose": w.purpose} for w in state.active_working_set],
             "last_verification": load_last_verification(root),
             "hook_receipt": _read_hook_receipt(root),
         }

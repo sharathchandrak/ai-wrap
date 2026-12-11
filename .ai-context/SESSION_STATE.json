@@ -4,8 +4,13 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "v0.9.0 released (Spine A Phases A1–A3 + Spine B shipped to PyPI and GitHub Releases with ai-wrap-vscode-0.9.0.vsix).",
-  "guardrails": [],
+  "current_objective": "v0.9.x polish: surface guardrails, active working set, and known issues in Handoff cards across all 3 UIs.",
+  "guardrails": [
+    "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
+    "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
+    "Honor D-0007: passive zero-token observability only; never scrape private IDE databases; offline tests only.",
+    "Keep src/aiorch/hooks.py 100% pure-stdlib, fail-open (exit 0), and zero-SQLite-write."
+  ],
   "completed_steps": [
     {
       "description": "feat: phase 3 — OpenAI-compatible proxy, tiered routing, failover",
@@ -122,33 +127,34 @@
   ],
   "active_working_set": [
     {
-      "path": "docs/designs/spine-b-distribution-and-docs.md",
-      "purpose": "Spine B technical design (7/7 EGM Goldfish PASS; Stages 1-2 implemented, pending commit)"
+      "path": "src/aiorch/status.py",
+      "purpose": "Additive handoff details projection (branch/head, guardrails, working set, known issues)"
     },
     {
-      "path": "src/aiorch/state/ide_sync.py",
-      "purpose": "Opt-in AGENTS.md shim target in SHIM_TARGETS alongside pure-stdlib hooks.py refresh"
+      "path": "ui/mcp-app/src/app.ts",
+      "purpose": "MCP App collapsible Handoff details card + rebuilt status_app.html"
     },
     {
-      "path": ".github/workflows/release.yml",
-      "purpose": "7-manifest lockstep guard + vsix-release GitHub Release & conditional VSCE/OVSX publish"
+      "path": "extensions/vscode/src/dashboard.ts",
+      "purpose": "VS Code native webview collapsible Handoff details card"
     },
     {
-      "path": "extensions/vscode/package.json",
-      "purpose": "Marketplace metadata, LICENSE, 128x128 RGBA media/icon.png, recursive .vscodeignore, 0.9.0 bump"
-    },
-    {
-      "path": "README.md",
-      "purpose": "User-facing v0.9.0 documentation covering Spine A & Spine B workflows"
+      "path": "src/aiorch/proxy/dashboard.py",
+      "purpose": "Local proxy /dashboard collapsible Handoff details"
     }
   ],
   "known_issues": [],
-  "next_action": "Optional follow-ups: configure VSCE_PAT / OVSX_PAT secrets for Marketplace/Open VSX auto-publish, smoke-test released .vsix and uv tool upgrade ai-wrap, or plan post-0.9.x enhancements.",
+  "next_action": "Review polish diff, smoke-test Handoff details in Antigravity / VS Code, and decide when to commit/release v0.9.1.",
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "a216dc35be83dc3e8cc51f5046d33b9ee318b17b",
+  "head_sha": "83b41457db574bd531d13151d5cb7c1589fb9548",
   "recent_commits": [
+    {
+      "sha": "83b4145",
+      "subject": "chore: refresh handoff after v0.9.0 release",
+      "date": "2026-12-11"
+    },
     {
       "sha": "a216dc3",
       "subject": "test: make _replace_with_budget retry test deterministic with fake clock",
@@ -168,18 +174,45 @@
       "sha": "2dffa6f",
       "subject": "feat(phase-a2): scope-separated telemetry, partitioned cache v2, locked config, model controls, and UI updates",
       "date": "2026-12-10"
-    },
-    {
-      "sha": "7da674c",
-      "subject": "docs(context): refresh handoff after Phase A1 commit",
-      "date": "2026-12-10"
     }
   ],
   "working_tree_changes": [
     {
-      "status": "??",
-      "path": ".vscode/"
+      "status": " M",
+      "path": "extensions/vscode/src/dashboard.ts"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/mcp/assets/status_app.html"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/proxy/dashboard.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/status.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_dashboard.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_status.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_vscode_extension.py"
+    },
+    {
+      "status": " M",
+      "path": "ui/mcp-app/src/app.ts"
+    },
+    {
+      "status": " M",
+      "path": "ui/mcp-app/src/template.html"
     }
   ],
-  "updated_at": "2026-12-11T07:28:29.995492Z"
+  "updated_at": "2026-12-11T08:17:13.234832Z"
 }

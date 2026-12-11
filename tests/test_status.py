@@ -206,3 +206,35 @@ def test_status_report_local_runtime_modes_capabilities_and_none_providers(
     assert rep_split["models"]["cache_partition"] == {"model": "nomic-embed-text:latest", "prefix_scheme": "nomic"}
     assert rep_split["models"]["capabilities"]["can_embed"] is True
     assert rep_split["models"]["capabilities"]["can_switch_embed"] is True
+
+
+def test_status_report_handoff_includes_sub_sections_and_defaults(tmp_path: Path) -> None:
+    from aiorch.state.schema import WorkingSetEntry
+    from aiorch.state.store import load_state, save_state
+
+    init_context(tmp_path)
+    empty_handoff = status_report(tmp_path)["handoff"]
+    assert empty_handoff is not None
+    assert empty_handoff["guardrails"] == []
+    assert empty_handoff["known_issues"] == []
+    assert empty_handoff["active_working_set"] == []
+    assert "branch" in empty_handoff and "head_sha" in empty_handoff
+
+    state = load_state(tmp_path)
+    state.branch = "feat/polish"
+    state.head_sha = "1234567890abcdef"
+    state.guardrails = ["Keep 4-dep core", "Honor D5 boundary"]
+    state.known_issues = ["Open VSX namespace pending"]
+    state.active_working_set = [WorkingSetEntry(path="src/aiorch/status.py", purpose="Handoff payload")]
+    save_state(tmp_path, state)
+
+    handoff = status_report(tmp_path)["handoff"]
+    assert handoff is not None
+    assert handoff["objective"] == state.current_objective
+    assert handoff["next_action"] == state.next_action
+    assert handoff["stale_commits"] == 0
+    assert handoff["branch"] == "feat/polish"
+    assert handoff["head_sha"] == "1234567"
+    assert handoff["guardrails"] == ["Keep 4-dep core", "Honor D5 boundary"]
+    assert handoff["known_issues"] == ["Open VSX namespace pending"]
+    assert handoff["active_working_set"] == [{"path": "src/aiorch/status.py", "purpose": "Handoff payload"}]

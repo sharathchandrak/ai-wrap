@@ -55,3 +55,7 @@ def test_vscode_extension_manifest_and_source() -> None:
     dashboard = (src_dir / "dashboard.ts").read_text(encoding="utf-8")
     assert "Content-Security-Policy" in dashboard and "nonce" in dashboard
     assert "innerHTML" not in dashboard
+    assert "handoff-details" in dashboard
+    assert "guardrails" in dashboard
+    assert "active_working_set" in dashboard
+    assert "known_issues" in dashboard

@@ -73,3 +73,31 @@ def test_dashboard_and_status_expose_local_runtime_fields(tmp_path: Path) -> Non
 
     page = client.get("/dashboard").text
     assert "m.backend" in page and "m.embed_backend" in page
+
+
+def test_dashboard_and_status_expose_handoff_sub_sections(tmp_path: Path) -> None:
+    from aiorch.state.schema import WorkingSetEntry
+    from aiorch.state.store import init_context, load_state, save_state
+
+    init_context(tmp_path)
+    state = load_state(tmp_path)
+    state.branch = "main"
+    state.head_sha = "abcdef123456"
+    state.guardrails = ["Preserve D5 boundary"]
+    state.known_issues = ["None"]
+    state.active_working_set = [WorkingSetEntry(path="src/aiorch/status.py", purpose="Status")]
+    save_state(tmp_path, state)
+
+    client, _ = _client(tmp_path, {"local": _ok_json}, _cfg())
+    page = client.get("/dashboard").text
+    assert "handoff-details" in page
+    assert "guardrails" in page
+    assert "active_working_set" in page
+    assert "known_issues" in page
+
+    handoff = client.get("/api/status").json()["handoff"]
+    assert handoff["branch"] == "main"
+    assert handoff["head_sha"] == "abcdef1"
+    assert handoff["guardrails"] == ["Preserve D5 boundary"]
+    assert handoff["known_issues"] == ["None"]
+    assert handoff["active_working_set"] == [{"path": "src/aiorch/status.py", "purpose": "Status"}]

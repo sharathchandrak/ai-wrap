@@ -34,6 +34,7 @@ DASHBOARD_HTML = """<!doctype html>
 <div class="row">
   <div class="card"><h2>Routing preset</h2><div id="presets"></div>
     <p class="muted" id="handoff"></p>
+    <details id="handoff-details" style="margin-top:6px;display:none"><summary id="handoff-details-summary" class="muted" style="cursor:pointer"></summary><div id="handoff-details-body" style="margin-top:6px"></div></details>
     <p class="muted" id="hook-receipt"></p>
     <p class="muted mono" id="models-info"></p></div>
   <div class="card"><h2>Savings &amp; local work</h2>
@@ -97,9 +98,33 @@ async function refresh() {
     banner.style.display = "none";
     el("version").textContent = "v" + s.version;
     presetButtons(s.preset);
+    const branchHead = s.handoff ? [s.handoff.branch, s.handoff.head_sha].filter(Boolean).join(" @ ") : "";
     el("handoff").textContent = s.handoff
-      ? `objective: ${s.handoff.objective || "(not set)"} | provider: ${s.handoff.active_provider} | stale commits: ${s.handoff.stale_commits}`
+      ? `objective: ${s.handoff.objective || "(not set)"} | provider: ${s.handoff.active_provider} | stale commits: ${s.handoff.stale_commits}${branchHead ? ` | ${branchHead}` : ""}`
       : "no .ai-context/ in this repo";
+    const hd = el("handoff-details");
+    const guardrails = s.handoff?.guardrails || [];
+    const workingSet = s.handoff?.active_working_set || [];
+    const issues = s.handoff?.known_issues || [];
+    if (guardrails.length || workingSet.length || issues.length) {
+      el("handoff-details-summary").textContent =
+        `Guardrails (${guardrails.length}) · Working set (${workingSet.length}) · Issues (${issues.length})`;
+      const sections = [];
+      if (guardrails.length) {
+        sections.push(`<h3>Guardrails</h3><ul style="margin:2px 0 6px;padding-left:18px">${guardrails.map(g => `<li>${esc(g)}</li>`).join("")}</ul>`);
+      }
+      if (workingSet.length) {
+        sections.push(`<h3>Active working set</h3><ul style="margin:2px 0 6px;padding-left:18px">${workingSet.map(w => `<li><span class="mono">${esc(w.path)}</span>${w.purpose ? ` — ${esc(w.purpose)}` : ""}</li>`).join("")}</ul>`);
+      }
+      if (issues.length) {
+        sections.push(`<h3>Known issues</h3><ul style="margin:2px 0 6px;padding-left:18px">${issues.map(i => `<li>${esc(i)}</li>`).join("")}</ul>`);
+      }
+      el("handoff-details-body").innerHTML = sections.join("");
+      hd.style.display = "block";
+    } else {
+      hd.style.display = "none";
+      el("handoff-details-body").innerHTML = "";
+    }
     const ss = s.handoff?.hook_receipt?.session_start;
     const hookAge = formatAge(ss?.ts);
     el("hook-receipt").textContent = (ss && hookAge)
