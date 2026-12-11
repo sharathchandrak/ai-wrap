@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Implemented v1.1 Cycle 1 on feat/v1.1-cycle1-warm-resume (hotness-ranked [Lstart-Lend] repomap, warm_context.json, pure-stdlib SessionStart/Stop + Cline warm shim, capture-safe Tier 0 noisy-pass summaries).",
+  "current_objective": "Implemented v1.1 Cycle 2 on feat/v1.1-cycle2-shell-offload (pure-stdlib ai-wrap run, volatile template folding, split allow/ask PreToolUse shell guard, persistent --shell-guard setup, and Cycle 1/2 live benchmark harness).",
   "guardrails": [
     "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
@@ -188,42 +188,70 @@
     {
       "description": "fix(cycle-1): force warm refresh in save_state, re-check inside lock, and fail-open on ValueError paths",
       "commit": "ef0cb09"
+    },
+    {
+      "description": "docs: add v1.1 Cycle 2 shell-offload and benchmark plan",
+      "commit": "fee4a59"
+    },
+    {
+      "description": "feat(compress): add pure-stdlib shell_runner and decouple captures",
+      "commit": "17c655b"
+    },
+    {
+      "description": "feat(compress): add volatile-only template failure folding in skeleton",
+      "commit": "f55fdec"
+    },
+    {
+      "description": "feat(hooks): add split allow/ask PreToolUse shell guard",
+      "commit": "e3731c5"
+    },
+    {
+      "description": "fix(hooks): harden PreToolUse against comments, ruff clusters, and flag quoting",
+      "commit": "4850023"
+    },
+    {
+      "description": "feat(setup): add persistent opt-in --shell-guard PreToolUse wiring",
+      "commit": "a619bef"
+    },
+    {
+      "description": "feat(bench): add Cycle 1/2 live benchmark script and update v1.1 docs",
+      "commit": "109c0fb"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Approve final review and merge feat/v1.1-cycle1-warm-resume into main, then plan Cycle 2 (pure-stdlib ai-wrap run + template folding + split allow/ask PreToolUse).",
+  "next_action": "Approve final review, merge feat/v1.1-cycle2-shell-offload into main, and optionally push / cut v1.1.0.",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "feat/v1.1-cycle1-warm-resume",
-  "head_sha": "ef0cb09b67f0467373fecd1c6b702d3b1a626e27",
+  "branch": "feat/v1.1-cycle2-shell-offload",
+  "head_sha": "109c0fb1203fc749571c9ec0942003b5aa38ddf1",
   "recent_commits": [
     {
-      "sha": "ef0cb09",
-      "subject": "fix(cycle-1): force warm refresh in save_state, re-check inside lock, and fail-open on ValueError paths",
+      "sha": "109c0fb",
+      "subject": "feat(bench): add Cycle 1/2 live benchmark script and update v1.1 docs",
       "date": "2026-12-12"
     },
     {
-      "sha": "72aa529",
-      "subject": "chore: update Cycle 1 handoff with worktree guardrail",
+      "sha": "a619bef",
+      "subject": "feat(setup): add persistent opt-in --shell-guard PreToolUse wiring",
       "date": "2026-12-12"
     },
     {
-      "sha": "684b0e2",
-      "subject": "feat(tier0): collapse captured noisy passing runs and record capture excerpts",
+      "sha": "4850023",
+      "subject": "fix(hooks): harden PreToolUse against comments, ruff clusters, and flag quoting",
       "date": "2026-12-12"
     },
     {
-      "sha": "f01a77a",
-      "subject": "feat(hooks,brief): inject warm mid-feature context in SessionStart, Stop, and Cline shim",
+      "sha": "e3731c5",
+      "subject": "feat(hooks): add split allow/ask PreToolUse shell guard",
       "date": "2026-12-12"
     },
     {
-      "sha": "81aa2e2",
-      "subject": "feat(state): add lock-guarded warm mid-feature context builder",
+      "sha": "f55fdec",
+      "subject": "feat(compress): add volatile-only template failure folding in skeleton",
       "date": "2026-12-12"
     }
   ],
   "working_tree_changes": [],
-  "updated_at": "2026-12-11T19:34:09.113279Z"
+  "updated_at": "2026-12-11T21:13:24.540235Z"
 }
