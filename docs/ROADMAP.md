@@ -19,9 +19,9 @@ Living status and upcoming tracks for `ai-wrap` (governed by [D-0007](../.ai-con
 
 Picked up incrementally based on real daily-driver usage:
 
-### Next Patch (v0.9.2 Queue)
-- **Non-repo `ai-wrap setup` workspace guard:** Default workspace prompts (`Initialize .ai-context/` and workspace `.vscode/mcp.json`) to `[y/N]` when `cwd` is not a git repository (e.g., `C:\Windows\System32` or `$HOME`), preventing stray workspace files in system or home directories.
-- **Instruction-tuned `coder` model filtering:** Exclude base code-completion models (such as `starcoder2`) from `coder` recommendations in `src/aiorch/system/recommender.py` so `ai-wrap setup` recommends models capable of structured JSON diff/log overlays.
+### Next Patch (v0.9.2 Queue — Implemented on `main`, Pending Release)
+- **Non-repo `ai-wrap setup` workspace guard *(implemented)*:** Default workspace prompts (`Initialize .ai-context/` and workspace `.vscode/mcp.json`) to `[y/N]` (and skip non-interactive workspace writes) when `cwd` is not a git repository (e.g., `C:\Windows\System32` or `$HOME`), preventing stray workspace files in system or home directories.
+- **Instruction-tuned `coder` model filtering *(implemented)*:** Exclude base code-completion models (such as `starcoder2`, `santacoder`, and `-Base` variants) from both `router` and `coder` recommendations in `src/aiorch/system/recommender.py` so `ai-wrap setup` recommends models capable of structured JSON diff/log overlays.
 
 ### Track 1 — Distribution & Package Managers
 - **VS Code Marketplace & Open VSX auto-publishing:** Configure `VSCE_PAT` and `OVSX_PAT` repository secrets (plus one-time `ovsx create-namespace ai-wrap`) so tagged releases automatically publish `.vsix` to both registries alongside GitHub Releases.

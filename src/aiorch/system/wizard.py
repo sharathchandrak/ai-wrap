@@ -27,6 +27,7 @@ from aiorch.config import (
     resolve_runtime_url,
     save_profile_selection,
 )
+from aiorch.state import gitinfo
 from aiorch.state.ide_sync import sync_ide_shims
 from aiorch.state.store import context_dir, init_context, install_post_commit_hook, validate_context
 from aiorch.state.tier0 import available_checks
@@ -467,13 +468,18 @@ def _wire_detected_ides(
     if not detected:
         console.print("\n[dim]No IDEs auto-detected. Run `ai-wrap mcp config` anytime for snippets.[/dim]")
         return []
+    is_repo = gitinfo.is_git_repo(root)
     wired: list[dict] = []
     for ide in detected:
         if interactive:
-            default_yes = ide.id == "vscode"
-            confirmed = typer.confirm(f"Configure ai-wrap MCP for {ide.name} ({ide.config_path})?", default=default_yes)
+            default_yes = ide.id == "vscode" and is_repo
+            suffix = " (not a git repo)" if ide.id == "vscode" and not is_repo else ""
+            confirmed = typer.confirm(
+                f"Configure ai-wrap MCP for {ide.name} ({ide.config_path}){suffix}?",
+                default=default_yes,
+            )
         else:
-            confirmed = write_ide
+            confirmed = write_ide and (ide.id != "vscode" or is_repo)
         if confirmed:
             res = wire_ide_mcp(ide.id, root, config_path=Path(ide.config_path), dry_run=dry_run)
             wired.append(res)
@@ -538,8 +544,21 @@ def _configure_ollama_step(
 
 def _bootstrap_repo_step(console: Console, resolved: Path, *, interactive: bool, dry_run: bool) -> bool:
     initialized = False
+    is_repo = gitinfo.is_git_repo(resolved)
     if not context_dir(resolved).is_dir():
-        do_init = True if not interactive else typer.confirm(f"Initialize .ai-context/ in {resolved}?", default=True)
+        if interactive:
+            prompt = (
+                f"Initialize .ai-context/ in {resolved}?"
+                if is_repo
+                else f"Initialize .ai-context/ in {resolved} (not a git repository)?"
+            )
+            do_init = typer.confirm(prompt, default=is_repo)
+        else:
+            do_init = is_repo
+            if not is_repo:
+                console.print(
+                    "[dim]Skipping .ai-context/ init (not a git repository); run `ai-wrap init` inside a repo.[/dim]"
+                )
         if do_init and not dry_run:
             init_context(resolved)
             initialized = True

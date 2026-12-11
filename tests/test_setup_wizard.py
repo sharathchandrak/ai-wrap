@@ -380,3 +380,60 @@ def test_doctor_checks_antigravity_plugin_version_sync(tmp_path: Path) -> None:
     synced = dict((c["name"], c) for c in build_doctor_checks(tmp_path, make_agy_report(True), GlobalConfig())[0])
     assert synced["Antigravity Plugin"]["status"] == "PASS"
     assert __version__ in synced["Antigravity Plugin"]["detail"]
+
+
+def test_setup_non_git_dir_guards_workspace_prompts_and_writes(tmp_path: Path, monkeypatch) -> None:
+    from rich.console import Console
+
+    from aiorch.system.probe import DetectedIde
+    from aiorch.system.wizard import _bootstrap_repo_step, _wire_detected_ides
+
+    non_repo = tmp_path / "system32_like"
+    non_repo.mkdir()
+    ws_cfg = non_repo / ".vscode" / "mcp.json"
+    agy_cfg = tmp_path / ".gemini" / "config" / "mcp_config.json"
+
+    fake_report = MachineReport(
+        os_name="Windows",
+        arch="AMD64",
+        python_version="3.12.0",
+        total_ram_gb=16.0,
+        gpus=[],
+        recommended_profile="cpu",
+        tools={"git": True, "uv": True, "llmfit": False, "ollama": False},
+        git_version="git version 2.44.0",
+        package_manager="winget",
+        proxy_installed=False,
+        cloud_keys_present={"ANTHROPIC_API_KEY": False, "GEMINI_API_KEY": False},
+        ollama=OllamaStatus(binary_found=False, base_url="http://localhost:11434", reachable=False),
+        ides=[
+            DetectedIde(id="vscode", name="VS Code (workspace)", config_path=str(ws_cfg), detected=True, reason="test"),
+            DetectedIde(id="antigravity", name="Antigravity", config_path=str(agy_cfg), detected=True, reason="test"),
+        ],
+        install_commands={"ollama": "winget", "llmfit": "winget", "uv": "ps"},
+    )
+
+    seen_prompts: list[tuple[str, bool]] = []
+
+    def fake_confirm(text: str, *, default: bool = False) -> bool:
+        seen_prompts.append((text, default))
+        return False
+
+    monkeypatch.setattr("aiorch.system.wizard.typer.confirm", fake_confirm)
+    con = Console(quiet=True)
+    assert _bootstrap_repo_step(con, non_repo, interactive=True, dry_run=False) is False
+    _wire_detected_ides(con, non_repo, fake_report, interactive=True, write_ide=False, dry_run=False)
+
+    init_prompts = [p for p in seen_prompts if "Initialize .ai-context/" in p[0]]
+    vscode_prompts = [p for p in seen_prompts if "VS Code" in p[0]]
+    assert len(init_prompts) == 1 and init_prompts[0][1] is False and "not a git" in init_prompts[0][0]
+    assert len(vscode_prompts) == 1 and vscode_prompts[0][1] is False and "not a git" in vscode_prompts[0][0]
+
+    # Non-interactive `setup --yes --write-ide` in a non-git dir skips workspace writes, keeps global IDEs
+    monkeypatch.setattr("aiorch.cli.probe_machine", lambda root, **kw: fake_report)
+    monkeypatch.setattr("aiorch.system.wizard.probe_machine", lambda root, **kw: fake_report)
+    res = runner.invoke(app, ["setup", "--path", str(non_repo), "--yes", "--no-ollama", "--write-ide"])
+    assert res.exit_code == 0, res.output
+    assert not (non_repo / ".ai-context").exists()
+    assert not ws_cfg.exists()
+    assert agy_cfg.is_file()

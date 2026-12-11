@@ -148,6 +148,49 @@ def test_llmfit_048_memory_required_and_router_filtering() -> None:
     router_tags = [c.ollama_tag for c in recs["router"]]
     coder_tags = [c.ollama_tag for c in recs["coder"]]
     assert "llm-jp-3:3.7b" not in router_tags and "llm-jp-3:3.7b" not in coder_tags
-    assert "starcoder2:3b" not in router_tags and "starcoder2:3b" in coder_tags
+    assert "starcoder2:3b" not in router_tags and "starcoder2:3b" not in coder_tags
     assert "qwen2.5-coder:latest" not in router_tags  # 7.62B -> ~4.95 GB > 3.5 GB
     assert all(c.est_size_gb > 0 for c in recs["router"] + recs["coder"])
+
+
+def test_base_completion_models_excluded_from_router_and_coder() -> None:
+    def fake_llmfit_base(argv: list[str]) -> str | None:
+        del argv
+        return json.dumps(
+            {
+                "models": [
+                    {
+                        "name": "bigcode/starcoder2-3b",
+                        "fit_level": "Perfect",
+                        "run_mode": "GPU",
+                        "memory_required_gb": 2.0,
+                        "params_b": 3.0,
+                        "score": 99.0,
+                    },
+                    {
+                        "name": "Qwen/Qwen2.5-Coder-3B-Base",
+                        "fit_level": "Perfect",
+                        "run_mode": "GPU",
+                        "memory_required_gb": 2.0,
+                        "params_b": 3.0,
+                        "score": 98.0,
+                    },
+                    {
+                        "name": "Qwen/Qwen2.5-Coder-3B-Instruct",
+                        "fit_level": "Perfect",
+                        "run_mode": "GPU",
+                        "memory_required_gb": 2.0,
+                        "params_b": 3.0,
+                        "score": 85.0,
+                    },
+                ]
+            }
+        )
+
+    recs = recommend_models(_report(vram_gb=6.0, ram_gb=16.0, has_llmfit=True), runner=fake_llmfit_base)
+    router_tags = [c.ollama_tag for c in recs["router"]]
+    coder_tags = [c.ollama_tag for c in recs["coder"]]
+    assert "starcoder2:3b" not in router_tags and "starcoder2:3b" not in coder_tags
+    assert "qwen2.5-coder:3b-base" not in router_tags and "qwen2.5-coder:3b-base" not in coder_tags
+    assert "qwen2.5-coder:3b" in coder_tags
+    assert all(c.source == "builtin" or c.ollama_tag == "qwen2.5-coder:3b" for c in recs["coder"])

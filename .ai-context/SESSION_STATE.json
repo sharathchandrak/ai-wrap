@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "v0.9.1 released (Handoff card details across 3 UIs, CLI --version & handoff list flags, doctor Antigravity plugin sync check, Node 24 CI + Ruff format gate, docs/ROADMAP.md).",
+  "current_objective": "Implemented v0.9.2 UX guards on main (non-repo setup workspace guard + base completion model filter).",
   "guardrails": [
     "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
@@ -131,41 +131,38 @@
     {
       "description": "feat: v0.9.1 — CLI/doctor polish, Node 24 CI + format gate, and docs/roadmap refresh",
       "commit": "7dd9602"
+    },
+    {
+      "description": "docs(roadmap): queue v0.9.2 setup and recommender UX guards",
+      "commit": "d7673f9"
     }
   ],
   "active_working_set": [
     {
-      "path": "src/aiorch/cli.py",
-      "purpose": "CLI --version/-V and handoff update list flags"
-    },
-    {
       "path": "src/aiorch/system/wizard.py",
-      "purpose": "doctor Antigravity plugin version drift check"
+      "purpose": "Guard non-repo setup workspace prompts and writes"
     },
     {
-      "path": ".github/workflows/ci.yml",
-      "purpose": "Node 24 action majors and Ruff format CI gate"
-    },
-    {
-      "path": ".github/workflows/release.yml",
-      "purpose": "Node 24 action majors for PyPI and .vsix release"
+      "path": "src/aiorch/system/recommender.py",
+      "purpose": "Exclude base completion models (starcoder2, santacoder, -Base) from router and coder"
     },
     {
       "path": "docs/ROADMAP.md",
-      "purpose": "Shipped milestones and queued incremental tracks"
-    },
-    {
-      "path": ".ai-context/ARCHITECTURE.md",
-      "purpose": "Updated v0.9.1 flows, constraints, and status diagrams"
+      "purpose": "Marked v0.9.2 UX guards implemented on main (pending release)"
     }
   ],
   "known_issues": [],
-  "next_action": "v0.9.2 queue (docs/ROADMAP.md): guard non-repo setup workspace prompts + filter non-instruct base models from coder recommendations; then pick up Track 1-3 items.",
+  "next_action": "Configure VSCE_PAT / OVSX_PAT secrets (Track 1A), then bump and release v0.9.2.",
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "09d4f4b7c72a6bcb21d9312b7ee130d5da86619d",
+  "head_sha": "d7673f98727f90937880e0f37ebbf04a1f549941",
   "recent_commits": [
+    {
+      "sha": "d7673f9",
+      "subject": "docs(roadmap): queue v0.9.2 setup and recommender UX guards",
+      "date": "2026-12-11"
+    },
     {
       "sha": "09d4f4b",
       "subject": "chore: refresh handoff after v0.9.1 release",
@@ -185,18 +182,29 @@
       "sha": "83b4145",
       "subject": "chore: refresh handoff after v0.9.0 release",
       "date": "2026-12-11"
-    },
-    {
-      "sha": "a216dc3",
-      "subject": "test: make _replace_with_budget retry test deterministic with fake clock",
-      "date": "2026-12-11"
     }
   ],
   "working_tree_changes": [
     {
       "status": " M",
       "path": "docs/ROADMAP.md"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/system/recommender.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/system/wizard.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_recommender.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_setup_wizard.py"
     }
   ],
-  "updated_at": "2026-12-11T10:00:44.695961Z"
+  "updated_at": "2026-12-11T10:25:57.486108Z"
 }

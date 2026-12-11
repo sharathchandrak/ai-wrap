@@ -98,7 +98,15 @@ _KNOWN_OLLAMA_FAMILIES = {
     "starcoder2",
     "smollm2",
 }
-_NON_ROUTER_PREFIXES = ("starcoder", "codellama", "codestral")
+_BASE_COMPLETION_PREFIXES = ("starcoder", "santacoder")
+_NON_ROUTER_PREFIXES = ("starcoder", "santacoder", "codellama", "codestral")
+
+
+def _is_base_completion_model(raw_name: str, tag: str) -> bool:
+    if tag.lower().startswith(_BASE_COMPLETION_PREFIXES):
+        return True
+    low = raw_name.lower()
+    return "-base" in low and "instruct" not in low and "chat" not in low
 
 
 def _default_runner(argv: list[str]) -> str | None:
@@ -266,7 +274,7 @@ def _convert_llmfit_items(
         if fit not in _FIT_RANK:
             continue
         tag = map_hf_to_ollama_tag(str(item.get("name", "")), str(item.get("tag", "")))
-        if not tag:
+        if not tag or _is_base_completion_model(str(item.get("name", "")), tag):
             continue
         est_gb = _estimate_llmfit_gb(item)
         if role == "router" and (est_gb > 3.5 or tag.startswith(_NON_ROUTER_PREFIXES)):
