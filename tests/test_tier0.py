@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
 import pytest
 
+from aiorch.compress.filtering import estimate_tokens
 from aiorch.compress.ollama_client import OllamaOfflineError
 from aiorch.state.store import init_context
 from aiorch.state.tier0 import available_checks, run_check
-from aiorch.telemetry.db import collect_repo_metrics, connect, daily_savings
+from aiorch.telemetry.db import collect_repo_metrics, connect, daily_savings, get_runtime_state
 from tests.conftest import VALID_LOG_JSON, mock_ollama_client
 
 
@@ -207,3 +209,55 @@ def test_tier0_respects_ai_wrap_no_telemetry(git_repo: Path, monkeypatch: pytest
     assert daily_savings(git_repo) == []
     assert collect_repo_metrics(git_repo)["compression_runs"] == 0
     assert get_runtime_state(git_repo, "last_verification") is None
+
+
+def test_tier0_collapses_noisy_pass_when_captured_and_preserves_short_or_no_telemetry_pass(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    init_context(git_repo)
+    _configure(
+        git_repo,
+        short_ok="print('line 1\\nline 2\\nline 3')\n",
+        noisy_ok=(
+            "print('\\n'.join(f'tests/test_{i}.py::test_case PASSED' for i in range(199)))\n"
+            "print('200 passed, 2 skipped in 1.4s')\n"
+        ),
+    )
+
+    short_res = run_check(git_repo, "short_ok")
+    assert short_res.ok is True
+    assert short_res.capture_path is None
+    assert short_res.output == "line 1\nline 2\nline 3"
+
+    res = run_check(git_repo, "noisy_ok")
+    assert res.ok is True and res.capture_path is not None
+    assert (git_repo / res.capture_path).is_file()
+    assert estimate_tokens(res.output) <= 55
+    assert "PASS noisy_ok" in res.output
+    assert "200 passed" in res.output
+    assert f"Raw scrubbed log: {res.capture_path}" in res.output
+    with connect(git_repo) as conn:
+        rows = [dict(r) for r in conn.execute("SELECT kind, mode, net_tokens_saved FROM compression_runs")]
+    assert len(rows) == 1 and rows[0]["kind"] == "tier0" and rows[0]["net_tokens_saved"] > 0
+
+    monkeypatch.setenv("AI_WRAP_NO_TELEMETRY", "1")
+    no_tel = run_check(git_repo, "noisy_ok")
+    assert no_tel.ok is True and no_tel.capture_path is None
+    assert "200 passed, 2 skipped in 1.4s" in no_tel.output
+    assert "PASS noisy_ok" not in no_tel.output
+
+
+def test_tier0_records_capture_path_and_excerpt_in_last_verification(git_repo: Path) -> None:
+    init_context(git_repo)
+    _configure(
+        git_repo,
+        fail_check="import sys\nprint('AssertionError: expected 1 == 2')\nsys.exit(1)\n",
+    )
+    res = run_check(git_repo, "fail_check")
+    assert res.ok is False and res.capture_path is not None
+    raw = get_runtime_state(git_repo, "last_verification")
+    assert raw is not None
+    ver = json.loads(raw)
+    assert ver["capture_path"] == res.capture_path
+    assert isinstance(ver.get("excerpt"), str) and ver["excerpt"]
+    assert "AssertionError: expected 1 == 2" in ver["excerpt"]

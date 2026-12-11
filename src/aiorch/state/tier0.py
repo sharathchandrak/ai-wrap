@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -176,6 +177,19 @@ def available_checks(root: Path) -> dict[str, list[str]]:
 
 
 _OUTPUT_BUDGET_TOKENS = 1500
+_SMALL_OUTPUT_MAX_LINES = 60
+_SMALL_OUTPUT_MAX_TOKENS = 400
+_NOISY_PASS_MAX_CHARS = 200  # <= 50 tokens at ~4 chars/token
+_PASS_SUMMARY_RE = re.compile(
+    r"(?:"
+    r"\b\d+\s+(?:passed|skipped|warnings?|xfailed|xpassed|deselected|files?\s+(?:already\s+formatted|left\s+unchanged))\b"
+    r"|All checks passed"
+    r"|test result:\s*ok"
+    r"|Test Files\s+\d+\s+passed"
+    r"|^ok\s+\S+\s+\d"
+    r")",
+    re.IGNORECASE,
+)
 
 
 def _merge_notes(notes: list[str], extra: list[str]) -> None:
@@ -200,13 +214,46 @@ def _compress_failure(root: Path, combined: str, returncode: int, capture_path: 
     return digest
 
 
-def _build_output(root: Path, combined: str, returncode: int) -> tuple[str, list[str], str | None]:
+def _extract_pass_summary_line(combined: str) -> str:
+    lines = [line.strip() for line in combined.splitlines() if line.strip()]
+    for line in reversed(lines[-20:]):
+        cleaned = line.strip("=").strip()
+        if _PASS_SUMMARY_RE.search(cleaned):
+            return cleaned
+    return ""
+
+
+def _summarize_noisy_pass(name: str, combined: str, duration_ms: int, capture_path: str) -> str:
+    """Collapse an oversized passing log to <= 50 tokens when a capture file exists."""
+    label = name or "check"
+    line_count = len(combined.splitlines())
+    prefix = f"PASS {label} ({duration_ms}ms, {line_count} lines"
+    footer = f"\nRaw scrubbed log: {capture_path}"
+    summary = _extract_pass_summary_line(combined)
+    if summary:
+        budget = _NOISY_PASS_MAX_CHARS - len(prefix) - len("; )") - len(footer)
+        if budget >= 12:
+            if len(summary) > budget:
+                summary = summary[: budget - 3].rstrip() + "..."
+            return f"{prefix}; {summary}){footer}"
+    return f"{prefix}){footer}"
+
+
+def _build_output(
+    root: Path,
+    combined: str,
+    returncode: int,
+    *,
+    name: str = "",
+    duration_ms: int = 0,
+) -> tuple[str, list[str], str | None]:
     """Return ``(output, notes, capture_path)``; writes at most one capture (failing or oversized runs only)."""
     if not combined:
         return "", [], None
+    line_count = len(combined.splitlines())
+    oversized = line_count > _SMALL_OUTPUT_MAX_LINES or estimate_tokens(combined) > _SMALL_OUTPUT_MAX_TOKENS
     capture_path: str | None = None
     cap_slice: CaptureSlice | None = None
-    oversized = estimate_tokens(combined) > _OUTPUT_BUDGET_TOKENS
     if (returncode != 0 or oversized) and context_dir(root).is_dir():
         capture_path, cap_slice = write_capture(root, kind="tier0", scrubbed_text=combined)
     if returncode != 0:
@@ -214,27 +261,56 @@ def _build_output(root: Path, combined: str, returncode: int) -> tuple[str, list
             combined, budget_tokens=_OUTPUT_BUDGET_TOKENS, capture_path=capture_path, capture_slice=cap_slice
         )
         return output, notes, capture_path
+    if not oversized:
+        return combined, [], None
+    if capture_path is not None:
+        return (
+            _summarize_noisy_pass(name, combined, duration_ms, capture_path),
+            [f"noisy pass collapsed ({line_count} lines omitted; full output captured)"],
+            capture_path,
+        )
     output, notes = truncate_log(combined, budget_tokens=_OUTPUT_BUDGET_TOKENS)
-    if capture_path:
-        output += f"\nRaw scrubbed log: {capture_path}"
-    return output, notes, capture_path
+    return output, notes, None
 
 
-def _record_verification(root: Path, name: str, returncode: int, duration_ms: int) -> None:
+def _record_verification(
+    root: Path,
+    name: str,
+    returncode: int,
+    duration_ms: int,
+    *,
+    capture_path: str | None = None,
+    output: str = "",
+) -> None:
     if telemetry_disabled() or not context_dir(root).is_dir():  # opt-out or uninitialized repos write no telemetry
         return
     record_tier0_run(root)
     try:
-        payload = json.dumps(
-            {
-                "check": name,
-                "ok": returncode == 0,
-                "returncode": returncode,
-                "duration_ms": duration_ms,
-                "ts": datetime.now(UTC).isoformat(),
-            }
-        )
-        set_runtime_state(root, "last_verification", payload)
+        data: dict[str, object] = {
+            "check": name,
+            "ok": returncode == 0,
+            "returncode": returncode,
+            "duration_ms": duration_ms,
+            "ts": datetime.now(UTC).isoformat(),
+        }
+        if capture_path:
+            data["capture_path"] = capture_path
+        if returncode != 0 and output:
+            excerpt = " ".join(output.splitlines())[:240].strip()
+            if excerpt:
+                data["excerpt"] = excerpt
+        set_runtime_state(root, "last_verification", json.dumps(data))
+    except Exception:
+        pass
+
+
+def _refresh_warm_fail_open(root: Path) -> None:
+    if telemetry_disabled() or not (context_dir(root) / "SESSION_STATE.json").is_file():
+        return
+    try:
+        from aiorch.state.warm_context import refresh_warm_context
+
+        refresh_warm_context(root)
     except Exception:
         pass
 
@@ -294,13 +370,14 @@ def run_check(root: Path, name: str, *, timeout: float = 300.0, compress_on_fail
 
     duration_ms = int((time.perf_counter() - started) * 1000)
     combined = normalize_newlines(scrub_secrets(strip_ansi(combined))).strip()
-    _record_verification(root, name, returncode, duration_ms)
-    output, notes, capture_path = _build_output(root, combined, returncode)
+    output, notes, capture_path = _build_output(root, combined, returncode, name=name, duration_ms=duration_ms)
+    _record_verification(root, name, returncode, duration_ms, capture_path=capture_path, output=output)
     digest = ""
     if returncode != 0 and compress_on_fail and combined:
         digest = _compress_failure(root, combined, returncode, capture_path, notes)
     else:
         _record_tier0_savings(root, combined, output, duration_ms)
+    _refresh_warm_fail_open(root)
     return Tier0Result(
         name=name,
         command=argv,

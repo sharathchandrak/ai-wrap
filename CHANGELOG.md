@@ -5,6 +5,9 @@ All notable changes to `ai-wrap` are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Hotness-ranked `[Lstart-Lend]` repo map (`state/repomap.py`, `state/gitinfo.py`):** Ranked repo map entries by working set, dirty/untracked files, recent 5 commits, clean files, and tests, with Python AST `[Lstart-Lend]` and TS/JS/Go/Rust `[Lline]` coordinates plus `build_hot_symbols_snippet()`.
+- **Pre-warmed mid-feature resume & pure-stdlib `SessionStart`/`Stop` (`state/warm_context.py`, `hooks.py`, `state/brief.py`, `state/ide_sync.py`):** Lock-guarded zero-LLM `.ai-context/local/warm_context.json` snapshots refreshed on `save_state()`, `Stop` drift, and `run_check()`, injected under a separate `_WARM_CHAR_CAP = 2800` budget in `SessionStart` (with `os.stat` staleness detection) and `include_warm=True` (`+1200` chars) in `.clinerules/ai-wrap.md` and interactive `resume`.
+- **Capture-safe Tier 0 noisy-pass summaries & rich `last_verification` (`state/tier0.py`):** `run_check()` collapses oversized passing runs (`> 60` lines or `> 400` estimated tokens) to a `<= 50`-token summary only when `write_capture()` succeeds (falling back to `truncate_log()` under `AI_WRAP_NO_TELEMETRY=1` or uninitialized repos), preserves short passes (`<= 60` lines and `<= 400` tokens) untouched, and records `capture_path` plus a `240`-char failure `excerpt` in `runtime_state["last_verification"]` for `SessionStart` and resume briefs.
 - **Test-run telemetry isolation (`AI_WRAP_NO_TELEMETRY` & `--metrics-only`):** Setting `AI_WRAP_NO_TELEMETRY=1` (or `true`/`yes`/`on`) suppresses metric, capture, and cache-hit counter writes during smoke tests while keeping checks, compression, cache lookups, and handoff state operational. Added `--metrics-only` to `ai-wrap history prune` (and `prune_history(..., metrics_only=True)`) to clear telemetry/savings rows and captures while preserving `handoff_checkpoints`.
 
 ## [1.0.1] — 2026-12-11
