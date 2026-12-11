@@ -7,7 +7,7 @@ from pathlib import Path
 
 from aiorch import __version__
 
-EXPECTED_VERSION = "1.0.0"
+EXPECTED_VERSION = "1.0.1"
 
 
 def test_versions_are_in_lockstep() -> None:
@@ -51,8 +51,22 @@ def test_packaged_assets_and_ci_d5_boundary() -> None:
     assert len(raw.encode("utf-8")) < 1024 * 1024
     low = raw.lower()
     assert "<select" not in low and "<datalist" not in low
-    for needle in ("updateModelContext", "attach-handoff-btn", "handoff-preview-text"):
+    for needle in (
+        "updateModelContext",
+        "attach-handoff-btn",
+        "handoff-preview-text",
+        "cooldown-custom-hours",
+        "cooldown-custom-mins",
+        "codex",
+    ):
         assert needle in raw, f"status_app.html missing {needle}"
+
+    src_rules = (root / "src" / "aiorch" / "plugins" / "antigravity" / "rules" / "AGENTS.md").read_text(
+        encoding="utf-8"
+    )
+    repo_rules = (root / "plugins" / "antigravity" / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+    assert src_rules == repo_rules
+    assert "ai-wrap check" in repo_rules
 
     ci = (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     for pkg in ("state", "compress", "cache", "mcp", "telemetry", "system", "hooks", "entrypoint"):

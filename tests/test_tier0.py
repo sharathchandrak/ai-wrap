@@ -8,7 +8,7 @@ import pytest
 from aiorch.compress.ollama_client import OllamaOfflineError
 from aiorch.state.store import init_context
 from aiorch.state.tier0 import available_checks, run_check
-from aiorch.telemetry.db import daily_savings
+from aiorch.telemetry.db import collect_repo_metrics, connect, daily_savings
 from tests.conftest import VALID_LOG_JSON, mock_ollama_client
 
 
@@ -159,3 +159,38 @@ def test_tier0_uninitialized_repo_run_writes_no_context_files(tmp_path: Path, mo
     res = run_check(tmp_path, "fail", compress_on_fail=False)
     assert res.ok is False and res.capture_path is None and "E-failure" in res.output
     assert not (tmp_path / ".ai-context").exists()
+
+
+def test_tier0_deterministic_reduction_credits_savings_without_double_counting(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    init_context(git_repo)
+    _configure(
+        git_repo,
+        noisy_fail=(
+            "import sys\n"
+            "print('\\n'.join(f'tests/t{i}.py::test_{i} PASSED' for i in range(300)))\n"
+            "print('Traceback (most recent call last):')\n"
+            "print('ModuleNotFoundError: No module named left_pad')\n"
+            "print('FAILED tests/test_app.py::test_import - ModuleNotFoundError')\n"
+            "sys.exit(1)\n"
+        ),
+    )
+
+    res1 = run_check(git_repo, "noisy_fail", compress_on_fail=False)
+    assert res1.ok is False and res1.capture_path is not None
+    with connect(git_repo) as conn:
+        rows1 = [dict(r) for r in conn.execute("SELECT kind, mode, net_tokens_saved FROM compression_runs")]
+    assert len(rows1) == 1
+    assert rows1[0]["kind"] == "tier0" and rows1[0]["mode"] == "deterministic" and rows1[0]["net_tokens_saved"] > 0
+    metrics = collect_repo_metrics(git_repo)
+    assert metrics["compression_net_tokens_saved"] == rows1[0]["net_tokens_saved"]
+    assert daily_savings(git_repo)[0]["compression_tokens"] == rows1[0]["net_tokens_saved"]
+
+    # compress_on_fail=True delegates recording to run_log_compression (no duplicate row)
+    monkeypatch.setattr("aiorch.compress.log_compressor.make_client", lambda: mock_ollama_client(VALID_LOG_JSON))
+    res2 = run_check(git_repo, "noisy_fail", compress_on_fail=True)
+    assert res2.compressed_digest
+    with connect(git_repo) as conn:
+        count = conn.execute("SELECT COUNT(*) FROM compression_runs").fetchone()[0]
+    assert count == 2

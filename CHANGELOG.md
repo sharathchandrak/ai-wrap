@@ -2,6 +2,16 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [1.0.1] — 2026-12-11
+
+### Added
+- **Deterministic Tier 0 output-reduction credit & repo `[checks]`:** `run_check()` in `state/tier0.py` now credits deterministic skeleton/truncation token savings (`raw_tokens - emitted_tokens`) to `compression_runs` (`kind="tier0"`) and `savings_daily` without double-counting `compress_on_fail=True` runs, raises default timeout from `120s` to `300s`, and configures explicit `[checks]` in `.ai-context/config.toml`.
+- **Compound cooldown durations & Switch/Cooldown UX:** `parse_duration_seconds()` and VS Code `parseDurationMinutes()` now accept compound `XhYm` durations (`2h30m`, `1h 15m`, `45m`). Both the MCP App and VS Code webview auto-select the active IDE from `hook_receipt.session_start.format`, add a `codex` subscription chip, add a `Custom` hours/minutes cooldown control, and clarify pre-v0.9 legacy compute rows and empty today-row states in `Daily Savings`.
+
+### Changed
+- **Actionable offload rules & shims:** Updated Antigravity `rules/AGENTS.md` (repo + bundled) and `ide_sync.py` shims with concrete `ai-wrap check` / `ai-wrap compress` / `ai-wrap cache` CLI shortcuts alongside MCP tools.
+- **`1.0.1` release lockstep:** Bumped all 7 manifests and rebuilt `src/aiorch/mcp/assets/status_app.html` to `1.0.1`.
+
 ## [1.0.0] — 2026-12-11
 
 ### Added

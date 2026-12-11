@@ -69,6 +69,9 @@ export function renderDashboardHtml(nonce: string): string {
   input { font: inherit; color: var(--vscode-input-foreground); background: var(--vscode-input-background);
     border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); border-radius: 4px; padding: 3px 8px;
     width: 200px; }
+  input.dur-num { width: 58px; }
+  .hidden { display: none; }
+  .custom-dur-row { display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
 </style>
 </head>
 <body>
@@ -97,7 +100,7 @@ export function renderDashboardHtml(nonce: string): string {
   "use strict";
   var vscode = acquireVsCodeApi();
   var PRESETS = ["max_quality", "balanced", "quota_saver"];
-  var SUBS = ["cline", "antigravity", "claude", "cursor", "copilot", "local"];
+  var SUBS = ["cline", "antigravity", "claude", "cursor", "codex", "copilot", "local"];
   var DURATIONS = ["1h", "5h", "24h"];
   var PICKER_ROLES = [
     ["router", "Router / Fast"],
@@ -109,7 +112,11 @@ export function renderDashboardHtml(nonce: string): string {
     source: "cli",
     busy: false,
     provider: "",
+    userPickedProvider: false,
     duration: "5h",
+    useCustomDuration: false,
+    customHours: 1,
+    customMins: 30,
     modelsInventory: null,
     draftModels: null,
     userToggledPreset: false,
@@ -372,7 +379,10 @@ export function renderDashboardHtml(nonce: string): string {
     var ctx = report.context_budget;
     if (ctx) grid.appendChild(kpi("Context", (ctx.total_tokens || 0).toLocaleString() + "t", (ctx.utilization_pct || 0) + "%"));
     card.appendChild(grid);
-    card.appendChild(el("div", "muted", "Local model compute: " + localCompute.toLocaleString() + " tok (on-device, $0)"));
+    var computeSuffix = (kept < localCompute && (!repo || (repo.compression_net_tokens_saved || 0) === 0) && localCompute > 0)
+      ? " · includes pre-v0.9 legacy runs"
+      : "";
+    card.appendChild(el("div", "muted", "Local model compute: " + localCompute.toLocaleString() + " tok (on-device, $0)" + computeSuffix));
 
     var totals24 = (report.usage_summary && report.usage_summary.totals_24h) || {};
     var cloudTracked = globalUsage ? !!globalUsage.cloud_tracked : !!((totals24.total_tokens || 0) > 0);
@@ -582,8 +592,28 @@ export function renderDashboardHtml(nonce: string): string {
     }
     var durs = byId("dur-buttons").querySelectorAll("button");
     for (var j = 0; j < durs.length; j++) {
-      durs[j].classList.toggle("active", durs[j].textContent === state.duration);
+      var label = durs[j].textContent;
+      var active = state.useCustomDuration ? (label === "Custom") : (label === state.duration);
+      durs[j].classList.toggle("active", active);
     }
+    var customRow = byId("custom-dur-row");
+    if (customRow) {
+      customRow.className = state.useCustomDuration ? "custom-dur-row" : "custom-dur-row hidden";
+    }
+  }
+
+  function formatCustomDuration() {
+    var hRaw = String(byId("custom-hours").value || "0").trim();
+    var mRaw = String(byId("custom-mins").value || "0").trim();
+    if (!/^\\d+$/.test(hRaw) || !/^\\d+$/.test(mRaw)) return null;
+    var hours = parseInt(hRaw, 10);
+    var mins = parseInt(mRaw, 10);
+    var total = hours * 60 + mins;
+    if (total < 1 || total > 10080) return null;
+    var out = "";
+    if (hours > 0) out += hours + "h";
+    if (mins > 0) out += mins + "m";
+    return out;
   }
 
   function buildResume() {
@@ -605,24 +635,63 @@ export function renderDashboardHtml(nonce: string): string {
     var chips = el("div");
     chips.id = "sub-chips";
     SUBS.forEach(function (s) {
-      chips.appendChild(button(s, function () { state.provider = s; byId("provider-input").value = s; syncChips(); }));
+      chips.appendChild(button(s, function () {
+        state.userPickedProvider = true;
+        state.provider = s;
+        byId("provider-input").value = s;
+        syncChips();
+      }));
     });
     cdSub.appendChild(chips);
     var input = el("input");
     input.id = "provider-input";
     input.placeholder = "subscription / provider";
-    input.addEventListener("input", function () { state.provider = input.value.trim().toLowerCase(); syncChips(); });
+    input.addEventListener("input", function () {
+      state.userPickedProvider = true;
+      state.provider = input.value.trim().toLowerCase();
+      syncChips();
+    });
     cdSub.appendChild(input);
     var durs = el("span");
     durs.id = "dur-buttons";
     DURATIONS.forEach(function (d) {
-      durs.appendChild(button(d, function () { state.duration = d; syncChips(); }));
+      durs.appendChild(button(d, function () {
+        state.useCustomDuration = false;
+        state.duration = d;
+        syncChips();
+      }));
     });
+    durs.appendChild(button("Custom", function () {
+      state.useCustomDuration = true;
+      syncChips();
+    }));
     cdSub.appendChild(durs);
     cdSub.appendChild(button("Mark Cooldown", function () {
       if (!state.provider) { setStatus("Pick a subscription chip or enter a provider name first.", true); return; }
-      send({ type: "markCooldown", provider: state.provider, duration: state.duration });
+      var durArg = state.useCustomDuration ? formatCustomDuration() : state.duration;
+      if (!durArg) { setStatus("Enter a valid cooldown duration (1m to 168h).", true); return; }
+      send({ type: "markCooldown", provider: state.provider, duration: durArg });
     }));
+    var customRow = el("div", "custom-dur-row hidden");
+    customRow.id = "custom-dur-row";
+    customRow.appendChild(el("span", "muted", "Custom duration:"));
+    var hInput = el("input", "dur-num");
+    hInput.id = "custom-hours";
+    hInput.type = "number";
+    hInput.min = "0";
+    hInput.max = "168";
+    hInput.value = String(state.customHours);
+    customRow.appendChild(hInput);
+    customRow.appendChild(el("span", "muted", "h"));
+    var mInput = el("input", "dur-num");
+    mInput.id = "custom-mins";
+    mInput.type = "number";
+    mInput.min = "0";
+    mInput.max = "59";
+    mInput.value = String(state.customMins);
+    customRow.appendChild(mInput);
+    customRow.appendChild(el("span", "muted", "m"));
+    cdSub.appendChild(customRow);
     card.appendChild(cdSub);
     syncChips();
   }
@@ -639,6 +708,14 @@ export function renderDashboardHtml(nonce: string): string {
   function renderAll(payload) {
     state.report = payload.report;
     state.source = payload.source;
+    if (!state.userPickedProvider && payload.report) {
+      var hr = payload.report.handoff && payload.report.handoff.hook_receipt;
+      var fmt = hr && hr.session_start && hr.session_start.format;
+      state.provider = (fmt ? String(fmt).trim().toLowerCase() : "") || "cline";
+      var pInput = byId("provider-input");
+      if (pInput) pInput.value = state.provider;
+      syncChips();
+    }
     renderTop(payload.report);
     renderPresets(payload.report);
     renderHandoff(payload.report);

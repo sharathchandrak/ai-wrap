@@ -1,6 +1,6 @@
 # Architecture — ai-wrap
 
-> Stack preset: `python` · Updated for `v1.0.0` — Spine A (Phases A1–A3), Spine B (`AGENTS.md` opt-in shim, automated VS Code `.vsix` CI/release pipeline, 7-manifest lockstep), `v0.9.1`/`v0.9.2` polish, Track 2 multi-IDE hooks + `openai_compat` E2E, Track 3 compression tuning + `1.x` contract freeze (`docs/CONTRACTS.md`), and editable MCP App handoff chat-staging.
+> Stack preset: `python` · Updated for `v1.0.1` — Spine A (Phases A1–A3), Spine B (`AGENTS.md` opt-in shim, automated VS Code `.vsix` CI/release pipeline, 7-manifest lockstep), `v0.9.1`/`v0.9.2` polish, Track 2 multi-IDE hooks + `openai_compat` E2E, Track 3 compression tuning + `1.x` contract freeze (`docs/CONTRACTS.md`), editable MCP App handoff chat-staging, and `v1.0.1` Tier 0 savings + Switch/Cooldown UX polish.
 > Human-owned: ai-wrap never overwrites this file after init. Keep it current —
 > every AI agent (any IDE, any provider) reads this first.
 
@@ -121,7 +121,7 @@ Implementation status: **Phase A3 (Spine A complete)** (`docs/designs/phase-a3-o
 
 - **Multi-ecosystem compression tuning & `1.x` contract freeze (`Track 3`, `D-0015`):** Expanded `compress/skeleton.py` (`FAILURE_ANCHOR_RES`) and `compress/fidelity.py` (`extract_error_signatures`, `_IGNORED_CODE_RE`) across pytest, Rust/Cargo, JS/TS/pnpm/Vitest, Go, and CI annotations while filtering false positives (`SHA256`, `PY312`, `PEP561`, `ES2022`, `test_ValueError`). Published [`docs/CONTRACTS.md`](docs/CONTRACTS.md) and executable locks in `tests/test_contracts.py` (including AST-verified `D5` isolation and pure-stdlib top-level imports in `hooks.py` and `filtering.py`).
 
-- **Lockstep manifests (`1.0.0`):** `pyproject.toml`, `src/aiorch/__init__.py`, `plugins/antigravity/plugin.json`, `src/aiorch/plugins/antigravity/plugin.json`, `extensions/vscode/package.json`, `ui/mcp-app/package.json`, `ui/mcp-app/src/app.ts`, and rebuilt `src/aiorch/mcp/assets/status_app.html`. See `docs/ROADMAP.md` for upcoming tracks.
+- **Lockstep manifests (`1.0.1`):** `pyproject.toml`, `src/aiorch/__init__.py`, `plugins/antigravity/plugin.json`, `src/aiorch/plugins/antigravity/plugin.json`, `extensions/vscode/package.json`, `ui/mcp-app/package.json`, `ui/mcp-app/src/app.ts`, and rebuilt `src/aiorch/mcp/assets/status_app.html`. See `docs/ROADMAP.md` for upcoming tracks.
 
 ## Conventions
 

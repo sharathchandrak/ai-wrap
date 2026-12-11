@@ -50,6 +50,8 @@ def _render_shim(root: Path, target: str) -> str:
             "# ai-wrap Project Context (auto-generated shim — do not commit)",
             "",
             "- Read `.ai-context/ARCHITECTURE.md` and `.ai-context/DECISIONS.md` before changing contracts.",
+            "- Run lint/tests via `ai-wrap check <name>` (or MCP `run_tier0`) and distill diffs/logs with "
+            "`ai-wrap compress diff|log`.",
             "- Refresh state at checkpoints with `ai-wrap handoff update` (or MCP `update_handoff`).",
             "",
             brief,

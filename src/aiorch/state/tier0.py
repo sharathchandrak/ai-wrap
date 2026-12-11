@@ -20,7 +20,7 @@ from aiorch.compress.skeleton import build_log_skeleton
 from aiorch.config import load_repo_config
 from aiorch.state.schema import Stack
 from aiorch.state.store import StateError, context_dir, detect_stack, load_state
-from aiorch.telemetry.db import record_tier0_run, set_runtime_state
+from aiorch.telemetry.db import RunMetrics, record_run, record_tier0_run, set_runtime_state
 
 _JS_DEFAULTS: dict[str, list[str]] = {
     "lint": ["npx", "eslint", "."],
@@ -239,7 +239,31 @@ def _record_verification(root: Path, name: str, returncode: int, duration_ms: in
         pass
 
 
-def run_check(root: Path, name: str, *, timeout: float = 120.0, compress_on_fail: bool = False) -> Tier0Result:
+def _record_tier0_savings(root: Path, combined: str, output: str, duration_ms: int) -> None:
+    if not combined or not context_dir(root).is_dir():
+        return
+    raw_tokens = estimate_tokens(combined)
+    emitted_tokens = estimate_tokens(output)
+    if raw_tokens <= emitted_tokens:
+        return
+    record_run(
+        root,
+        RunMetrics(
+            kind="tier0",
+            model="deterministic",
+            status="ok",
+            input_est_tokens=raw_tokens,
+            total_ms=duration_ms,
+            mode="deterministic",
+            fidelity_status="not_applicable",
+            raw_est_tokens=raw_tokens,
+            emitted_est_tokens=emitted_tokens,
+            net_tokens_saved=raw_tokens - emitted_tokens,
+        ),
+    )
+
+
+def run_check(root: Path, name: str, *, timeout: float = 300.0, compress_on_fail: bool = False) -> Tier0Result:
     """Execute one allowlisted Tier 0 command without shell interpolation."""
     checks = available_checks(root)
     argv = checks.get(name)
@@ -275,6 +299,8 @@ def run_check(root: Path, name: str, *, timeout: float = 120.0, compress_on_fail
     digest = ""
     if returncode != 0 and compress_on_fail and combined:
         digest = _compress_failure(root, combined, returncode, capture_path, notes)
+    else:
+        _record_tier0_savings(root, combined, output, duration_ms)
     return Tier0Result(
         name=name,
         command=argv,

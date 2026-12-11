@@ -26,10 +26,15 @@ def test_parse_duration_seconds() -> None:
     assert parse_duration_seconds("5h") == 18000
     assert parse_duration_seconds("1d") == 86400
     assert parse_duration_seconds("15") == 900
+    assert parse_duration_seconds("2h30m") == 9000
+    assert parse_duration_seconds("1h 15m") == 4500
+    assert parse_duration_seconds("45m") == 2700
     with pytest.raises(typer.BadParameter):
         parse_duration_seconds("abc")
     with pytest.raises(typer.BadParameter):
         parse_duration_seconds("0h")
+    with pytest.raises(typer.BadParameter):
+        parse_duration_seconds("0h0m")
 
 
 def test_resume_cli_cooldown_shims_and_status_integration(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

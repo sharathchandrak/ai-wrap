@@ -59,3 +59,6 @@ def test_vscode_extension_manifest_and_source() -> None:
     assert "guardrails" in dashboard
     assert "active_working_set" in dashboard
     assert "known_issues" in dashboard
+    assert "custom-hours" in dashboard
+    assert "custom-mins" in dashboard
+    assert "codex" in dashboard

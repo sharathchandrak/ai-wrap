@@ -128,7 +128,7 @@ interface FetchedStatus {
 }
 
 const PRESETS = ["max_quality", "balanced", "quota_saver"] as const;
-const SUB_PRESETS = ["cline", "antigravity", "claude", "cursor", "copilot", "local"] as const;
+const SUB_PRESETS = ["cline", "antigravity", "claude", "cursor", "codex", "copilot", "local"] as const;
 const DURATIONS = ["1h", "5h", "24h"] as const;
 const PROVIDER_NAME_RE = /^[A-Za-z0-9_.-]{1,40}$/;
 const PROFILE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
@@ -349,11 +349,29 @@ function assertProviderName(provider: string | undefined): string {
   return provider;
 }
 
-function assertDuration(duration: string | undefined): string {
-  if (!duration || !(DURATIONS as readonly string[]).includes(duration)) {
-    throw new Error("Invalid cooldown duration (use 1h, 5h or 24h).");
+function parseDurationMinutes(raw: string): { minutes: number; normalized: string } | null {
+  const m = raw.match(/^\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*$/i);
+  if (!m || (m[1] === undefined && m[2] === undefined)) {
+    return null;
   }
-  return duration;
+  const hours = m[1] ? Number.parseInt(m[1], 10) : 0;
+  const mins = m[2] ? Number.parseInt(m[2], 10) : 0;
+  const total = hours * 60 + mins;
+  if (!Number.isFinite(total) || total < 1 || total > 10080) {
+    return null;
+  }
+  const parts: string[] = [];
+  if (hours > 0) parts.push(`${hours}h`);
+  if (mins > 0) parts.push(`${mins}m`);
+  return { minutes: total, normalized: parts.join("") };
+}
+
+function assertDuration(duration: string | undefined): string {
+  const parsed = duration ? parseDurationMinutes(duration) : null;
+  if (!parsed) {
+    throw new Error("Invalid cooldown duration (use e.g. 1h, 5h, 24h, 2h30m, or 45m; max 168h).");
+  }
+  return parsed.normalized;
 }
 
 async function initializeWorkspaceWithCline(root: string): Promise<boolean> {
@@ -496,14 +514,28 @@ async function markCooldown(): Promise<void> {
   }
 
   const dur = await vscode.window.showQuickPick(
-    DURATIONS.map((d) => ({ label: d })),
+    [
+      ...DURATIONS.map((d) => ({ label: d })),
+      { label: "Custom...", description: "Enter hours/minutes (e.g. 2h30m, 45m)" },
+    ],
     { placeHolder: `Cooldown duration for '${provider}'` },
   );
   if (!dur) return;
 
-  await markProviderCooldown(assertProviderName(provider), dur.label);
+  let durationValue = dur.label;
+  if (durationValue === "Custom...") {
+    const customDur = await vscode.window.showInputBox({
+      prompt: "Enter cooldown duration (hours/minutes, e.g. 2h30m, 45m, 6h)",
+      placeHolder: "2h30m",
+      validateInput: (val) => (parseDurationMinutes(val) ? undefined : "Use e.g. 2h30m, 45m, or 6h (1m to 168h)."),
+    });
+    if (!customDur || !customDur.trim()) return;
+    durationValue = assertDuration(customDur);
+  }
+
+  await markProviderCooldown(assertProviderName(provider), durationValue);
   await refreshStatus(true);
-  void vscode.window.showInformationMessage(`Marked '${provider}' in cooldown for ${dur.label}.`);
+  void vscode.window.showInformationMessage(`Marked '${provider}' in cooldown for ${durationValue}.`);
 }
 
 async function clearCooldown(): Promise<void> {

@@ -4,3 +4,8 @@ stack = "python"
 [compression]
 budget_tokens = 1200
 num_ctx = 8192
+
+[checks]
+lint = ["uv", "run", "--offline", "ruff", "check", "."]
+format_check = ["uv", "run", "--offline", "ruff", "format", "--check", "src", "tests", "scripts"]
+tests = ["uv", "run", "--offline", "pytest", "-q"]

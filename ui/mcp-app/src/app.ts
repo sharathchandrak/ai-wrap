@@ -231,7 +231,7 @@ interface DirtyModelsDraft {
 }
 
 const PRESETS = ["max_quality", "balanced", "quota_saver"] as const;
-const SUB_PRESETS = ["antigravity", "cline", "claude", "cursor", "copilot", "local"] as const;
+const SUB_PRESETS = ["antigravity", "cline", "claude", "cursor", "codex", "copilot", "local"] as const;
 const DURATIONS: ReadonlyArray<readonly [number, string]> = [
   [60, "1h"],
   [300, "5h"],
@@ -243,7 +243,7 @@ const PICKER_ROLES: ReadonlyArray<readonly ["router" | "coder" | "embed_model", 
   ["embed_model", "Embedding Model"],
 ];
 
-const app = new App({ name: "ai-wrap-status", version: "1.0.0" });
+const app = new App({ name: "ai-wrap-status", version: "1.0.1" });
 
 let currentReport: StatusReport | null = null;
 let modelsInventory: ModelsInventory | null = null;
@@ -254,6 +254,8 @@ let busy = false;
 let busyActionToken = 0;
 let receivedInitialResult = false;
 let selectedDurationMins = 300;
+let useCustomDuration = false;
+let userPickedProvider = false;
 let currentHookFresh = false;
 let handoffDetailsOpen = false;
 let pendingHandoffSummary = "";
@@ -622,12 +624,16 @@ function renderSavings(report: StatusReport): void {
     repoGrid.appendChild(el("div", { className: "kpi" }, children));
   }
 
+  const computeSuffix =
+    keptTokens < localCompute && (repo?.compression_net_tokens_saved ?? 0) === 0 && localCompute > 0
+      ? " · includes pre-v0.9 legacy runs"
+      : "";
   const repoBlock = el("div", { className: "scope-block" }, [
     el("div", { className: "scope-title", text: "This Repo · All-Time" }),
     repoGrid,
     el("div", {
       className: "muted",
-      text: `Local model compute: ${localCompute.toLocaleString()} tok (on-device, $0)`,
+      text: `Local model compute: ${localCompute.toLocaleString()} tok (on-device, $0)${computeSuffix}`,
     }),
   ]);
   (repoBlock.lastElementChild as HTMLElement).style.marginTop = "6px";
@@ -936,6 +942,15 @@ function renderDaily(rows: DailyRow[]): void {
   }
   table.append(thead, tbody);
   container.appendChild(table);
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  if (rows[0].day !== todayUtc) {
+    const note = el("div", {
+      className: "muted",
+      text: "No compress / Tier 0 / cache runs recorded today yet (use ai-wrap check or compress).",
+    });
+    note.style.marginTop = "6px";
+    container.appendChild(note);
+  }
 }
 
 function formatCompressionTokens(c: RecentCompression): string {
@@ -1008,10 +1023,28 @@ function renderRecent(recent: StatusReport["recent"]): void {
   }
 }
 
+function syncProviderChips(): void {
+  const providerInput = document.getElementById("cooldown-provider") as HTMLInputElement | null;
+  const chipsEl = document.getElementById("sub-chips");
+  if (!chipsEl) return;
+  const current = providerInput?.value.trim().toLowerCase() ?? "";
+  for (const node of chipsEl.querySelectorAll("button")) {
+    node.classList.toggle("active", node.textContent === current);
+  }
+}
+
 function renderReport(report: StatusReport): void {
   currentReport = report;
   const ver = document.getElementById("version-label");
   if (ver) ver.textContent = `v${report.version}`;
+  if (!userPickedProvider) {
+    const providerInput = document.getElementById("cooldown-provider") as HTMLInputElement | null;
+    if (providerInput) {
+      const detected = report.handoff?.hook_receipt?.session_start?.format?.trim().toLowerCase() || "antigravity";
+      providerInput.value = detected;
+      syncProviderChips();
+    }
+  }
   renderPresets(report);
   renderHandoff(report.handoff);
   renderSavings(report);
@@ -1281,44 +1314,66 @@ function applyContext(ctx?: McpUiHostContext): void {
 function renderResumePickers(providerInput: HTMLInputElement | null): void {
   const chipsEl = document.getElementById("sub-chips");
   if (chipsEl) {
-    const syncChips = (): void => {
-      const current = providerInput?.value.trim().toLowerCase() ?? "";
-      for (const node of chipsEl.querySelectorAll("button")) {
-        node.classList.toggle("active", node.textContent === current);
-      }
-    };
     chipsEl.replaceChildren();
     for (const sub of SUB_PRESETS) {
       const chip = el("button", { className: "chip", text: sub });
       chip.type = "button";
       chip.addEventListener("click", () => {
+        userPickedProvider = true;
         if (providerInput) {
           providerInput.value = sub;
-          syncChips();
+          syncProviderChips();
         }
       });
       chipsEl.appendChild(chip);
     }
-    providerInput?.addEventListener("input", syncChips);
+    providerInput?.addEventListener("input", () => {
+      userPickedProvider = true;
+      syncProviderChips();
+    });
+    syncProviderChips();
   }
 
   const durEl = document.getElementById("duration-buttons");
+  const customRow = document.getElementById("custom-duration-row");
   if (durEl) {
     const renderDur = (): void => {
       durEl.replaceChildren();
       for (const [mins, label] of DURATIONS) {
-        const btn = el("button", { className: mins === selectedDurationMins ? "active" : "", text: label });
+        const btn = el("button", { className: !useCustomDuration && mins === selectedDurationMins ? "active" : "", text: label });
         btn.type = "button";
         btn.disabled = busy;
         btn.addEventListener("click", () => {
+          useCustomDuration = false;
           selectedDurationMins = mins;
+          customRow?.classList.add("hidden");
           renderDur();
         });
         durEl.appendChild(btn);
       }
+      const customBtn = el("button", { className: useCustomDuration ? "active" : "", text: "Custom" });
+      customBtn.type = "button";
+      customBtn.disabled = busy;
+      customBtn.addEventListener("click", () => {
+        useCustomDuration = true;
+        customRow?.classList.remove("hidden");
+        renderDur();
+      });
+      durEl.appendChild(customBtn);
     };
     renderDur();
   }
+}
+
+function readCooldownMinutes(): number | null {
+  if (!useCustomDuration) return selectedDurationMins;
+  const hRaw = (document.getElementById("cooldown-custom-hours") as HTMLInputElement | null)?.value.trim() ?? "0";
+  const mRaw = (document.getElementById("cooldown-custom-mins") as HTMLInputElement | null)?.value.trim() ?? "0";
+  const hours = hRaw === "" ? 0 : Number(hRaw);
+  const mins = mRaw === "" ? 0 : Number(mRaw);
+  if (!Number.isInteger(hours) || !Number.isInteger(mins) || hours < 0 || mins < 0) return null;
+  const total = hours * 60 + mins;
+  return total >= 1 && total <= 10080 ? total : null;
 }
 
 async function main(): Promise<void> {
@@ -1384,7 +1439,13 @@ async function main(): Promise<void> {
       providerInput?.focus();
       return;
     }
-    const mins = selectedDurationMins;
+    const mins = readCooldownMinutes();
+    if (mins === null) {
+      const msg = "Enter a valid cooldown duration (1 minute to 168 hours).";
+      setBanner(msg, true);
+      setResumeStatus(msg, true);
+      return;
+    }
     void runMutation("app_set_cooldown", { provider, duration_minutes: mins }, `Marked ${provider} in cooldown.`).then(
       (report) => {
         if (report) setResumeStatus(`Marked ${provider} in cooldown.`);

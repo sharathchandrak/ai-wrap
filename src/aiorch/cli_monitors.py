@@ -291,19 +291,27 @@ def history_prune_cmd(
 
 
 _DURATION_RE = re.compile(r"^\s*(\d+)\s*([smhd]?)\s*$", re.IGNORECASE)
+_COMPOUND_HM_RE = re.compile(r"^\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*$", re.IGNORECASE)
 _UNIT_SECONDS = {"": 60, "s": 1, "m": 60, "h": 3600, "d": 86400}
 
 
 def parse_duration_seconds(raw: str) -> int:
-    """Parse durations like 90s, 30m, 5h, 1d (bare integers default to minutes)."""
+    """Parse durations like 90s, 30m, 5h, 2h30m, 1d (bare integers default to minutes)."""
     match = _DURATION_RE.match(raw)
-    if not match:
-        raise typer.BadParameter(f"Invalid duration '{raw}'. Expected e.g. 90s, 30m, 5h, 1d.")
-    qty = int(match.group(1))
-    unit = match.group(2).lower()
-    if qty <= 0:
+    if match:
+        qty = int(match.group(1))
+        unit = match.group(2).lower()
+        seconds = qty * _UNIT_SECONDS[unit]
+    else:
+        hm = _COMPOUND_HM_RE.match(raw)
+        if not hm or (hm.group(1) is None and hm.group(2) is None):
+            raise typer.BadParameter(f"Invalid duration '{raw}'. Expected e.g. 90s, 30m, 5h, 2h30m, 1d.")
+        hours = int(hm.group(1) or 0)
+        mins = int(hm.group(2) or 0)
+        seconds = (hours * 60 + mins) * 60
+    if seconds <= 0:
         raise typer.BadParameter("Duration must be positive.")
-    return qty * _UNIT_SECONDS[unit]
+    return seconds
 
 
 def _maybe_distill_diff(resolved: Path, warnings: list[str], *, as_json: bool) -> None:
