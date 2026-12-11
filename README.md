@@ -135,7 +135,7 @@ ai-wrap history --help                # query, diff, restore, and prune local te
 
 - **Default shims** (`claude`, `cursor`, `cline`) are created by `ai-wrap resume`. `copilot` and `agents` are written only when you request them with `--target` or `--all`.
 - Shims carry an `<!-- ai-wrap:managed -->` marker, are added to `.git/info/exclude`, and are refreshed by the stop hook when git state changes. An existing hand-written `AGENTS.md` (or any unmanaged shim file) is never overwritten unless you pass `--force`.
-- **Lifecycle hooks** (`ai-wrap setup`, or `ai-wrap hook install`) inject the handoff at session start. Their last result is recorded in `.ai-context/local/last_hook.json`.
+- **Lifecycle hooks** (`ai-wrap setup`, or `ai-wrap hook install`) inject the handoff at session start across **Antigravity**, **Claude Code**, **Cursor** (`~/.cursor/hooks.json`), and **Codex CLI** (`~/.codex/hooks.json` / `$CODEX_HOME`), and `ai-wrap setup --remove-hooks` removes them cleanly. OpenCode and other `AGENTS.md`-compatible tools use `ai-wrap sync-ide --target agents`. Hook executions are recorded in `.ai-context/local/last_hook.json`.
 
 ---
 
@@ -279,6 +279,9 @@ Repo-level overrides live in `.ai-context/config.toml` (`stack`, optional `profi
 uv run ruff check .
 uv run ruff format --check src tests
 uv run pytest
+uv run python scripts/e2e_lifecycle.py --strict --use-dev
+# Optional live local runtime smoke test (llama-server / LM Studio):
+uv run python scripts/e2e_lifecycle.py --live-openai-compat http://127.0.0.1:8080 --use-dev
 ```
 
 All tests run 100% offline with zero Ollama, network, or API-key dependencies.

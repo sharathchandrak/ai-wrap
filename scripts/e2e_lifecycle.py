@@ -13,7 +13,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import http.server as http_server
 import json
+import math
 import os
 import queue
 import re
@@ -115,6 +117,8 @@ class Ctx:
     home: Path
     live_ollama: bool = False
     live_proxy: bool = False
+    live_openai_compat: str = ""
+    live_embed_url: str = ""
     notes: dict[str, str] = field(default_factory=dict)
 
 
@@ -159,9 +163,10 @@ def commit_all(ctx: Ctx, message: str) -> None:
     git(ctx, "commit", "-m", message)
 
 
-def hook(ctx: Ctx, event: str, repo: Path, fmt: str = "antigravity") -> Proc:
+def hook(ctx: Ctx, event: str, repo: Path, fmt: str = "antigravity", payload: dict | None = None) -> Proc:
     args = ["hook-event", event, "--format", fmt]
-    return run(ctx, args, cwd=repo, stdin=json.dumps({"workspacePaths": [str(repo)]}), timeout=30)
+    body = payload if payload is not None else {"workspacePaths": [str(repo)]}
+    return run(ctx, args, cwd=repo, stdin=json.dumps(body), timeout=30)
 
 
 class McpError(RuntimeError):
@@ -692,8 +697,55 @@ def phase5_receipts_and_prune(ctx: Ctx, captures: Path) -> None:
     cleared = not list(captures.glob("*.log"))
     rec.check(p, "history prune --older-than all clears captures", pruned.rc == 0 and cleared, short(pruned.out, 90))
     rec.check(p, "history prune keeps hooks.log", hooks_log.is_file())
+    phase5_multi_ide_hooks(ctx, receipt_path)
     (ctx.home / "config.toml").unlink(missing_ok=True)  # restore the default (reachable-Ollama) global config
     phase5_a2_contracts(ctx)
+
+
+def _read_json_file(path: Path) -> dict:
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def phase5_multi_ide_hooks(ctx: Ctx, receipt_path: Path) -> None:
+    p, rec, repo = "P5 edge cases", ctx.rec, ctx.repo
+    cur_start = hook(
+        ctx, "session-start", repo, fmt="cursor", payload={"workspace_roots": [str(repo)], "session_id": "cur-1"}
+    )
+    cur_out = cur_start.json()
+    cur_rec = _read_json_file(receipt_path).get("session_start") or {}
+    rec.check(
+        p,
+        "Cursor sessionStart emits additional_context + receipt",
+        cur_start.rc == 0
+        and isinstance(cur_out, dict)
+        and "<ai-wrap-handoff" in str(cur_out.get("additional_context", ""))
+        and cur_rec.get("format") == "cursor",
+    )
+    cur_stop = hook(ctx, "stop", repo, fmt="cursor", payload={"workspace_roots": [str(repo)], "loop_count": 0})
+    stop_rec = _read_json_file(receipt_path).get("stop") or {}
+    rec.check(
+        p,
+        "Cursor stop emits {} + cursor receipt",
+        cur_stop.rc == 0 and cur_stop.json() == {} and stop_rec.get("format") == "cursor",
+    )
+    codex_start = hook(
+        ctx, "session-start", repo, fmt="codex", payload={"cwd": str(repo), "hook_event_name": "SessionStart"}
+    )
+    codex_out = codex_start.json()
+    hook_out = codex_out.get("hookSpecificOutput") if isinstance(codex_out, dict) else {}
+    codex_rec = _read_json_file(receipt_path).get("session_start") or {}
+    rec.check(
+        p,
+        "Codex SessionStart emits hookSpecificOutput + receipt",
+        codex_start.rc == 0
+        and isinstance(hook_out, dict)
+        and "<ai-wrap-handoff" in str(hook_out.get("additionalContext", ""))
+        and codex_rec.get("format") == "codex",
+    )
 
 
 def phase5_a2_contracts(ctx: Ctx) -> None:
@@ -1044,6 +1096,413 @@ def probe_proxy(ctx: Ctx, base: str) -> None:
     rec.check(p, "non-loopback Host header is rejected (403)", code == 403, f"{code}")
 
 
+def _bow_embed(text: str, dims: int = 16) -> list[float]:
+    vec = [0.0] * dims
+    for tok in re.findall(r"[a-z0-9]+", text.lower()):
+        idx = sum(ord(ch) * (pos + 1) for pos, ch in enumerate(tok)) % dims
+        vec[idx] += 1.0
+    norm = math.sqrt(sum(v * v for v in vec)) or 1.0
+    return [round(v / norm, 6) for v in vec]
+
+
+def _stub_chat_json(req: dict) -> str:
+    rf = req.get("response_format") if isinstance(req.get("response_format"), dict) else {}
+    js = rf.get("json_schema") if isinstance(rf.get("json_schema"), dict) else {}
+    schema_name = str(js.get("name") or "")
+    msgs = " ".join(str(m.get("content", "")) for m in (req.get("messages") or []) if isinstance(m, dict))
+    if schema_name == "LogSummary" or ("root_causes" in msgs and schema_name != "DiffSummary"):
+        return json.dumps(
+            {
+                "severity": "error",
+                "root_causes": [
+                    {
+                        "cause": "ModuleNotFoundError: missing left_pad dependency",
+                        "evidence": "FAILED tests/test_x.py::test_import - ModuleNotFoundError",
+                    }
+                ],
+                "fix_options": ["Install left_pad or remove the unused import"],
+            }
+        )
+    return json.dumps(
+        {
+            "intent": "Add helper lines to todo_cli store",
+            "files": [{"path": "src/todo_cli/store.py", "change": "Added offload demo lines"}],
+            "risks": [],
+            "test_notes": "Run unittest",
+        }
+    )
+
+
+class _OpenAICompatStub:
+    """Stdlib loopback OpenAI-compatible stub for single-slot chat or multi-model embeddings."""
+
+    def __init__(self, mode: str) -> None:
+        self.mode = mode
+        self.chat_calls = 0
+        self.embed_calls = 0
+        self.auth_headers: list[str] = []
+        self._server: http_server.ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self.base_url = ""
+
+    def models_payload(self) -> dict:
+        ids = (
+            ["qwen2.5-coder-3b-q4_k_m.gguf"]
+            if self.mode == "chat_single_slot"
+            else ["nomic-embed-text-v1.5.gguf", "mxbai-embed-large.gguf"]
+        )
+        return {"object": "list", "data": [{"id": m, "object": "model"} for m in ids]}
+
+    def handle_post(self, path: str, req: dict, auth: str | None) -> tuple[str, int, object]:
+        if auth:
+            self.auth_headers.append(auth)
+        if path == "/v1/chat/completions" and self.mode == "chat_single_slot":
+            self.chat_calls += 1
+            return "sse", 200, _stub_chat_json(req)
+        if path == "/v1/embeddings":
+            self.embed_calls += 1
+            if self.mode == "chat_single_slot":
+                return "json", 501, {"error": "embeddings disabled on chat server"}
+            raw_in = req.get("input", "")
+            texts = [str(x) for x in raw_in] if isinstance(raw_in, list) else [str(raw_in)]
+            data = [{"index": i, "embedding": _bow_embed(t)} for i, t in enumerate(texts)]
+            return "json", 200, {"object": "list", "data": data}
+        return "json", 404, {"error": f"unexpected path {path}"}
+
+    def __enter__(self) -> _OpenAICompatStub:
+        self._server = http_server.ThreadingHTTPServer(("127.0.0.1", 0), _make_stub_handler(self))
+        self._server.daemon_threads = True
+        port = self._server.server_address[1]
+        self.base_url = f"http://127.0.0.1:{port}"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+
+
+def _make_stub_handler(stub: _OpenAICompatStub) -> type[http_server.BaseHTTPRequestHandler]:
+    class _Handler(http_server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, _fmt: str, *_args: object) -> None:
+            return
+
+        def _send_json(self, code: int, payload: object) -> None:
+            raw = json.dumps(payload).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _send_sse(self, content: str) -> None:
+            events = (
+                f"data: {json.dumps({'choices': [{'delta': {'content': content}}]})}\n\n"
+                f"data: {json.dumps({'choices': [], 'usage': {'prompt_tokens': 48, 'completion_tokens': 24}})}\n\n"
+                "data: [DONE]\n\n"
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(events)))
+            self.end_headers()
+            self.wfile.write(events)
+
+        def do_GET(self) -> None:
+            if self.path.rstrip("/") != "/v1/models":
+                self._send_json(404, {"error": "not found"})
+                return
+            self._send_json(200, stub.models_payload())
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or "0")
+            parsed = parse_json(self.rfile.read(length).decode("utf-8", "replace"))
+            req = parsed if isinstance(parsed, dict) else {}
+            kind, code, payload = stub.handle_post(self.path.rstrip("/"), req, self.headers.get("Authorization"))
+            if kind == "sse":
+                self._send_sse(str(payload))
+            else:
+                self._send_json(code, payload)
+
+    return _Handler
+
+
+def _check_stub_capabilities_and_mcp(ctx: Ctx, chat_srv: _OpenAICompatStub, embed_srv: _OpenAICompatStub) -> None:
+    p, rec, repo = "P8 openai_compat stub", ctx.rec, ctx.repo
+    rt = run(
+        ctx,
+        [
+            "models",
+            "runtime",
+            "--backend",
+            "openai_compat",
+            "--url",
+            chat_srv.base_url,
+            "--embed-backend",
+            "openai_compat",
+            "--embed-url",
+            embed_srv.base_url,
+            "--json",
+        ],
+    )
+    rt_obj = rt.json()
+    rec.check(
+        p,
+        "models runtime configures split openai_compat",
+        rt.rc == 0 and isinstance(rt_obj, dict) and rt_obj.get("ok") is True,
+    )
+
+    st = run(ctx, ["status", "--json", "--path", str(repo)]).json()
+    st_models = st.get("models") if isinstance(st, dict) else {}
+    st_caps = st_models.get("capabilities") if isinstance(st_models, dict) else {}
+    st_provs = st.get("providers") if isinstance(st, dict) else {}
+    rec.check(
+        p,
+        "status --json reflects openai_compat capabilities + local provider",
+        isinstance(st_models, dict)
+        and st_models.get("backend") == "openai_compat"
+        and isinstance(st_caps, dict)
+        and st_caps.get("can_pull") is False
+        and st_caps.get("can_inspect_loaded") is False
+        and st_caps.get("can_embed") is True
+        and isinstance(st_provs, dict)
+        and "local" in st_provs,
+    )
+
+    inv = run(ctx, ["models", "--json", "--path", str(repo)]).json()
+    inv_caps = inv.get("capabilities") if isinstance(inv, dict) else {}
+    rec.check(
+        p,
+        "models --json probes single-slot chat + multi-model split embed",
+        isinstance(inv, dict)
+        and inv.get("reachable") is True
+        and inv.get("embed_reachable") is True
+        and inv.get("installed") == ["qwen2.5-coder-3b-q4_k_m.gguf"]
+        and isinstance(inv_caps, dict)
+        and inv_caps.get("can_switch_model") is False
+        and inv_caps.get("can_switch_embed") is True,
+    )
+
+    doc = run(ctx, ["doctor", "--json", "--path", str(repo)]).json()
+    rt_chk = next(
+        (c for c in ((doc or {}).get("checks") or []) if isinstance(c, dict) and c.get("name") == "Local LLM Runtime"),
+        {},
+    )
+    rec.check(
+        p,
+        "doctor --json PASS against openai_compat + split embed",
+        isinstance(doc, dict) and doc.get("healthy") is True and rt_chk.get("status") == "PASS",
+        str(rt_chk)[:90],
+    )
+
+    with McpClient(ctx, repo) as mcp:
+        pr = mcp.tool("app_probe_models", {})
+        pr_inv = (pr.structured or {}).get("models_inventory") if isinstance(pr.structured, dict) else {}
+        pr_caps = pr_inv.get("capabilities") if isinstance(pr_inv, dict) else {}
+        rec.check(
+            p,
+            "MCP app_probe_models reports single-slot capabilities",
+            not pr.is_error
+            and bool(pr_inv.get("reachable"))
+            and isinstance(pr_caps, dict)
+            and pr_caps.get("can_switch_model") is False
+            and pr_caps.get("can_switch_embed") is True,
+        )
+        refuse = mcp.tool("app_set_models", {"coder": "other-model.gguf"})
+        rec.check(p, "MCP app_set_models refuses single-slot chat switch", refuse.is_error, short(refuse.text, 80))
+        allow_emb = mcp.tool("app_set_models", {"embed_model": "mxbai-embed-large.gguf"})
+        rec.check(
+            p,
+            "MCP app_set_models allows multi-model split embed switch",
+            not allow_emb.is_error,
+            short(allow_emb.text, 80),
+        )
+
+
+def _check_stub_compress_and_cache(
+    ctx: Ctx, chat_srv: _OpenAICompatStub, embed_srv: _OpenAICompatStub, *, phase: str
+) -> None:
+    rec, repo = ctx.rec, ctx.repo
+    store = repo / "src" / "todo_cli" / "store.py"
+    original = store.read_text(encoding="utf-8")
+    try:
+        store.write_text(
+            original + "".join(f"\n# a3 compat check line {i}: step {i}" for i in range(260)),
+            encoding="utf-8",
+        )
+        before_chat = chat_srv.chat_calls
+        diff = run(ctx, ["compress", "diff", "--path", str(repo)])
+        diff_ok = (
+            diff.rc == 0
+            and diff.clean
+            and "**Intent:**" in diff.out
+            and "local LLM unavailable" not in diff.out
+            and "overlay discarded" not in diff.out
+            and chat_srv.chat_calls > before_chat
+        )
+        rec.check(phase, "compress diff emits fidelity-verified openai_compat overlay", diff_ok, f"rc={diff.rc}")
+    finally:
+        store.write_text(original, encoding="utf-8")
+
+    log = ctx.work / "offload_a3.log"
+    log.write_text(OFFLOAD_LOG, encoding="utf-8")
+    before_log = chat_srv.chat_calls
+    clog = run(ctx, ["compress", "log", str(log), "--path", str(repo)])
+    log_ok = (
+        clog.rc == 0
+        and "Traceback (most recent call last)" not in clog.err
+        and "ModuleNotFoundError" in clog.out
+        and "**Severity:**" in clog.out
+        and "local LLM unavailable" not in clog.out
+        and "overlay discarded" not in clog.out
+        and chat_srv.chat_calls > before_log
+    )
+    rec.check(phase, "compress log emits verified openai_compat overlay", log_ok, f"rc={clog.rc}")
+
+    before_emb = embed_srv.embed_calls
+    st_res = run(
+        ctx,
+        [
+            "cache",
+            "store",
+            "How do I run the unit tests?",
+            "Run: python -m unittest discover -s tests",
+            "--path",
+            str(repo),
+        ],
+    )
+    lk_res = run(
+        ctx,
+        ["cache", "lookup", "How to run unit tests?", "--path", str(repo), "--threshold", "0.5"],
+    )
+    cache_ok = (
+        st_res.rc == 0
+        and lk_res.rc == 0
+        and "unittest" in lk_res.out
+        and embed_srv.embed_calls >= before_emb + 2
+        and chat_srv.embed_calls == 0
+    )
+    rec.check(
+        phase,
+        "split embeddings power semantic cache without hitting chat server",
+        cache_ok,
+        f"embed_calls={embed_srv.embed_calls} chat_embed={chat_srv.embed_calls}",
+    )
+
+
+def phase8_openai_compat_stub(ctx: Ctx) -> None:
+    """Phase A3 E2E: single-slot OpenAI-compatible stub + split embeddings (offline, deterministic)."""
+    with _OpenAICompatStub("chat_single_slot") as chat_srv, _OpenAICompatStub("embed_multi") as embed_srv:
+        try:
+            _check_stub_capabilities_and_mcp(ctx, chat_srv, embed_srv)
+            _check_stub_compress_and_cache(ctx, chat_srv, embed_srv, phase="P8 openai_compat stub")
+        finally:
+            run(
+                ctx,
+                [
+                    "models",
+                    "runtime",
+                    "--backend",
+                    "ollama",
+                    "--url",
+                    "",
+                    "--embed-backend",
+                    "same",
+                    "--embed-url",
+                    "",
+                    "--json",
+                ],
+            )
+
+
+def _v1_url(base: str, endpoint: str) -> str:
+    clean = base.rstrip("/")
+    return f"{clean}/{endpoint}" if clean.endswith("/v1") else f"{clean}/v1/{endpoint}"
+
+
+def _resolve_live_embed_args(ctx: Ctx) -> tuple[list[str], bool]:
+    if ctx.live_embed_url:
+        return ["--embed-backend", "openai_compat", "--embed-url", ctx.live_embed_url], True
+    code, body = http("GET", f"{OLLAMA_URL}/api/tags")
+    if code == 200:
+        models = [m.get("name", "") for m in (parse_json(body) or {}).get("models", [])]
+        if pick_model(models, ("nomic-embed-text",), embed=True):
+            return ["--embed-backend", "ollama", "--embed-url", ""], True
+    return ["--embed-backend", "disabled", "--embed-url", ""], False
+
+
+def phase9_live_openai_compat(ctx: Ctx) -> None:
+    """Optional live smoke test against a running llama-server / OpenAI-compatible endpoint."""
+    p, rec, repo = "P9 live openai_compat", ctx.rec, ctx.repo
+    code, body = http("GET", _v1_url(ctx.live_openai_compat, "models"))
+    if code != 200:
+        rec.add(p, "live openai_compat /v1/models", WARN, f"{ctx.live_openai_compat} -> {code}; phase skipped")
+        return
+    rec.add(p, "live openai_compat /v1/models", PASS, short(body, 90))
+    embed_args, can_cache = _resolve_live_embed_args(ctx)
+    try:
+        rt = run(
+            ctx,
+            ["models", "runtime", "--backend", "openai_compat", "--url", ctx.live_openai_compat, *embed_args, "--json"],
+        )
+        rec.check(p, "models runtime configured for live endpoint", rt.rc == 0)
+        doc = run(ctx, ["doctor", "--json", "--path", str(repo)]).json()
+        rec.check(p, "doctor --json healthy", isinstance(doc, dict) and doc.get("healthy") is True)
+        inv = run(ctx, ["models", "--json", "--path", str(repo)]).json()
+        rec.check(p, "models --json reachable", isinstance(inv, dict) and inv.get("reachable") is True)
+        with McpClient(ctx, repo) as mcp:
+            pr = mcp.tool("app_probe_models", {})
+            rec.check(p, "MCP app_probe_models succeeds", not pr.is_error)
+        store = repo / "src" / "todo_cli" / "store.py"
+        original = store.read_text(encoding="utf-8")
+        try:
+            store.write_text(
+                original + "".join(f"\n# live compat line {i}: step {i}" for i in range(260)),
+                encoding="utf-8",
+            )
+            diff = run(ctx, ["compress", "diff", "--path", str(repo)], timeout=420)
+            rec.check(p, "compress diff succeeds", diff.rc == 0 and diff.clean, f"rc={diff.rc} {diff.ms}ms")
+        finally:
+            store.write_text(original, encoding="utf-8")
+        log = ctx.work / "live_compat.log"
+        log.write_text(OFFLOAD_LOG, encoding="utf-8")
+        clog = run(ctx, ["compress", "log", str(log), "--path", str(repo)], timeout=420)
+        rec.check(
+            p,
+            "compress log succeeds",
+            clog.rc == 0 and "Traceback (most recent call last)" not in clog.err,
+            f"rc={clog.rc} {clog.ms}ms",
+        )
+        if can_cache:
+            st = run(ctx, ["cache", "store", "How to test live?", "Run unittest", "--path", str(repo)], timeout=180)
+            lk = run(
+                ctx,
+                ["cache", "lookup", "How do I test live?", "--path", str(repo), "--threshold", "0.5"],
+                timeout=180,
+            )
+            rec.check(p, "split cache store/lookup", st.rc == 0 and "unittest" in lk.out, soft=True)
+    finally:
+        run(
+            ctx,
+            [
+                "models",
+                "runtime",
+                "--backend",
+                "ollama",
+                "--url",
+                "",
+                "--embed-backend",
+                "same",
+                "--embed-url",
+                "",
+                "--json",
+            ],
+        )
+
+
 # --------------------------------------------------------------------------- main
 
 
@@ -1132,6 +1591,12 @@ def main() -> int:
     parser.add_argument(
         "--live-proxy", action="store_true", help="boot `ai-wrap serve` on an ephemeral port and probe it"
     )
+    parser.add_argument(
+        "--live-openai-compat", default="", help="smoke-test Phase A3 against a live llama-server / OpenAI-compat URL"
+    )
+    parser.add_argument(
+        "--live-embed-url", default="", help="optional split OpenAI-compat embeddings URL for --live-openai-compat"
+    )
     parser.add_argument("--keep-repo", help="empty dir to keep the generated demo repo (for manual IDE testing)")
     parser.add_argument("--strict", action="store_true", help="treat WARN as failure")
     parser.add_argument("--use-dev", action="store_true", help="test this checkout (python -m aiorch.entrypoint)")
@@ -1150,6 +1615,8 @@ def main() -> int:
         work=work,
         repo=work / "todo_cli",
         home=home,
+        live_openai_compat=args.live_openai_compat.strip(),
+        live_embed_url=args.live_embed_url.strip(),
     )
     print(f"ai-wrap e2e lifecycle | cli={' '.join(ctx.cli)} | workdir={work}")
     phases = [
@@ -1160,11 +1627,14 @@ def main() -> int:
         ("Phase 3: VS Code + Cline continues", phase3),
         ("Phase 4: back to Antigravity + history", phase4),
         ("Phase 5: edge cases", phase5),
+        ("Phase 8: OpenAI-compat stub & split embeddings", phase8_openai_compat_stub),
     ]
     if args.live_ollama:
         phases.append(("Phase 6: live Ollama (6 GB VRAM profile)", phase6))
     if args.live_proxy:
         phases.append(("Phase 7: live proxy", phase7))
+    if ctx.live_openai_compat:
+        phases.append(("Phase 9: live OpenAI-compatible runtime", phase9_live_openai_compat))
     for title, fn in phases:
         run_phase(ctx, title, fn)
     print_summary(ctx.rec)

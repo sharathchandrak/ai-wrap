@@ -1,6 +1,6 @@
 # Architecture — ai-wrap
 
-> Stack preset: `python` · Updated for `v0.9.2` — Spine A (Phases A1–A3), Spine B (`AGENTS.md` opt-in shim, automated VS Code `.vsix` CI/release pipeline, 7-manifest lockstep), and `v0.9.1`/`v0.9.2` daily-driver CLI/UI/setup/CI polish.
+> Stack preset: `python` · Updated for Track 2 (`v0.9.3`-ready) — Spine A (Phases A1–A3), Spine B (`AGENTS.md` opt-in shim, automated VS Code `.vsix` CI/release pipeline, 7-manifest lockstep), `v0.9.1`/`v0.9.2` CLI/UI/setup/CI polish, and Track 2 multi-IDE hooks + `openai_compat` E2E verification.
 > Human-owned: ai-wrap never overwrites this file after init. Keep it current —
 > every AI agent (any IDE, any provider) reads this first.
 
@@ -24,7 +24,7 @@ ai-wrap/
 ├── src/aiorch/
 │   ├── cli.py / cli_monitors.py   # Typer CLI (`ai-wrap`, `--version`/`-V`, `handoff update` list flags) + monitors & `models runtime`
 │   ├── entrypoint.py              # Fast-path dispatcher (routes hook-event to pure-stdlib hooks.py)
-│   ├── hooks.py                   # Pure-stdlib session-start/stop lifecycle hooks (no pydantic/httpx/typer/rich)
+│   ├── hooks.py                   # Pure-stdlib SessionStart/Stop hooks (Antigravity, Claude, Cursor, Codex; no pydantic/httpx/typer/rich)
 │   ├── config.py                  # Global/repo TOML loading, validation, atomic writes, preset patching
 │   ├── status.py                  # Shared status/ROI aggregation for MCP get_status & /api/status
 │   ├── state/                     # .ai-context/ schema, gitinfo (D9), store, brief, tier0, repomap, ide_sync
@@ -41,7 +41,7 @@ ai-wrap/
 │   ├── system/                    # Hardware probe, recommender, doctor, setup, IDE wiring, on-demand 2s models registry (models.py)
 │   ├── router/                    # Heuristic + @tag + resident-aware 6 GB VRAM triage (for [proxy])
 │   └── proxy/                     # Optional FastAPI localhost proxy, OpenAI + Anthropic /v1/messages ingress, dashboard
-├── scripts/                       # OS bootstrap installers (install.sh, install.ps1) + e2e_lifecycle.py
+├── scripts/                       # OS bootstrap installers (install.sh, install.ps1) + e2e_lifecycle.py (incl. Phase 8 openai_compat stub & --live-openai-compat)
 ├── ui/mcp-app/                    # TypeScript/esbuild source for pre-bundled ui://ai-wrap/status.html
 ├── extensions/vscode/             # VS Code dashboard/status-bar extension + Marketplace assets & .vsix packaging
 ├── plugins/antigravity/           # Antigravity plugin bundle (MCP, rules, workflow skill)
@@ -116,6 +116,8 @@ Implementation status: **Phase A3 (Spine A complete)** (`docs/designs/phase-a3-o
 - **Opt-in `AGENTS.md` shim (`D-0013`):** `SHIM_TARGETS["agents"] = "AGENTS.md"` in `state/ide_sync.py` (excluded from `DEFAULT_TARGETS`; enabled via `ai-wrap sync-ide --target agents` or `--all` and MCP `sync_ide`), `.git/info/exclude` registration, `<!-- ai-wrap:managed -->` guard refusing unmanaged overwrites without `--force`, `context_budget` accounting (`ide_shim:agents`), and `("AGENTS.md", False)` in `hooks.py:_SHIM_CANDIDATES` for pure-stdlib stop-hook refresh.
 - **Automated `.vsix` CI & release pipeline:** `extensions/vscode/` ships MIT `LICENSE`, 128×128 RGBA `media/icon.png`, recursive `.vscodeignore` globs (`**/*.ts`, `**/*.map`, `**/*.vsix`), and Marketplace metadata (`publisher = "ai-wrap"`). `.github/workflows/ci.yml` (`node-checks`, Node `22`) runs `@vscode/vsce@4.1.1 package --no-dependencies` and Python `zipfile` integrity checks; `.github/workflows/release.yml` enforces top-level `permissions: { contents: read }`, verifies tag parity across all **7** manifests + rebuilt `status_app.html` (`'version:"<tag>"'`), always attaches `.vsix` to GitHub Releases in `vsix-release`, and publishes to VS Code Marketplace (`VSCE_PAT`) and Open VSX (`ovsx@1.5.0` via `OVSX_PAT`) with `--skip-duplicate`. Both workflows run on Node 24-compatible action majors (`checkout@v7`, `setup-node@v7`, `upload-artifact@v7`, `download-artifact@v8`, `setup-uv@v10.4.2`).
 - **3-surface Handoff card details & CLI/setup parity (`v0.9.1`–`v0.9.2`):** `_build_handoff()` projects `branch`, `head_sha`, `guardrails`, `active_working_set`, and `known_issues` into collapsible `<details>` drawers across MCP App, VS Code webview, and `/dashboard`. CLI adds `--version`/`-V`, `handoff update --guardrail`/`--working-set`/`--issue` (`--clear-*`), `doctor` Antigravity plugin version drift detection, non-repo `setup` workspace prompt/write guards (`[y/N]` outside git repos), and base completion model filtering (`starcoder*`, `santacoder*`, `-Base`) in `recommender.py`.
+- **Multi-IDE lifecycle hooks & `openai_compat` E2E (`Track 2`, `D-0014`):** `hooks.py` (`--format auto|antigravity|claude|cursor|codex`), `probe.py` (`codex` detection respecting `$CODEX_HOME`), `ide_wire.py` (`wire_cursor_hooks`, `wire_codex_hooks`, `supports_mcp_wiring`), and `wizard.py` (`setup` / `--remove-hooks`) wire deterministic `SessionStart`/`Stop` handoff hooks across Antigravity, Claude Code, Cursor (`~/.cursor/hooks.json`, `loop_count` guard), and Codex CLI (`~/.codex/hooks.json`, hooks-only); OpenCode stays on the opt-in `AGENTS.md` shim. `scripts/e2e_lifecycle.py` includes Phase 8 (stdlib loopback single-slot `openai_compat` chat + split multi-model embeddings + Cursor/Codex hook checks in default `--strict` runs) and optional Phase 9 (`--live-openai-compat <url>` / `--live-embed-url <url>`).
+
 - **Lockstep manifests (`0.9.2`):** `pyproject.toml`, `src/aiorch/__init__.py`, `plugins/antigravity/plugin.json`, `src/aiorch/plugins/antigravity/plugin.json`, `extensions/vscode/package.json`, `ui/mcp-app/package.json`, `ui/mcp-app/src/app.ts`, and rebuilt `src/aiorch/mcp/assets/status_app.html`. See `docs/ROADMAP.md` for upcoming tracks.
 
 ## Conventions

@@ -437,3 +437,68 @@ def test_setup_non_git_dir_guards_workspace_prompts_and_writes(tmp_path: Path, m
     assert not (non_repo / ".ai-context").exists()
     assert not ws_cfg.exists()
     assert agy_cfg.is_file()
+
+
+def test_setup_wires_cursor_and_codex_hooks_and_remove_hooks_cleans_all(tmp_path: Path, monkeypatch) -> None:
+    from rich.console import Console
+
+    from aiorch.system.probe import DetectedIde
+    from aiorch.system.wizard import _wire_detected_ides
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    cursor_mcp = home / ".cursor" / "mcp.json"
+    cursor_hooks = home / ".cursor" / "hooks.json"
+    codex_hooks = home / ".codex" / "hooks.json"
+
+    report = MachineReport(
+        os_name="Linux",
+        arch="x86_64",
+        python_version="3.12.0",
+        total_ram_gb=16.0,
+        gpus=[],
+        recommended_profile="cpu",
+        tools={"git": True, "uv": True, "llmfit": False, "ollama": False},
+        git_version="git version 2.44.0",
+        package_manager="apt-get",
+        proxy_installed=False,
+        cloud_keys_present={"ANTHROPIC_API_KEY": False, "GEMINI_API_KEY": False},
+        ollama=OllamaStatus(binary_found=False, base_url="http://localhost:11434", reachable=False),
+        ides=[
+            DetectedIde(id="cursor", name="Cursor", config_path=str(cursor_mcp), detected=True, reason="test"),
+            DetectedIde(id="codex", name="Codex CLI", config_path=str(codex_hooks), detected=True, reason="test"),
+        ],
+        install_commands={"ollama": "curl", "llmfit": "curl", "uv": "curl"},
+    )
+
+    prompts: list[str] = []
+
+    def confirm_yes(text: str, *, default: bool = False) -> bool:
+        del default
+        prompts.append(text)
+        return True
+
+    monkeypatch.setattr("aiorch.system.wizard.typer.confirm", confirm_yes)
+    con = Console(quiet=True)
+    wired = _wire_detected_ides(con, repo, report, interactive=True, write_ide=False, dry_run=False)
+    assert {item["ide"] for item in wired} == {"cursor", "cursor_hooks", "codex_hooks"}
+    assert not any("Configure ai-wrap MCP for Codex" in p for p in prompts)
+    assert cursor_mcp.is_file() and cursor_hooks.is_file() and codex_hooks.is_file()
+
+    # Non-interactive --yes --write-ide wires Cursor MCP+hooks and Codex hooks-only
+    cursor_mcp.unlink()
+    cursor_hooks.unlink()
+    codex_hooks.unlink()
+    wired_auto = _wire_detected_ides(con, repo, report, interactive=False, write_ide=True, dry_run=False)
+    assert {item["ide"] for item in wired_auto} == {"cursor", "cursor_hooks", "codex_hooks"}
+    assert cursor_mcp.is_file() and cursor_hooks.is_file() and codex_hooks.is_file()
+
+    # `setup --remove-hooks` removes Cursor and Codex hooks alongside Antigravity/Claude
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: home))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    rem = runner.invoke(app, ["setup", "--remove-hooks"])
+    assert rem.exit_code == 0, rem.output
+    assert json.loads(cursor_hooks.read_text(encoding="utf-8")) == {"version": 1}
+    assert json.loads(codex_hooks.read_text(encoding="utf-8")) == {}

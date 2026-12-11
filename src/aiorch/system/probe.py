@@ -336,16 +336,26 @@ def _cline_settings_path(home: Path, sys_name: str, *, explicit_home: bool = Fal
     return base.joinpath(*tail)
 
 
+def _codex_dir(home: Path, env_map: Mapping[str, str], *, explicit_home: bool = False) -> Path:
+    if not explicit_home:
+        raw = str(env_map.get("CODEX_HOME") or "").strip()
+        if raw:
+            return Path(raw).expanduser()
+    return home / ".codex"
+
+
 def detect_ides(
     root: Path,
     *,
     home_dir: Path | None = None,
     system: str | None = None,
     which: WhichFn | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> list[DetectedIde]:
     home = home_dir or Path.home()
     sys_name = system or platform.system()
     find_bin = which or shutil.which
+    env_map = env if env is not None else os.environ
 
     agy_cfg_dir = home / ".gemini" / "config"
     agy_legacy_dir = home / ".gemini" / "antigravity"
@@ -359,6 +369,8 @@ def detect_ides(
     cursor_dir = home / ".cursor"
     claude_dir = home / ".claude"
     cline_cfg = _cline_settings_path(home, sys_name, explicit_home=home_dir is not None)
+    codex_dir = _codex_dir(home, env_map, explicit_home=home_dir is not None)
+    codex_hit = codex_dir.is_dir() or bool(find_bin("codex"))
 
     return [
         DetectedIde(
@@ -395,6 +407,13 @@ def detect_ides(
             config_path=str(cline_cfg),
             detected=cline_cfg.parent.parent.is_dir(),
             reason="found Cline globalStorage" if cline_cfg.parent.parent.is_dir() else "not found",
+        ),
+        DetectedIde(
+            id="codex",
+            name="Codex CLI",
+            config_path=str(codex_dir / "hooks.json"),
+            detected=codex_hit,
+            reason="found ~/.codex or `codex` CLI" if codex_hit else "not found",
         ),
     ]
 
@@ -557,7 +576,7 @@ def probe_machine(
         proxy_installed=proxy_ok,
         cloud_keys_present=_cloud_keys_present(env_map),
         ollama=ollama_status,
-        ides=detect_ides(root.resolve(), home_dir=home_dir, system=sys_name, which=find_bin),
+        ides=detect_ides(root.resolve(), home_dir=home_dir, system=sys_name, which=find_bin, env=env_map),
         install_commands=_install_commands(sys_name),
         local_runtime=local_rt,
     )

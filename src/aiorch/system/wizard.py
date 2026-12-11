@@ -31,7 +31,15 @@ from aiorch.state import gitinfo
 from aiorch.state.ide_sync import sync_ide_shims
 from aiorch.state.store import context_dir, init_context, install_post_commit_hook, validate_context
 from aiorch.state.tier0 import available_checks
-from aiorch.system.ide_wire import remove_ide_hooks, wire_antigravity_plugin, wire_claude_hooks, wire_ide_mcp
+from aiorch.system.ide_wire import (
+    remove_ide_hooks,
+    supports_mcp_wiring,
+    wire_antigravity_plugin,
+    wire_claude_hooks,
+    wire_codex_hooks,
+    wire_cursor_hooks,
+    wire_ide_mcp,
+)
 from aiorch.system.probe import MachineReport, probe_machine
 from aiorch.system.recommender import ModelChoice, recommend_models
 
@@ -420,6 +428,35 @@ def _pull_missing_models(
     return pulled
 
 
+def _default_codex_hooks_path() -> Path:
+    raw = os.environ.get("CODEX_HOME", "").strip()
+    codex_dir = Path(raw).expanduser() if raw else Path.home() / ".codex"
+    return codex_dir / "hooks.json"
+
+
+def _confirm_and_wire_hook(
+    console: Console,
+    *,
+    prompt: str,
+    label: str,
+    target_path: Path,
+    wire_fn: Callable[..., dict],
+    interactive: bool,
+    write_ide: bool,
+    dry_run: bool,
+    tip: str = "",
+) -> dict | None:
+    confirm = typer.confirm(prompt, default=True) if interactive else write_ide
+    if not confirm:
+        return None
+    res = wire_fn(target_path, dry_run=dry_run)
+    verb = "Would write" if dry_run else "Configured"
+    console.print(f"  [green]{verb}[/green] {label} -> {target_path}")
+    if tip and not dry_run:
+        console.print(f"  [dim]{tip}[/dim]")
+    return res
+
+
 def _wire_hooks_for_ide(
     console: Console,
     ide_id: str,
@@ -439,20 +476,41 @@ def _wire_hooks_for_ide(
         verb = "Would install" if dry_run else "Installed"
         console.print(f"  [green]{verb}[/green] Antigravity hooks plugin -> {res['path']}")
         return res
-    if ide_id == "claude_code":
-        settings_path = config_path.parent / ".claude" / "settings.json"
-        confirm = (
-            typer.confirm(f"Install Claude Code SessionStart/Stop hooks ({settings_path})?", default=True)
-            if interactive
-            else write_ide
-        )
-        if not confirm:
-            return None
-        res = wire_claude_hooks(settings_path, dry_run=dry_run)
-        verb = "Would write" if dry_run else "Configured"
-        console.print(f"  [green]{verb}[/green] Claude Code hooks -> {settings_path}")
-        return res
-    return None
+    targets = {
+        "claude_code": (
+            config_path.parent / ".claude" / "settings.json",
+            "Claude Code SessionStart/Stop hooks",
+            wire_claude_hooks,
+            "",
+        ),
+        "cursor": (
+            config_path.parent / "hooks.json",
+            "Cursor sessionStart/stop hooks",
+            wire_cursor_hooks,
+            "",
+        ),
+        "codex": (
+            config_path,
+            "Codex CLI SessionStart/Stop hooks",
+            wire_codex_hooks,
+            "Tip: run /hooks inside Codex CLI to review and trust newly installed hooks.",
+        ),
+    }
+    spec = targets.get(ide_id)
+    if spec is None:
+        return None
+    target_path, label, wire_fn, tip = spec
+    return _confirm_and_wire_hook(
+        console,
+        prompt=f"Install {label} ({target_path})?",
+        label=label,
+        target_path=target_path,
+        wire_fn=wire_fn,
+        interactive=interactive,
+        write_ide=write_ide,
+        dry_run=dry_run,
+        tip=tip,
+    )
 
 
 def _wire_detected_ides(
@@ -471,20 +529,22 @@ def _wire_detected_ides(
     is_repo = gitinfo.is_git_repo(root)
     wired: list[dict] = []
     for ide in detected:
-        if interactive:
-            default_yes = ide.id == "vscode" and is_repo
-            suffix = " (not a git repo)" if ide.id == "vscode" and not is_repo else ""
-            confirmed = typer.confirm(
-                f"Configure ai-wrap MCP for {ide.name} ({ide.config_path}){suffix}?",
-                default=default_yes,
-            )
-        else:
-            confirmed = write_ide and (ide.id != "vscode" or is_repo)
-        if confirmed:
-            res = wire_ide_mcp(ide.id, root, config_path=Path(ide.config_path), dry_run=dry_run)
-            wired.append(res)
-            verb = "Would write" if dry_run else "Configured"
-            console.print(f"  [green]{verb}[/green] {ide.name} -> {ide.config_path}")
+        confirmed = False
+        if supports_mcp_wiring(ide.id):
+            if interactive:
+                default_yes = ide.id == "vscode" and is_repo
+                suffix = " (not a git repo)" if ide.id == "vscode" and not is_repo else ""
+                confirmed = typer.confirm(
+                    f"Configure ai-wrap MCP for {ide.name} ({ide.config_path}){suffix}?",
+                    default=default_yes,
+                )
+            else:
+                confirmed = write_ide and (ide.id != "vscode" or is_repo)
+            if confirmed:
+                res = wire_ide_mcp(ide.id, root, config_path=Path(ide.config_path), dry_run=dry_run)
+                wired.append(res)
+                verb = "Would write" if dry_run else "Configured"
+                console.print(f"  [green]{verb}[/green] {ide.name} -> {ide.config_path}")
         if hook_res := _wire_hooks_for_ide(
             console,
             ide.id,
@@ -590,6 +650,8 @@ def run_setup_wizard(
         removed = remove_ide_hooks(
             antigravity_plugins_dir=Path.home() / ".gemini" / "config" / "plugins",
             claude_settings_path=Path.home() / ".claude" / "settings.json",
+            cursor_hooks_path=Path.home() / ".cursor" / "hooks.json",
+            codex_hooks_path=_default_codex_hooks_path(),
             dry_run=dry_run,
         )
         verb = "Would remove" if dry_run else "Removed"

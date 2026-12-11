@@ -1,4 +1,4 @@
-"""Pure-stdlib fast lifecycle hooks for Antigravity IDE and Claude Code (D5-safe).
+"""Pure-stdlib fast lifecycle hooks for Antigravity, Claude Code, Cursor, and Codex CLI (D5-safe).
 
 Deliberately avoids importing typer, rich, pydantic, or httpx so cold-start
 execution outside `.ai-context/` repositories exits in milliseconds.
@@ -60,9 +60,13 @@ def find_context_root(start: Path) -> Path | None:
 def _resolve_cwd(payload: dict) -> Path:
     raw = str(payload.get("cwd") or "").strip()
     if not raw:
-        workspaces = payload.get("workspacePaths")
-        if isinstance(workspaces, list) and workspaces:
-            raw = str(workspaces[0] or "").strip()
+        for key in ("workspacePaths", "workspace_roots"):
+            workspaces = payload.get(key)
+            if isinstance(workspaces, list):
+                first = next((str(item).strip() for item in workspaces if str(item or "").strip()), "")
+                if first:
+                    raw = first
+                    break
     if not raw:
         return Path.cwd()
     return Path(raw).expanduser()
@@ -148,8 +152,10 @@ def _format_session_brief(root: Path) -> tuple[str, bool]:
 
 
 def _detect_format(payload: dict, fmt: str) -> str:
-    if fmt in {"antigravity", "claude"}:
+    if fmt in {"antigravity", "claude", "cursor", "codex"}:
         return fmt
+    if "workspace_roots" in payload or payload.get("hook_event_name") in {"sessionStart", "stop"}:
+        return "cursor"
     if "hook_event_name" in payload or "session_id" in payload:
         return "claude"
     return "antigravity"
@@ -273,7 +279,9 @@ def handle_session_start(payload: dict, *, fmt: str = "auto") -> dict:
             "truncated": truncated,
         },
     )
-    if resolved_fmt == "claude":
+    if resolved_fmt == "cursor":
+        return {"additional_context": brief}
+    if resolved_fmt in {"claude", "codex"}:
         return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": brief}}
     return {"injectSteps": [{"systemMessage": {"systemMessage": brief}}]}
 
@@ -346,7 +354,12 @@ def _maybe_refresh_shims(root: Path) -> bool:
 
 def handle_stop(payload: dict, *, fmt: str = "auto") -> dict:
     """Deterministic Stop hook: refresh existing gitignored IDE shims if git state drifted; record a receipt."""
-    if payload.get("stop_hook_active") or payload.get("continuationActive"):
+    loop_count = payload.get("loop_count")
+    if (
+        payload.get("stop_hook_active")
+        or payload.get("continuationActive")
+        or (isinstance(loop_count, int) and not isinstance(loop_count, bool) and loop_count > 0)
+    ):
         return {}
     root = find_context_root(_resolve_cwd(payload))
     if root is None:
@@ -395,7 +408,7 @@ def run_hook_cli(argv: list[str] | None = None) -> int:
     """Execute a lifecycle hook command. Always emits valid JSON and exits 0 (fail-open)."""
     parser = argparse.ArgumentParser(prog="ai-wrap hook-event", add_help=True)
     parser.add_argument("event", choices=["session-start", "stop"])
-    parser.add_argument("--format", choices=["auto", "antigravity", "claude"], default="auto")
+    parser.add_argument("--format", choices=["auto", "antigravity", "claude", "cursor", "codex"], default="auto")
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:

@@ -13,6 +13,7 @@ Living status and upcoming tracks for `ai-wrap` (governed by [D-0007](../.ai-con
 | **Spine B (Interop & Distribution)** | `v0.9.0` | Opt-in `AGENTS.md` shim (`--target agents`), automated VS Code `.vsix` CI verification & GitHub Release attachment, PyPI Trusted Publishing, and `v0.9.0` documentation overhaul. | [spine-b-distribution-and-docs.md](designs/spine-b-distribution-and-docs.md) |
 | **Daily-Driver Polish & CI Hygiene** | `v0.9.1` | Collapsible Handoff card sub-sections (`branch`, `head_sha`, `guardrails`, `active_working_set`, `known_issues`) across MCP App, VS Code webview, and `/dashboard`; `ai-wrap --version`/`-V`; `handoff update` list flags (`--guardrail`, `--working-set`, `--issue`); `doctor` Antigravity plugin version drift check; Node 24 GitHub Actions upgrade; and Ruff `format --check` CI enforcement. | [CHANGELOG.md](../CHANGELOG.md) |
 | **Setup & Registry Release Polish** | `v0.9.2` | Non-repo `ai-wrap setup` workspace prompt/write guard (`[y/N]` outside git repos), base completion model filtering (`starcoder*`, `santacoder*`, `-Base`) in `recommender.py`, idempotent `--skip-duplicate` VS Code Marketplace & Open VSX auto-publishing (`VSCE_PAT` / `OVSX_PAT`), and `0.9.2` lockstep. | [CHANGELOG.md](../CHANGELOG.md) |
+| **Live Runtime & Multi-IDE Verification (Track 2)** | `unreleased` | Cursor (`~/.cursor/hooks.json`, `additional_context`, `loop_count` guard) & Codex CLI (`~/.codex/hooks.json`, `$CODEX_HOME`, hooks-only) lifecycle hooks in `hooks.py` / `setup` / `--remove-hooks` (OpenCode stays on opt-in `AGENTS.md` shim per `D-0007`), plus Phase 8 stdlib loopback `openai_compat` + split-embedding E2E and optional `--live-openai-compat` in `scripts/e2e_lifecycle.py`. | [DECISIONS.md](../.ai-context/DECISIONS.md#d-0014--track-2-multi-ide-lifecycle-hooks-cursor-codex-cli-and-openai-compatible-e2e-verification) |
 
 ---
 
@@ -24,9 +25,9 @@ Picked up incrementally based on real daily-driver usage:
 - **VS Code Marketplace & Open VSX auto-publishing *(shipped in `v0.9.2`)*:** `VSCE_PAT` and `OVSX_PAT` secrets configured (`ai-wrap` publisher/namespace); tagged releases attach `.vsix` to GitHub Releases and auto-publish to both registries with `--skip-duplicate`.
 - **Homebrew & Winget manifests:** Publish `Formula/ai-wrap.rb` and Winget manifests pointing at GitHub Release / PyPI artifacts once `0.9.x` stabilizes.
 
-### Track 2 — Live Runtime & Multi-IDE Verification
-- **Live `llama-server` / `openai_compat` E2E run:** Smoke-test Phase A3 end-to-end against a running `llama.cpp` `llama-server` instance (chat completion + split Ollama/HTTP embeddings + single-slot capability UI).
-- **Additional IDE lifecycle hook targets:** Extend `ai-wrap setup` hook wiring beyond Antigravity + Claude Code (e.g., Cursor, Codex CLI, OpenCode) as their hook schemas stabilize.
+### Track 2 — Live Runtime & Multi-IDE Verification *(implemented on `main`, queued for `v0.9.3`)*
+- **Loopback + live `llama-server` / `openai_compat` E2E harness *(implemented)*:** `scripts/e2e_lifecycle.py` Phase 8 runs a stdlib loopback single-slot `openai_compat` + split multi-model embedding check on every `--strict` run, and `--live-openai-compat <url>` (optional `--live-embed-url <url>`) smoke-tests a running `llama.cpp` `llama-server` / LM Studio instance end-to-end.
+- **Additional IDE lifecycle hook targets *(implemented for Cursor & Codex CLI)*:** `ai-wrap setup` and `hooks.py` now wire Cursor (`~/.cursor/hooks.json`) and Codex CLI (`~/.codex/hooks.json` / `$CODEX_HOME`) alongside Antigravity and Claude Code (`--remove-hooks` cleans all four). OpenCode remains on the opt-in `AGENTS.md` shim (`ai-wrap sync-ide --target agents`) per `D-0007` since it uses TypeScript plugins rather than declarative JSON hooks.
 
 ### Track 3 — `v1.0.0` Stability & Contract Freeze
 - **Real-world compression tuning:** Refine deterministic diff/log skeletons and fidelity-gate thresholds based on daily repository and CI failure logs.

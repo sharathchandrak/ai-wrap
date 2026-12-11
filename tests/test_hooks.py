@@ -9,7 +9,13 @@ from pathlib import Path
 from aiorch.hooks import handle_session_start, handle_stop, run_hook_cli
 from aiorch.state.ide_sync import sync_ide_shims
 from aiorch.state.store import init_context, load_state, save_state
-from aiorch.system.ide_wire import remove_ide_hooks, wire_antigravity_plugin, wire_claude_hooks
+from aiorch.system.ide_wire import (
+    remove_ide_hooks,
+    wire_antigravity_plugin,
+    wire_claude_hooks,
+    wire_codex_hooks,
+    wire_cursor_hooks,
+)
 from aiorch.telemetry.db import set_runtime_state
 from tests.conftest import run_git
 
@@ -287,3 +293,83 @@ def test_hook_fast_paths_never_import_heavy_modules(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip().splitlines()[-1] == "HEAVY="
     assert (tmp_path / ".ai-context" / "local" / "last_hook.json").is_file()
+
+
+def test_cursor_and_codex_hook_formats_and_loop_guard(git_repo: Path) -> None:
+    init_context(git_repo, name="multi-ide-repo")
+    run_git(git_repo, "add", ".")
+    run_git(git_repo, "commit", "-m", "add ai-context")
+    sync_ide_shims(git_repo, targets=["cursor"])
+
+    # Auto-detect Cursor via workspace_roots even when session_id is present
+    cur_auto = handle_session_start({"workspace_roots": [str(git_repo)], "session_id": "cur-1"})
+    assert "<ai-wrap-handoff" in cur_auto["additional_context"]
+    assert "hookSpecificOutput" not in cur_auto
+    assert _receipt(git_repo)["session_start"]["format"] == "cursor"
+
+    # Explicit --format cursor + loop_count guard on stop
+    cur_explicit = handle_session_start({"cwd": str(git_repo)}, fmt="cursor")
+    assert "<ai-wrap-handoff" in cur_explicit["additional_context"]
+
+    (git_repo / "cursor_change.py").write_text("y = 2\n", encoding="utf-8")
+    assert handle_stop({"workspace_roots": [str(git_repo)], "loop_count": 1}, fmt="cursor") == {}
+    assert "cursor_change.py" not in (git_repo / ".cursor" / "rules" / "ai-wrap.mdc").read_text(encoding="utf-8")
+
+    assert handle_stop({"workspace_roots": [str(git_repo)], "loop_count": 0}, fmt="cursor") == {}
+    assert "cursor_change.py" in (git_repo / ".cursor" / "rules" / "ai-wrap.mdc").read_text(encoding="utf-8")
+    assert _receipt(git_repo)["stop"]["format"] == "cursor"
+
+    # Codex CLI SessionStart format
+    codex_out = handle_session_start({"cwd": str(git_repo), "hook_event_name": "SessionStart"}, fmt="codex")
+    assert codex_out["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    assert "<ai-wrap-handoff" in codex_out["hookSpecificOutput"]["additionalContext"]
+    assert _receipt(git_repo)["session_start"]["format"] == "codex"
+
+
+def test_wire_cursor_and_codex_hooks_idempotent_and_remove_all(tmp_path: Path) -> None:
+    plugins_root = tmp_path / "plugins"
+    wire_antigravity_plugin(plugins_root, include_mcp=False)
+
+    claude_settings = tmp_path / ".claude" / "settings.json"
+    wire_claude_hooks(claude_settings)
+
+    cursor_hooks = tmp_path / ".cursor" / "hooks.json"
+    cursor_hooks.parent.mkdir(parents=True)
+    cursor_hooks.write_text(
+        json.dumps({"version": 1, "hooks": {"sessionStart": [{"command": "echo custom"}], "beforeShell": []}}),
+        encoding="utf-8",
+    )
+    res_cur = wire_cursor_hooks(cursor_hooks)
+    wire_cursor_hooks(cursor_hooks)
+    assert res_cur["ide"] == "cursor_hooks" and (tmp_path / ".cursor" / "hooks.json.ai-wrap.bak").is_file()
+    loaded_cur = json.loads(cursor_hooks.read_text(encoding="utf-8"))
+    assert loaded_cur["version"] == 1
+    assert len(loaded_cur["hooks"]["sessionStart"]) == 2
+    assert len(loaded_cur["hooks"]["stop"]) == 1
+    assert "--format cursor" in loaded_cur["hooks"]["sessionStart"][1]["command"]
+
+    codex_hooks = tmp_path / ".codex" / "hooks.json"
+    codex_hooks.parent.mkdir(parents=True)
+    codex_hooks.write_text(
+        json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo keep"}]}]}}),
+        encoding="utf-8",
+    )
+    res_codex = wire_codex_hooks(codex_hooks)
+    wire_codex_hooks(codex_hooks)
+    assert res_codex["ide"] == "codex_hooks" and (tmp_path / ".codex" / "hooks.json.ai-wrap.bak").is_file()
+    loaded_codex = json.loads(codex_hooks.read_text(encoding="utf-8"))
+    assert len(loaded_codex["hooks"]["SessionStart"]) == 2
+    assert len(loaded_codex["hooks"]["Stop"]) == 1
+    assert "--format codex" in loaded_codex["hooks"]["SessionStart"][1]["hooks"][0]["command"]
+
+    removed = remove_ide_hooks(
+        antigravity_plugins_dir=plugins_root,
+        claude_settings_path=claude_settings,
+        cursor_hooks_path=cursor_hooks,
+        codex_hooks_path=codex_hooks,
+    )
+    assert {r["ide"] for r in removed} == {"antigravity_hooks", "claude_code_hooks", "cursor_hooks", "codex_hooks"}
+    after_cur = json.loads(cursor_hooks.read_text(encoding="utf-8"))
+    assert len(after_cur["hooks"]["sessionStart"]) == 1 and "stop" not in after_cur["hooks"]
+    after_codex = json.loads(codex_hooks.read_text(encoding="utf-8"))
+    assert len(after_codex["hooks"]["SessionStart"]) == 1 and "Stop" not in after_codex["hooks"]

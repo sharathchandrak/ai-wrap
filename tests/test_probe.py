@@ -192,3 +192,48 @@ def test_probe_machine_runtime_modes_avoid_double_ollama_probes(tmp_path: Path) 
     )
     assert ollama_calls["n"] == 1  # unchanged: :11434 skipped
     assert rep_oai.local_runtime is not None and rep_oai.local_runtime["installed"] == ["coder.gguf"]
+
+
+def test_detect_ides_codex_dir_cli_and_codex_home(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    custom_codex = tmp_path / "custom_codex"
+    custom_codex.mkdir()
+
+    # Absent by default
+    absent = {i.id: i for i in detect_ides(tmp_path, home_dir=home, system="Linux", which=lambda _: None, env={})}
+    assert absent["codex"].detected is False
+    assert Path(absent["codex"].config_path) == home / ".codex" / "hooks.json"
+
+    # Explicit home_dir ignores CODEX_HOME; CLI binary still detects Codex under home/.codex
+    by_cli = {
+        i.id: i
+        for i in detect_ides(
+            tmp_path,
+            home_dir=home,
+            system="Linux",
+            which=lambda b: "/usr/bin/codex" if b == "codex" else None,
+            env={"CODEX_HOME": str(custom_codex)},
+        )
+    }
+    assert by_cli["codex"].detected is True
+    assert Path(by_cli["codex"].config_path) == home / ".codex" / "hooks.json"
+
+    # home_dir=None respects CODEX_HOME
+    by_env = {
+        i.id: i
+        for i in detect_ides(
+            tmp_path,
+            home_dir=None,
+            system="Linux",
+            which=lambda _: None,
+            env={"CODEX_HOME": str(custom_codex)},
+        )
+    }
+    assert by_env["codex"].detected is True
+    assert Path(by_env["codex"].config_path) == custom_codex / "hooks.json"
+
+    # home/.codex directory detected directly
+    (home / ".codex").mkdir()
+    by_dir = {i.id: i for i in detect_ides(tmp_path, home_dir=home, system="Linux", which=lambda _: None, env={})}
+    assert by_dir["codex"].detected is True

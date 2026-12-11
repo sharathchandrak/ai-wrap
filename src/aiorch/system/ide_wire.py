@@ -20,6 +20,11 @@ _IDE_SCHEMAS: dict[str, tuple[str, bool, bool]] = {
 }
 
 
+def supports_mcp_wiring(ide_id: str) -> bool:
+    """Return True if ``ide_id`` supports JSON MCP server config wiring."""
+    return ide_id in _IDE_SCHEMAS
+
+
 def resolve_mcp_command(root: Path, *, include_path: bool = True) -> tuple[str, list[str]]:
     """Return (command, args) for invoking `ai-wrap mcp` (optionally pinned to `--path <root>`)."""
     path_args = ["--path", str(root.resolve())] if include_path else []
@@ -188,7 +193,9 @@ def _load_json_dict(path: Path) -> tuple[dict, str, bool]:
     return loaded, raw, True
 
 
-def _update_claude_hook_event(hooks_section: dict, key: str, event: str, *, remove: bool, settings_path: Path) -> None:
+def _update_claude_hook_event(
+    hooks_section: dict, key: str, event: str, *, fmt: str = "claude", remove: bool, settings_path: Path
+) -> None:
     existing_list = hooks_section.get(key)
     if existing_list is None:
         groups: list = []
@@ -197,22 +204,21 @@ def _update_claude_hook_event(hooks_section: dict, key: str, event: str, *, remo
     else:
         raise ValueError(f"Expected 'hooks.{key}' to be a JSON list in {settings_path}")
     if not remove:
-        groups.append(
-            {"hooks": [{"type": "command", "command": resolve_hook_command(event, fmt="claude"), "timeout": 10}]}
-        )
+        groups.append({"hooks": [{"type": "command", "command": resolve_hook_command(event, fmt=fmt), "timeout": 10}]})
     if groups:
         hooks_section[key] = groups
     else:
         hooks_section.pop(key, None)
 
 
-def wire_claude_hooks(
+def _wire_claude_style_hooks(
     settings_path: Path,
     *,
+    ide_label: str,
+    fmt: str,
     dry_run: bool = False,
     remove: bool = False,
 ) -> dict:
-    """Idempotently install or remove ai-wrap SessionStart/Stop hooks in Claude Code settings.json."""
     data, raw_existing, had_file = _load_json_dict(settings_path)
     hooks_section = data.get("hooks")
     if hooks_section is None:
@@ -221,7 +227,7 @@ def wire_claude_hooks(
         raise ValueError(f"Expected 'hooks' to be a JSON object in {settings_path}")
 
     for key, event in (("SessionStart", "session-start"), ("Stop", "stop")):
-        _update_claude_hook_event(hooks_section, key, event, remove=remove, settings_path=settings_path)
+        _update_claude_hook_event(hooks_section, key, event, fmt=fmt, remove=remove, settings_path=settings_path)
 
     if hooks_section:
         data["hooks"] = hooks_section
@@ -236,8 +242,93 @@ def wire_claude_hooks(
             backup_path = str(bak)
         atomic_write_text(settings_path, json.dumps(data, indent=2) + "\n")
     return {
-        "ide": "claude_code_hooks",
+        "ide": ide_label,
         "path": str(settings_path),
+        "removed": remove,
+        "backup": backup_path,
+        "dry_run": dry_run,
+    }
+
+
+def wire_claude_hooks(
+    settings_path: Path,
+    *,
+    dry_run: bool = False,
+    remove: bool = False,
+) -> dict:
+    """Idempotently install or remove ai-wrap SessionStart/Stop hooks in Claude Code settings.json."""
+    return _wire_claude_style_hooks(
+        settings_path, ide_label="claude_code_hooks", fmt="claude", dry_run=dry_run, remove=remove
+    )
+
+
+def wire_codex_hooks(
+    hooks_path: Path,
+    *,
+    dry_run: bool = False,
+    remove: bool = False,
+) -> dict:
+    """Idempotently install or remove ai-wrap SessionStart/Stop hooks in Codex CLI hooks.json."""
+    return _wire_claude_style_hooks(hooks_path, ide_label="codex_hooks", fmt="codex", dry_run=dry_run, remove=remove)
+
+
+def _is_ai_wrap_cursor_hook(entry: object) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    cmd = str(entry.get("command", ""))
+    return "hook-event " in cmd or "aiorch.hooks" in cmd
+
+
+def _update_cursor_hook_event(hooks_section: dict, key: str, event: str, *, remove: bool, hooks_path: Path) -> None:
+    existing_list = hooks_section.get(key)
+    if existing_list is None:
+        entries: list = []
+    elif isinstance(existing_list, list):
+        entries = [e for e in existing_list if not _is_ai_wrap_cursor_hook(e)]
+    else:
+        raise ValueError(f"Expected 'hooks.{key}' to be a JSON list in {hooks_path}")
+    if not remove:
+        entries.append({"command": resolve_hook_command(event, fmt="cursor")})
+    if entries:
+        hooks_section[key] = entries
+    else:
+        hooks_section.pop(key, None)
+
+
+def wire_cursor_hooks(
+    hooks_path: Path,
+    *,
+    dry_run: bool = False,
+    remove: bool = False,
+) -> dict:
+    """Idempotently install or remove ai-wrap sessionStart/stop hooks in Cursor hooks.json."""
+    data, raw_existing, had_file = _load_json_dict(hooks_path)
+    hooks_section = data.get("hooks")
+    if hooks_section is None:
+        hooks_section = {}
+    elif not isinstance(hooks_section, dict):
+        raise ValueError(f"Expected 'hooks' to be a JSON object in {hooks_path}")
+
+    for key, event in (("sessionStart", "session-start"), ("stop", "stop")):
+        _update_cursor_hook_event(hooks_section, key, event, remove=remove, hooks_path=hooks_path)
+
+    if hooks_section:
+        if "version" not in data:
+            data["version"] = 1
+        data["hooks"] = hooks_section
+    else:
+        data.pop("hooks", None)
+
+    backup_path: str | None = None
+    if not dry_run and (had_file or not remove):
+        if had_file:
+            bak = hooks_path.with_name(hooks_path.name + ".ai-wrap.bak")
+            atomic_write_text(bak, raw_existing)
+            backup_path = str(bak)
+        atomic_write_text(hooks_path, json.dumps(data, indent=2) + "\n")
+    return {
+        "ide": "cursor_hooks",
+        "path": str(hooks_path),
         "removed": remove,
         "backup": backup_path,
         "dry_run": dry_run,
@@ -248,9 +339,11 @@ def remove_ide_hooks(
     *,
     antigravity_plugins_dir: Path | None = None,
     claude_settings_path: Path | None = None,
+    cursor_hooks_path: Path | None = None,
+    codex_hooks_path: Path | None = None,
     dry_run: bool = False,
 ) -> list[dict]:
-    """Remove installed ai-wrap Antigravity plugin and Claude Code hooks."""
+    """Remove installed ai-wrap hooks across Antigravity, Claude Code, Cursor, and Codex CLI."""
     results: list[dict] = []
     if antigravity_plugins_dir is not None:
         plugin_dir = antigravity_plugins_dir / "ai-wrap"
@@ -258,6 +351,11 @@ def remove_ide_hooks(
             if not dry_run:
                 shutil.rmtree(plugin_dir, ignore_errors=True)
             results.append({"ide": "antigravity_hooks", "path": str(plugin_dir), "removed": True, "dry_run": dry_run})
-    if claude_settings_path is not None and claude_settings_path.is_file():
-        results.append(wire_claude_hooks(claude_settings_path, dry_run=dry_run, remove=True))
+    for path, remover in (
+        (claude_settings_path, wire_claude_hooks),
+        (cursor_hooks_path, wire_cursor_hooks),
+        (codex_hooks_path, wire_codex_hooks),
+    ):
+        if path is not None and path.is_file():
+            results.append(remover(path, dry_run=dry_run, remove=True))
     return results

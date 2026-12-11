@@ -2,6 +2,12 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Cursor & Codex CLI lifecycle hooks (`Track 2`):** Extended pure-stdlib `aiorch.hooks` (`--format auto|antigravity|claude|cursor|codex`, Cursor `workspace_roots`/`additional_context`/`loop_count` guard, Codex `hookSpecificOutput.additionalContext`), `probe.py` (`codex` detection respecting `$CODEX_HOME`), `ide_wire.py` (`wire_cursor_hooks`, `wire_codex_hooks`, `supports_mcp_wiring`), and `ai-wrap setup` / `--remove-hooks` across Antigravity, Claude Code, Cursor, and Codex CLI (OpenCode stays on opt-in `AGENTS.md`).
+- **OpenAI-compatible loopback & live E2E phases (`Track 2`):** Added Phase 8 to `scripts/e2e_lifecycle.py` (stdlib loopback single-slot `openai_compat` chat SSE + split multi-model embeddings + capability-gated MCP refusals + Cursor/Codex hook checks in `--strict` runs) and optional Phase 9 (`--live-openai-compat <url>` / `--live-embed-url <url>`).
+
 ## [0.9.2] — 2026-12-11
 
 ### Fixed
