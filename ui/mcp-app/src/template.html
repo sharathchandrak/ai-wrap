@@ -205,6 +205,7 @@
     }
     input#cooldown-provider { flex: 1 1 200px; min-width: 150px; }
     textarea#resume-brief-box { width: 100%; margin-top: 8px; resize: vertical; }
+    textarea#handoff-preview-text { width: 100%; margin: 6px 0; resize: vertical; }
     details.preset-details > summary {
       cursor: pointer;
       font-size: 12px;
@@ -277,7 +278,7 @@
       <span id="version-label" class="muted">connecting…</span>
     </div>
     <div class="actions">
-      <button id="send-handoff-btn" class="hidden" type="button">Send handoff to chat</button>
+      <button id="send-handoff-btn" class="hidden" type="button">Handoff to chat</button>
       <button id="refresh-btn" type="button">Refresh</button>
     </div>
   </div>
@@ -298,13 +299,17 @@
       <div id="handoff-panel" class="muted">No data loaded yet.</div>
       <div id="handoff-drawer" class="drawer hidden">
         <div class="actions" style="justify-content:space-between">
-          <strong>Preview Handoff Summary</strong>
+          <strong>Review &amp; Edit Handoff</strong>
           <span id="handoff-token-est" class="muted mono"></span>
         </div>
-        <pre id="handoff-preview-text" class="mono"></pre>
+        <div class="muted" style="margin-bottom:4px">Edit before attaching to your next chat message (won't auto-send) or sending now.</div>
+        <textarea id="handoff-preview-text" class="mono" rows="6" aria-label="Editable handoff draft"></textarea>
         <div id="handoff-fresh-note" class="muted hidden" style="margin-bottom:6px"></div>
         <div class="actions">
-          <button id="confirm-send-handoff-btn" class="active" type="button">Post to Chat</button>
+          <button id="attach-handoff-btn" class="active hidden" type="button">Attach to Next Chat</button>
+          <button id="clear-attached-handoff-btn" class="hidden" type="button">Clear Attached</button>
+          <button id="copy-handoff-btn" type="button">Copy</button>
+          <button id="confirm-send-handoff-btn" class="hidden" type="button">Send Now</button>
           <button id="cancel-send-handoff-btn" type="button">Cancel</button>
         </div>
       </div>

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from aiorch import __version__
 
-EXPECTED_VERSION = "0.9.2"
+EXPECTED_VERSION = "1.0.0"
 
 
 def test_versions_are_in_lockstep() -> None:
@@ -49,6 +49,10 @@ def test_packaged_assets_and_ci_d5_boundary() -> None:
     raw = app_html.read_text(encoding="utf-8")
     assert raw.startswith("<!doctype html>")
     assert len(raw.encode("utf-8")) < 1024 * 1024
+    low = raw.lower()
+    assert "<select" not in low and "<datalist" not in low
+    for needle in ("updateModelContext", "attach-handoff-btn", "handoff-preview-text"):
+        assert needle in raw, f"status_app.html missing {needle}"
 
     ci = (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     for pkg in ("state", "compress", "cache", "mcp", "telemetry", "system", "hooks", "entrypoint"):

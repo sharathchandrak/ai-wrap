@@ -243,7 +243,7 @@ const PICKER_ROLES: ReadonlyArray<readonly ["router" | "coder" | "embed_model", 
   ["embed_model", "Embedding Model"],
 ];
 
-const app = new App({ name: "ai-wrap-status", version: "0.9.2" });
+const app = new App({ name: "ai-wrap-status", version: "1.0.0" });
 
 let currentReport: StatusReport | null = null;
 let modelsInventory: ModelsInventory | null = null;
@@ -257,6 +257,9 @@ let selectedDurationMins = 300;
 let currentHookFresh = false;
 let handoffDetailsOpen = false;
 let pendingHandoffSummary = "";
+let hostCanUpdateContext = false;
+let hostCanSendMessage = false;
+let handoffAttachedToChat = false;
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -324,7 +327,19 @@ function syncWorkspaceButtons(): void {
   const sendBtn = document.getElementById("send-handoff-btn") as HTMLButtonElement | null;
   if (sendBtn) {
     sendBtn.disabled = busy || !hasHandoff;
-    sendBtn.title = hasHandoff ? "Preview handoff summary before sending to chat" : "Run ai-wrap init in this workspace first";
+    sendBtn.title = hasHandoff
+      ? "Review, edit, and attach handoff to your next chat message"
+      : "Run ai-wrap init in this workspace first";
+  }
+  const hasDraft = Boolean(pendingHandoffSummary.trim());
+  for (const id of ["attach-handoff-btn", "confirm-send-handoff-btn", "copy-handoff-btn"]) {
+    const btn = document.getElementById(id) as HTMLButtonElement | null;
+    if (btn) btn.disabled = busy || !hasDraft;
+  }
+  const clearAttachedBtn = document.getElementById("clear-attached-handoff-btn") as HTMLButtonElement | null;
+  if (clearAttachedBtn) {
+    clearAttachedBtn.classList.toggle("hidden", !(handoffAttachedToChat && hostCanUpdateContext));
+    clearAttachedBtn.disabled = busy;
   }
   const prepBtn = document.getElementById("prepare-resume-btn") as HTMLButtonElement | null;
   if (prepBtn) {
@@ -1169,6 +1184,11 @@ async function saveModels(): Promise<void> {
   }
 }
 
+function updateHandoffTokenEst(text: string): void {
+  const tokEl = document.getElementById("handoff-token-est");
+  if (tokEl) tokEl.textContent = `~${Math.ceil(text.length / 4)} tok`;
+}
+
 function openHandoffDrawer(): void {
   if (!currentReport?.handoff) return;
   const h = currentReport.handoff;
@@ -1178,11 +1198,10 @@ function openHandoffDrawer(): void {
     `- Next action: ${h.next_action || "(not set)"}`,
   ].join("\n");
   const drawer = document.getElementById("handoff-drawer");
-  const preview = document.getElementById("handoff-preview-text");
-  const tokEl = document.getElementById("handoff-token-est");
+  const preview = document.getElementById("handoff-preview-text") as HTMLTextAreaElement | null;
   const freshNote = document.getElementById("handoff-fresh-note");
-  if (preview) preview.textContent = pendingHandoffSummary;
-  if (tokEl) tokEl.textContent = `~${Math.ceil(pendingHandoffSummary.length / 4)} tok`;
+  if (preview) preview.value = pendingHandoffSummary;
+  updateHandoffTokenEst(pendingHandoffSummary);
   if (freshNote) {
     if (currentHookFresh) {
       freshNote.textContent = "Startup hook already injected this brief recently; posting again uses a chat turn.";
@@ -1193,16 +1212,59 @@ function openHandoffDrawer(): void {
     }
   }
   drawer?.classList.remove("hidden");
+  syncWorkspaceButtons();
+  preview?.focus();
 }
 
 function closeHandoffDrawer(): void {
   document.getElementById("handoff-drawer")?.classList.add("hidden");
 }
 
-async function confirmSendHandoffToChat(): Promise<void> {
-  if (!pendingHandoffSummary) return;
+async function attachHandoffToChat(): Promise<void> {
+  const text = pendingHandoffSummary.trim();
+  if (!text) return;
   try {
-    await app.sendMessage({ role: "user", content: [{ type: "text", text: pendingHandoffSummary }] });
+    await app.updateModelContext({
+      content: [
+        {
+          type: "text",
+          text,
+          _meta: { "com.google.antigravity/ui": { label: "ai-wrap handoff" } },
+        },
+      ] as never,
+    });
+    handoffAttachedToChat = true;
+    closeHandoffDrawer();
+    syncWorkspaceButtons();
+    setBanner("Attached handoff to your next chat message — edit/add anything in chat and press Enter to send.");
+  } catch (err) {
+    setBanner(err instanceof Error ? err.message : String(err), true);
+  }
+}
+
+async function clearAttachedHandoff(): Promise<void> {
+  try {
+    await app.updateModelContext({ content: [] });
+    handoffAttachedToChat = false;
+    syncWorkspaceButtons();
+    setBanner("Cleared attached handoff from chat.");
+  } catch (err) {
+    setBanner(err instanceof Error ? err.message : String(err), true);
+  }
+}
+
+async function copyHandoffDraft(): Promise<void> {
+  const text = pendingHandoffSummary.trim();
+  if (!text) return;
+  const copied = await tryCopyText(text);
+  setBanner(copied ? "Copied handoff draft to clipboard." : "Clipboard blocked — select text above and press Ctrl+C.", !copied);
+}
+
+async function confirmSendHandoffToChat(): Promise<void> {
+  const text = pendingHandoffSummary.trim();
+  if (!text) return;
+  try {
+    await app.sendMessage({ role: "user", content: [{ type: "text", text }] });
     closeHandoffDrawer();
     setBanner("Sent handoff summary to chat.");
   } catch (err) {
@@ -1280,6 +1342,22 @@ async function main(): Promise<void> {
     openHandoffDrawer();
   });
 
+  const previewEl = document.getElementById("handoff-preview-text") as HTMLTextAreaElement | null;
+  previewEl?.addEventListener("input", () => {
+    pendingHandoffSummary = previewEl.value;
+    updateHandoffTokenEst(pendingHandoffSummary);
+    syncWorkspaceButtons();
+  });
+
+  document.getElementById("attach-handoff-btn")?.addEventListener("click", () => {
+    void attachHandoffToChat();
+  });
+  document.getElementById("clear-attached-handoff-btn")?.addEventListener("click", () => {
+    void clearAttachedHandoff();
+  });
+  document.getElementById("copy-handoff-btn")?.addEventListener("click", () => {
+    void copyHandoffDraft();
+  });
   document.getElementById("confirm-send-handoff-btn")?.addEventListener("click", () => {
     void confirmSendHandoffToChat();
   });
@@ -1331,9 +1409,18 @@ async function main(): Promise<void> {
   applyContext(app.getHostContext());
 
   const caps = app.getHostCapabilities();
-  if (caps?.message && sendBtn) {
+  hostCanUpdateContext = Boolean(caps?.updateModelContext);
+  hostCanSendMessage = Boolean(caps?.message);
+  if ((hostCanUpdateContext || hostCanSendMessage) && sendBtn) {
     sendBtn.classList.remove("hidden");
   }
+  document.getElementById("attach-handoff-btn")?.classList.toggle("hidden", !hostCanUpdateContext);
+  const sendNowBtn = document.getElementById("confirm-send-handoff-btn");
+  if (sendNowBtn) {
+    sendNowBtn.classList.toggle("hidden", !hostCanSendMessage);
+    sendNowBtn.classList.toggle("active", !hostCanUpdateContext && hostCanSendMessage);
+  }
+  syncWorkspaceButtons();
 
   window.setTimeout(() => {
     if (!receivedInitialResult) {

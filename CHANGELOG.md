@@ -2,13 +2,17 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
-## [Unreleased]
+## [1.0.0] — 2026-12-11
 
 ### Added
 - **Cursor & Codex CLI lifecycle hooks (`Track 2`):** Extended pure-stdlib `aiorch.hooks` (`--format auto|antigravity|claude|cursor|codex`, Cursor `workspace_roots`/`additional_context`/`loop_count` guard, Codex `hookSpecificOutput.additionalContext`), `probe.py` (`codex` detection respecting `$CODEX_HOME`), `ide_wire.py` (`wire_cursor_hooks`, `wire_codex_hooks`, `supports_mcp_wiring`), and `ai-wrap setup` / `--remove-hooks` across Antigravity, Claude Code, Cursor, and Codex CLI (OpenCode stays on opt-in `AGENTS.md`).
 - **OpenAI-compatible loopback & live E2E phases (`Track 2`):** Added Phase 8 to `scripts/e2e_lifecycle.py` (stdlib loopback single-slot `openai_compat` chat SSE + split multi-model embeddings + capability-gated MCP refusals + Cursor/Codex hook checks in `--strict` runs) and optional Phase 9 (`--live-openai-compat <url>` / `--live-embed-url <url>`).
 - **Multi-ecosystem compression tuning (`Track 3`):** Expanded `compress/skeleton.py` and `compress/fidelity.py` anchors and error-signature extraction for pytest, Rust/Cargo, JS/TS/pnpm/Vitest, Go, and CI logs while excluding benign zero/version/hash tokens (`SHA256`, `PY312`, `PEP561`, `ES2022`, `test_ValueError`).
 - **`1.x` contract freeze (`Track 3`):** Added [`docs/CONTRACTS.md`](docs/CONTRACTS.md) and `tests/test_contracts.py` locking `SESSION_STATE.json` schema `v1`, zero-network `status --json`, the 25-tool / 5-resource / 1-prompt MCP surface, `last_hook.json` `schema_version: 1`, and AST-verified `D5`/pure-stdlib module boundaries.
+
+### Changed
+- **Editable MCP App handoff review & chat staging:** Replaced the read-only handoff preview in `ui://ai-wrap/status.html` with an editable draft `<textarea>`, `Attach to Next Chat` (`app.updateModelContext`, staging a chat context pill without auto-sending so you can review or edit before sending), `Clear Attached`, `Copy`, and explicit `Send Now`.
+- **`1.0.0` release lockstep:** Bumped all 7 manifests and rebuilt `src/aiorch/mcp/assets/status_app.html` to `1.0.0`.
 
 ## [0.9.2] — 2026-12-11
 

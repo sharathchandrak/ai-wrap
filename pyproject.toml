@@ -1,13 +1,13 @@
 [project]
 name = "ai-wrap"
-version = "0.9.2"
+version = "1.0.0"
 description = "Local-first AI development workflow orchestration: git-tracked .ai-context/ handoffs, Ollama compression CLI, MCP stdio server, and optional localhost failover proxy."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.12"
 keywords = ["ai", "mcp", "ollama", "llm", "workflow", "handoff", "cli", "proxy"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
