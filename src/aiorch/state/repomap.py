@@ -114,7 +114,7 @@ def _list_candidate_files(root: Path, prefix: str | None) -> list[str]:
         try:
             if full.is_file() and full.stat().st_size <= MAX_FILE_BYTES:
                 candidates.append(rel)
-        except OSError:
+        except (OSError, ValueError):
             continue
     return candidates
 
@@ -303,7 +303,7 @@ def _eligible_snippet_file(resolved: Path, rel: str) -> Path | None:
         if not full.is_file() or full.stat().st_size > MAX_FILE_BYTES:
             return None
         return full
-    except OSError:
+    except (OSError, ValueError):
         return None
 
 

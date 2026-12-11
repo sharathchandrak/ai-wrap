@@ -464,3 +464,39 @@ def test_last_verification_surfaces_capture_and_excerpt_and_corrupt_warm_fails_o
     assert "Inspect verification excerpt" in msg
     assert "| capture: .ai-context/local/logs/captures/tier0-1.log" in msg
     assert "| excerpt: AssertionError: bad at test_app.py:12" in msg
+
+
+def test_corrupted_nul_byte_path_in_warm_context_fails_open(tmp_path: Path) -> None:
+    from aiorch.hooks import _dirty_stats
+    from aiorch.state.brief import build_handoff_prompt
+    from aiorch.state.repomap import build_hot_symbols_snippet
+
+    _bare_context(tmp_path, objective="Fail open on NUL path")
+    warm = tmp_path / ".ai-context" / "local" / "warm_context.json"
+    warm.parent.mkdir(parents=True, exist_ok=True)
+    warm.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "head_sha": "",
+                "dirty_hash": "abc",
+                "dirty_files": [{"path": "bad\x00.py", "mtime_ns": 1, "size": 1}],
+                "hot_symbols": "app.py:\n  def ok() [L1-2]",
+                "diff_skeleton": "",
+                "cached_qa_topics": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    out = handle_session_start({"cwd": str(tmp_path)}, fmt="antigravity")
+    msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "Fail open on NUL path" in msg
+    assert "stale warm snapshot" in msg.lower()
+
+    brief = build_handoff_prompt(tmp_path, include_warm=True)
+    assert "Fail open on NUL path" in brief
+    assert "stale warm snapshot" in brief.lower()
+
+    assert build_hot_symbols_snippet(tmp_path, ["bad\x00.py"]) == ""
+    assert _dirty_stats(tmp_path, [("??", "bad\x00.py")]) == []

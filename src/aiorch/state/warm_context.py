@@ -53,7 +53,7 @@ def _collect_dirty_stats(root: Path, changes: list[FileChange]) -> list[dict[str
             if not full.is_file():
                 continue
             st = full.stat()
-        except OSError:
+        except (OSError, ValueError):
             continue
         stats.append(
             {
@@ -124,8 +124,7 @@ def _untracked_lines(changes: list[FileChange], listed: set[str], skeleton: str)
     return lines
 
 
-def _build_dirty_diff_skeleton(root: Path, changes: list[FileChange], stats: list[dict[str, object]]) -> str:
-    del stats
+def _build_dirty_diff_skeleton(root: Path, changes: list[FileChange]) -> str:
     if not changes:
         return ""
     try:
@@ -176,12 +175,13 @@ def refresh_warm_context(root: Path, *, force: bool = False) -> Path | None:
     if not (context_dir(root) / STATE_FILE).is_file():
         return None
     wpath = warm_context_path(root)
-    head_sha, dirty_hash, stats = compute_dirty_state(root)
+    head_sha, dirty_hash, _ = compute_dirty_state(root)
     if not force and _is_fresh_snapshot(wpath, head_sha, dirty_hash):
         return wpath
 
     lock_path = context_dir(root) / LOCAL_DIR / "warm_context.lock"
     with file_lock(lock_path):
+        head_sha, dirty_hash, stats = compute_dirty_state(root)
         if not force and _is_fresh_snapshot(wpath, head_sha, dirty_hash):
             return wpath
         try:
@@ -190,7 +190,7 @@ def refresh_warm_context(root: Path, *, force: bool = False) -> Path | None:
             changes = []
         hot_paths = _ordered_hot_paths(root, stats)
         hot_symbols = scrub_secrets(build_hot_symbols_snippet(root, hot_paths, max_chars=1200))
-        diff_skeleton = _build_dirty_diff_skeleton(root, changes, stats)
+        diff_skeleton = _build_dirty_diff_skeleton(root, changes)
         cached_topics = _read_cached_qa_topics(root, head_sha, limit=5)
         payload = {
             "schema_version": SCHEMA_VERSION,

@@ -203,7 +203,7 @@ def save_state(root: Path, state: SessionState, *, record_checkpoint: bool = Tru
         try:
             from aiorch.state.warm_context import refresh_warm_context
 
-            refresh_warm_context(root)
+            refresh_warm_context(root, force=True)
         except Exception:
             pass
         try:

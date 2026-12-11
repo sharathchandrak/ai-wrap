@@ -113,3 +113,62 @@ def test_warm_context_skips_rebuild_when_unchanged_and_truncates_cleanly(git_rep
     clipped = format_warm_block(long_payload, max_chars=240)
     assert len(clipped) <= 240
     assert clipped.endswith("... (warm truncated)")
+
+
+def test_save_state_refreshes_warm_hot_symbols_when_working_set_changes_on_clean_tree(git_repo: Path) -> None:
+    (git_repo / "committed_mod.py").write_text("def committed_fn() -> str:\n    return 'ok'\n", encoding="utf-8")
+    run_git(git_repo, "add", "committed_mod.py")
+    run_git(git_repo, "commit", "-m", "add committed_mod.py")
+
+    init_context(git_repo)
+    run_git(git_repo, "add", ".ai-context")
+    run_git(git_repo, "commit", "-m", "commit ai-context")
+
+    state = load_state(git_repo)
+    save_state(git_repo, state, trigger="update")
+    initial_warm = json.loads(warm_context_path(git_repo).read_text(encoding="utf-8"))
+    assert initial_warm["hot_symbols"] == ""
+
+    # Clean/unchanged working tree, only active_working_set changed -> save_state must force-rebuild warm_context.json
+    state.active_working_set = [WorkingSetEntry(path="committed_mod.py", purpose="focus")]
+    save_state(git_repo, state, trigger="update")
+    updated_warm = json.loads(warm_context_path(git_repo).read_text(encoding="utf-8"))
+    assert "committed_mod.py:" in updated_warm["hot_symbols"]
+    assert "def committed_fn() -> str [L1-2]" in updated_warm["hot_symbols"]
+
+
+def test_refresh_warm_context_recomputes_dirty_state_inside_lock(git_repo: Path, monkeypatch) -> None:
+    import contextlib
+
+    import aiorch.state.warm_context as wc
+
+    init_context(git_repo)
+    target = git_repo / "app.py"
+    target.write_text("def v1() -> int:\n    return 1\n", encoding="utf-8")
+
+    real_file_lock = wc.file_lock
+    mutated = {"done": False}
+
+    @contextlib.contextmanager
+    def mutating_lock(lock_path: Path):
+        with real_file_lock(lock_path):
+            if not mutated["done"]:
+                mutated["done"] = True
+                target.write_text("def v2_after_lock() -> int:\n    return 2\n", encoding="utf-8")
+            yield
+
+    monkeypatch.setattr(wc, "file_lock", mutating_lock)
+    out = refresh_warm_context(git_repo)
+    assert out is not None
+    data = json.loads(out.read_text(encoding="utf-8"))
+    _sha, expected_hash, expected_stats = compute_dirty_state(git_repo)
+    assert data["dirty_hash"] == expected_hash
+    assert data["dirty_files"] == expected_stats
+    assert "def v2_after_lock() -> int [L1-2]" in data["hot_symbols"]
+
+
+def test_collect_dirty_stats_skips_nul_byte_path_without_crashing(git_repo: Path) -> None:
+    from aiorch.state.schema import FileChange
+    from aiorch.state.warm_context import _collect_dirty_stats
+
+    assert _collect_dirty_stats(git_repo, [FileChange(status="??", path="bad\x00.py")]) == []

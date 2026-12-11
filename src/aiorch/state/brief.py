@@ -116,7 +116,7 @@ def _warm_entry_drifted(root: Path, item: object) -> bool:
         return True
     try:
         st = os.stat(root / rel)
-    except OSError:
+    except (OSError, ValueError):
         return True
     return not stat.S_ISREG(st.st_mode) or st.st_mtime_ns != item.get("mtime_ns") or st.st_size != item.get("size")
 

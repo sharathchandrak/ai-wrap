@@ -162,7 +162,7 @@ def _dirty_entry_drifted(root: Path, item: object) -> bool:
         return True
     try:
         st = os.stat(root / rel)
-    except OSError:
+    except (OSError, ValueError):
         return True
     return not stat.S_ISREG(st.st_mode) or st.st_mtime_ns != item.get("mtime_ns") or st.st_size != item.get("size")
 
@@ -452,7 +452,7 @@ def _dirty_stats(root: Path, sorted_changes: list[tuple[str, str]]) -> list[tupl
             continue
         try:
             st = os.stat(root / norm_path)
-        except OSError:
+        except (OSError, ValueError):
             continue
         if stat.S_ISREG(st.st_mode):
             stats.append((norm_path, st.st_mtime_ns, st.st_size))
