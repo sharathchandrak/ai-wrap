@@ -80,3 +80,94 @@ def test_repomap_extracts_python_js_go_rust_and_prioritizes_working_set(git_repo
     cli_out = runner.invoke(app, ["map", "--path", str(git_repo), "--prefix", "src/service.py"])
     assert cli_out.exit_code == 0
     assert "class OrderService(Base)" in cli_out.output
+
+
+def test_repomap_ranks_untracked_dirty_and_recent_commits_with_line_ranges(git_repo: Path) -> None:
+    from aiorch.state.repomap import build_hot_symbols_snippet
+
+    init_context(git_repo)
+    (git_repo / "src").mkdir()
+    (git_repo / "tests").mkdir()
+    # Committed older file (alphabetically first)
+    (git_repo / "src" / "alpha_old.py").write_text("def old_fn() -> int:\n    return 1\n", encoding="utf-8")
+    run_git(git_repo, "add", "src/alpha_old.py")
+    run_git(git_repo, "commit", "-m", "add alpha")
+
+    # Separate commit touching z_recent.py so it outranks alpha_old (even before working_set is set)
+    (git_repo / "src" / "z_recent.py").write_text(
+        "class RecentSvc:\n    def run(self) -> None:\n        pass\n",
+        encoding="utf-8",
+    )
+    run_git(git_repo, "add", "src/z_recent.py")
+    run_git(git_repo, "commit", "-m", "add z_recent")
+
+    # Fill 5 intermediate commits touching other files so alpha_old ages out of last 5
+    for idx in range(5):
+        p = git_repo / "src" / f"mid_{idx}.py"
+        p.write_text(f"def mid_{idx}() -> int:\n    return {idx}\n", encoding="utf-8")
+        run_git(git_repo, "add", str(p))
+        run_git(git_repo, "commit", "-m", f"mid {idx}")
+
+    # Brand-new UNTRACKED dirty file + deleted tracked file (must not crash!)
+    (git_repo / "src" / "new_untracked.ts").write_text(
+        "export function freshHelper(id: string): void {\n  return;\n}\n", encoding="utf-8"
+    )
+    (git_repo / "src" / "deleted_pending.py").write_text("def gone() -> None:\n    pass\n", encoding="utf-8")
+    run_git(git_repo, "add", "src/deleted_pending.py")
+    (git_repo / "src" / "deleted_pending.py").unlink()
+
+    state = load_state(git_repo)
+    state.active_working_set = [WorkingSetEntry(path="src/alpha_old.py", purpose="ws")]
+    save_state(git_repo, state)
+
+    res = build_repo_map(git_repo, budget_tokens=3000)
+    # Tier ordering: working_set (alpha_old) < dirty/untracked (new_untracked) < recent (z_recent)
+    assert "src/new_untracked.ts:" in res.text
+    assert "deleted_pending.py" not in res.text
+    assert res.text.index("src/alpha_old.py:") < res.text.index("src/new_untracked.ts:")
+    assert res.text.index("src/new_untracked.ts:") < res.text.index("src/z_recent.py:")
+    # Exact line-range suffixes preserved alongside full signature text
+    assert "def old_fn() -> int [L1-2]" in res.text
+    assert "class RecentSvc [L1-3]" in res.text
+    assert "def run(self) -> None [L2-3]" in res.text
+    assert "export function freshHelper(id: string): void [L1]" in res.text
+
+    snippet = build_hot_symbols_snippet(git_repo, ["src/new_untracked.ts", "src/missing.py"], max_chars=400)
+    assert "src/new_untracked.ts:" in snippet and "[L1]" in snippet and "missing.py" not in snippet
+
+
+def test_recent_touched_files_and_hot_symbols_edge_cases(tmp_path: Path, git_repo: Path) -> None:
+    from aiorch.state.gitinfo import recent_touched_files
+    from aiorch.state.repomap import MAX_FILE_BYTES, build_hot_symbols_snippet
+
+    empty_repo = tmp_path / "empty_repo"
+    empty_repo.mkdir()
+    run_git(empty_repo, "init")
+    assert recent_touched_files(empty_repo) == []
+
+    init_context(git_repo)
+    (git_repo / "src").mkdir()
+    (git_repo / "src" / "a.py").write_text("def fn_a() -> int:\n    return 1\n", encoding="utf-8")
+    (git_repo / "src" / "b.py").write_text(
+        "def fn_b1() -> int:\n    return 1\n\ndef fn_b2() -> int:\n    return 2\n", encoding="utf-8"
+    )
+    run_git(git_repo, "add", ".ai-context", "src/a.py", "src/b.py")
+    run_git(git_repo, "commit", "-m", "add a and b")
+    (git_repo / "src" / "a.py").write_text("def fn_a() -> int:\n    return 2\n", encoding="utf-8")
+    run_git(git_repo, "add", "src/a.py")
+    run_git(git_repo, "commit", "-m", "touch a again")
+
+    recent = recent_touched_files(git_repo, n=5)
+    assert recent[:2] == ["src/a.py", "src/b.py"]
+    assert not any(p.startswith(".ai-context") for p in recent)
+    assert recent_touched_files(git_repo, n=2) == ["src/a.py", "src/b.py"]
+
+    (git_repo / "src" / "bin.py").write_bytes(b"def x(): pass\x00")
+    (git_repo / "src" / "huge.py").write_text("def big():\n    pass\n" * (MAX_FILE_BYTES // 10), encoding="utf-8")
+    assert build_hot_symbols_snippet(git_repo, ["src/bin.py", "src/huge.py", "../outside.py"]) == ""
+
+    clipped = build_hot_symbols_snippet(git_repo, ["src/a.py", "src/b.py"], max_chars=45)
+    assert len(clipped) <= 45
+    assert clipped.endswith("\n...")
+    assert "def fn_a() -> int [L1-2]" in clipped
+    assert "src/b.py:" not in clipped

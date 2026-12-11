@@ -125,6 +125,27 @@ def commits_since(cwd: Path, sha: str | None, fallback_n: int = 5) -> list[Commi
     return _parse_log(out)
 
 
+def recent_touched_files(cwd: Path, n: int = 5) -> list[str]:
+    """Deduplicated repo-relative POSIX paths touched in the last ``n`` commits (excluding ``.ai-context/``)."""
+    if not head_sha(cwd):
+        return []
+    try:
+        out = _git(
+            ["log", "-n", str(max(1, n)), "--name-only", "--pretty=format:", "--", ".", f":(exclude){CONTEXT_DIR}/"],
+            cwd,
+        )
+    except GitError:
+        return []
+    seen: set[str] = set()
+    touched: list[str] = []
+    for raw in out.splitlines():
+        path = raw.strip().replace("\\", "/")
+        if path and path not in seen:
+            seen.add(path)
+            touched.append(path)
+    return touched
+
+
 def changed_files(cwd: Path, *, exclude_auto_state: bool = True) -> list[FileChange]:
     """Staged, unstaged and untracked changes from porcelain v1 (-z parsing).
 
