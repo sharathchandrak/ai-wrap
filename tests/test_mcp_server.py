@@ -520,3 +520,48 @@ def test_mcp_cache_lookup_includes_match_type_and_model(tmp_path: Path, monkeypa
     assert res["result"]["isError"] is False
     payload = json.loads(res["result"]["content"][0]["text"])
     assert payload["match_type"] == "exact" and payload["model"] == "nomic-embed-text:latest"
+
+
+def test_mcp_cache_store_related_files_and_lookup_soft_stale(git_repo: Path) -> None:
+    from aiorch.config import save_local_runtime
+
+    save_local_runtime(embed_backend="disabled")
+    init_context(git_repo, name="mcp-cache")
+    (git_repo / "other.py").write_text("x = 1\n", encoding="utf-8")
+    run_git(git_repo, "add", ".")
+    run_git(git_repo, "commit", "-m", "baseline")
+
+    server = build_server(git_repo)
+    stored = _call(
+        server,
+        "cache_store",
+        {"question": "What does app.py print?", "answer": "hello", "related_files": ["app.py"]},
+    )
+    assert stored["result"]["isError"] is False
+    assert json.loads(stored["result"]["content"][0]["text"])["related_files"] == ["app.py"]
+
+    (git_repo / "other.py").write_text("x = 2\n", encoding="utf-8")
+    run_git(git_repo, "add", "other.py")
+    run_git(git_repo, "commit", "-m", "unrelated change")
+
+    fresh = json.loads(
+        _call(server, "cache_lookup", {"question": "What does app.py print?"})["result"]["content"][0]["text"]
+    )
+    assert fresh["hit"] is True and fresh["stale"] is False and fresh["related_files"] == ["app.py"]
+
+    (git_repo / "app.py").write_text("print('v2')\n", encoding="utf-8")
+    stale = json.loads(
+        _call(server, "cache_lookup", {"question": "What does app.py print?"})["result"]["content"][0]["text"]
+    )
+    assert stale["hit"] is True
+    assert stale["stale"] is True
+    assert stale["stale_reason"] == "related_files_changed"
+    assert stale["changed_files"] == ["app.py"]
+    assert "app.py" in stale["stale_hint"]
+
+    miss = json.loads(
+        _call(server, "cache_lookup", {"question": "What does app.py print?", "include_stale": False})["result"][
+            "content"
+        ][0]["text"]
+    )
+    assert miss["hit"] is False

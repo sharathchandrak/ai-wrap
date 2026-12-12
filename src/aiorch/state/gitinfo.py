@@ -146,6 +146,17 @@ def recent_touched_files(cwd: Path, n: int = 5) -> list[str]:
     return touched
 
 
+def changed_files_between(cwd: Path, from_sha: str, to_sha: str = "HEAD") -> set[str] | None:
+    """Return normalized paths changed between two git refs, or ``None`` when unavailable."""
+    if not from_sha or not to_sha:
+        return None
+    try:
+        out = _git(["diff", "--name-only", from_sha, to_sha], cwd)
+    except GitError:
+        return None
+    return {line.strip().replace("\\", "/") for line in out.splitlines() if line.strip()}
+
+
 def changed_files(cwd: Path, *, exclude_auto_state: bool = True) -> list[FileChange]:
     """Staged, unstaged and untracked changes from porcelain v1 (-z parsing).
 

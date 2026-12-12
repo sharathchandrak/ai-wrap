@@ -12,6 +12,7 @@ from pathlib import Path
 
 from aiorch.cache.semantic import DEFAULT_CACHE_THRESHOLD, lookup_qa, store_qa
 from aiorch.compress.diff_compressor import run_diff_compression
+from aiorch.compress.filtering import normalize_related_files
 from aiorch.compress.log_compressor import run_log_compression
 from aiorch.compress.service import render_compression_output
 from aiorch.config import VALID_PRESETS, atomic_write_text, set_global_preset
@@ -230,7 +231,8 @@ def _cache_lookup(root: Path, args: dict) -> str:
         raise ValueError("'question' is required")
     threshold = float(args.get("threshold", DEFAULT_CACHE_THRESHOLD))
     namespace = str(args.get("namespace", "repo-qa") or "repo-qa")
-    match = lookup_qa(root, question, threshold=threshold, namespace=namespace)
+    include_stale = bool(args.get("include_stale", True))
+    match = lookup_qa(root, question, threshold=threshold, namespace=namespace, include_stale=include_stale)
     if match is None:
         return json.dumps({"hit": False})
     return json.dumps(
@@ -244,6 +246,11 @@ def _cache_lookup(root: Path, args: dict) -> str:
             "hits": match.hits,
             "match_type": match.match_type,
             "model": match.model,
+            "related_files": match.related_files,
+            "stale": match.stale,
+            "stale_reason": match.stale_reason,
+            "changed_files": match.changed_files,
+            "stale_hint": match.stale_hint,
         },
         indent=2,
     )
@@ -253,8 +260,13 @@ def _cache_store(root: Path, args: dict) -> str:
     question = str(args.get("question", "")).strip()
     answer = str(args.get("answer", "")).strip()
     namespace = str(args.get("namespace", "repo-qa") or "repo-qa")
-    row_id = store_qa(root, question, answer, namespace=namespace)
-    return json.dumps({"stored_id": row_id, "namespace": namespace})
+    raw_files = args.get("related_files")
+    if raw_files is not None and not isinstance(raw_files, list):
+        raise ValueError("related_files must be a list of strings")
+    rel_list = [str(item) for item in raw_files] if raw_files is not None else None
+    norm_files = normalize_related_files(root, rel_list)
+    row_id = store_qa(root, question, answer, namespace=namespace, related_files=rel_list)
+    return json.dumps({"stored_id": row_id, "namespace": namespace, "related_files": norm_files})
 
 
 def _read_app_html() -> str:
@@ -607,6 +619,13 @@ def build_server(root: Path) -> McpServer:
                         "question": {"type": "string"},
                         "threshold": {"type": "number", "default": DEFAULT_CACHE_THRESHOLD},
                         "namespace": {"type": "string", "default": "repo-qa"},
+                        "include_stale": {
+                            "type": "boolean",
+                            "default": True,
+                            "description": (
+                                "Return soft-stale matches with verification hints when no fresh match exists."
+                            ),
+                        },
                     },
                     "required": ["question"],
                 }
@@ -616,7 +635,7 @@ def build_server(root: Path) -> McpServer:
         ),
         "cache_store": ToolDef(
             "cache_store",
-            "Store a verified repo Q&A pair in the local Ollama embedding cache for the current HEAD.",
+            "Store a verified repo Q&A pair in the local Ollama embedding cache (optionally scoped to related_files).",
             _with_path_schema(
                 {
                     "type": "object",
@@ -624,6 +643,13 @@ def build_server(root: Path) -> McpServer:
                         "question": {"type": "string"},
                         "answer": {"type": "string"},
                         "namespace": {"type": "string", "default": "repo-qa"},
+                        "related_files": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": (
+                                "Optional repo-relative file paths this answer depends on (survives unrelated commits)."
+                            ),
+                        },
                     },
                     "required": ["question", "answer"],
                 }

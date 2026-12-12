@@ -504,6 +504,55 @@ def test_corrupted_nul_byte_path_in_warm_context_fails_open(tmp_path: Path) -> N
     assert _dirty_stats(tmp_path, [("??", "bad\x00.py")]) == []
 
 
+def test_session_start_no_false_stale_after_state_only_commit_and_empty_warm_suppressed(git_repo: Path) -> None:
+    from aiorch.state.store import init_context, load_state, save_state
+    from aiorch.state.warm_context import warm_context_path
+
+    (git_repo / "app.py").write_text("def greet() -> str:\n    return 'hi'\n", encoding="utf-8")
+    run_git(git_repo, "add", "app.py")
+    run_git(git_repo, "commit", "-m", "add app")
+    init_context(git_repo)
+    run_git(git_repo, "add", ".ai-context", ".gitignore")
+    run_git(git_repo, "commit", "-m", "commit context")
+
+    # Simulate D9 `.ai-context/`-only commit: SESSION_STATE.json lags while warm_context.json is at HEAD
+    state = load_state(git_repo)
+    old_sha = state.head_sha
+    assert old_sha
+    state.current_objective = "D9 test"
+    save_state(git_repo, state, trigger="update")
+    run_git(git_repo, "add", ".ai-context")
+    run_git(git_repo, "commit", "-m", "chore: context-only commit")
+    # Refresh warm_context to actual HEAD while SESSION_STATE.json still holds old_sha
+    assert handle_stop({"cwd": str(git_repo)}, fmt="antigravity") == {}
+
+    out = handle_session_start({"cwd": str(git_repo)}, fmt="antigravity")
+    msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "stale warm snapshot" not in msg.lower()
+    assert "def greet() -> str [L1-2]" in msg
+
+    # Empty warm snapshot must never emit a bare stale warning banner
+    warm = warm_context_path(git_repo)
+    warm.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "head_sha": "0" * 40,
+                "dirty_hash": "abc",
+                "dirty_files": [],
+                "hot_symbols": "",
+                "diff_skeleton": "",
+                "cached_qa_topics": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    out2 = handle_session_start({"cwd": str(git_repo)}, fmt="antigravity")
+    msg2 = out2["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "stale warm snapshot" not in msg2.lower()
+    assert "Warm mid-feature context:" not in msg2
+
+
 # --------------------------------------------------------------------------- Cycle 2 Task 3: PreToolUse shell guard
 
 

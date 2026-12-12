@@ -8,7 +8,7 @@ import re
 import stat
 from pathlib import Path
 
-from aiorch.compress.filtering import scrub_secrets
+from aiorch.compress.filtering import read_git_head_sha, scrub_secrets
 from aiorch.state import gitinfo
 from aiorch.state.store import StateError, handoff_path, load_state
 from aiorch.state.warm_context import format_warm_block, warm_context_path
@@ -122,7 +122,8 @@ def _warm_entry_drifted(root: Path, item: object) -> bool:
 
 
 def _warm_dirty_stale(root: Path, state, warm: dict) -> bool:
-    if str(warm.get("head_sha") or "") != str(state.head_sha or ""):
+    expected_sha = read_git_head_sha(root) or str(state.head_sha or "")
+    if str(warm.get("head_sha") or "") != expected_sha:
         return True
     dirty_files = warm.get("dirty_files")
     if not isinstance(dirty_files, list):

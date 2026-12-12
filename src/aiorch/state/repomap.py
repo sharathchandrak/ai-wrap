@@ -21,6 +21,14 @@ MIN_BUDGET_TOKENS = 200
 MAX_BUDGET_TOKENS = 8000
 MAX_FILE_BYTES = 262_144
 _MAX_CLASS_METHODS = 15
+_SIG_CLIP_DETAIL = 110
+_SIG_CLIP_OVERVIEW = 64
+_OVERVIEW_FILE_THRESHOLD = 8
+_HOT_FILE_MAX_LINES = 4
+_HOT_CLASS_METHODS = 2
+_NORMAL_FILE_MAX_LINES = 2
+_NORMAL_CLASS_METHODS = 1
+_DETAIL_FILE_MAX_LINES = 24
 
 _SKIP_DIRS = frozenset(
     {
@@ -48,6 +56,7 @@ _JS_SIG_RE = re.compile(
     r"(?:(async\s+function|function)\s+\w+|(class|interface|type|enum)\s+\w+|(?:const|let)\s+\w+\s*=\s*(?:async\s*)?\([^)]*\)\s*=>)"
 )
 _GO_SIG_RE = re.compile(r"^\s*(func\s+(?:\([^)]+\)\s*)?\w+[^\{]*|type\s+\w+\s+(?:struct|interface))")
+_GO_PUBLIC_RE = re.compile(r"^(?:func\s+(?:\([^)]+\)\s*)?|type\s+)[A-Z]")
 _RUST_SIG_RE = re.compile(
     r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:async\s+)?fn\s+\w+[^\{;]*|(?:struct|enum|trait)\s+\w+|impl(?:<[^>]+>)?\s+[^\{]+)"
 )
@@ -119,7 +128,8 @@ def _list_candidate_files(root: Path, prefix: str | None) -> list[str]:
     return candidates
 
 
-def _is_test_file(rel: str) -> bool:
+def is_test_path(rel: str) -> bool:
+    """Return True if ``rel`` looks like a test file."""
     name = PurePosixPath(rel).name
     return (
         rel.startswith(("tests/", "test/", "__tests__/"))
@@ -129,6 +139,9 @@ def _is_test_file(rel: str) -> bool:
         or ".test." in name
         or ".spec." in name
     )
+
+
+_is_test_file = is_test_path
 
 
 def _rank_key(rel: str, working_set: set[str], dirty_paths: set[str], recent_paths: set[str]) -> tuple[int, str]:
@@ -158,71 +171,139 @@ def _line_suffix(node: ast.AST) -> str:
     return f" [L{start}]"
 
 
-def _format_py_func(node: ast.FunctionDef | ast.AsyncFunctionDef, indent: str = "") -> str:
+def _format_py_func(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    indent: str = "",
+    *,
+    sig_clip: int = _SIG_CLIP_DETAIL,
+) -> str:
     prefix = "async def " if isinstance(node, ast.AsyncFunctionDef) else "def "
     args_src = ast.unparse(node.args)
     ret_src = f" -> {ast.unparse(node.returns)}" if node.returns is not None else ""
-    sig = _clip(f"{prefix}{node.name}({args_src}){ret_src}", 110)
+    sig = _clip(f"{prefix}{node.name}({args_src}){ret_src}", sig_clip)
     return f"{indent}{sig}{_line_suffix(node)}"
 
 
-def _format_py_class(node: ast.ClassDef) -> list[str]:
+def _format_py_class(
+    node: ast.ClassDef,
+    *,
+    max_class_methods: int = _MAX_CLASS_METHODS,
+    sig_clip: int = _SIG_CLIP_DETAIL,
+) -> list[str]:
     bases = ", ".join(ast.unparse(b) for b in node.bases)
-    header_sig = _clip(f"class {node.name}({bases})" if bases else f"class {node.name}", 110)
+    header_sig = _clip(f"class {node.name}({bases})" if bases else f"class {node.name}", sig_clip)
     lines = [f"{header_sig}{_line_suffix(node)}"]
     methods = [
         child
         for child in node.body
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and (not child.name.startswith("__") or child.name in _KEPT_DUNDERS)
+        and (not child.name.startswith("_") or child.name in _KEPT_DUNDERS)
     ]
-    for m in methods[:_MAX_CLASS_METHODS]:
-        lines.append(_format_py_func(m, indent="  "))
-    if len(methods) > _MAX_CLASS_METHODS:
-        lines.append(f"  ... (+{len(methods) - _MAX_CLASS_METHODS} methods)")
+    for m in methods[:max_class_methods]:
+        lines.append(_format_py_func(m, indent="  ", sig_clip=sig_clip))
+    if len(methods) > max_class_methods:
+        lines.append(f"  ... (+{len(methods) - max_class_methods} methods)")
     return lines
 
 
-def _extract_python(source: str) -> list[str]:
+def _extract_python_split(
+    source: str,
+    *,
+    max_class_methods: int = _MAX_CLASS_METHODS,
+    sig_clip: int = _SIG_CLIP_DETAIL,
+) -> tuple[list[str], list[str]]:
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
-        return []
-    symbols: list[str] = []
+        return [], []
+    public: list[str] = []
+    private: list[str] = []
     for node in tree.body:
         if isinstance(node, ast.ClassDef):
-            symbols.extend(_format_py_class(node))
+            formatted = _format_py_class(node, max_class_methods=max_class_methods, sig_clip=sig_clip)
+            (private if node.name.startswith("_") else public).extend(formatted)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            symbols.append(_format_py_func(node))
-    return symbols
+            formatted_fn = _format_py_func(node, sig_clip=sig_clip)
+            (private if node.name.startswith("_") else public).append(formatted_fn)
+    return public, private
 
 
-def _extract_regex(source: str, pattern: re.Pattern[str]) -> list[str]:
-    symbols: list[str] = []
+def _is_public_regex_symbol(suffix: str, cleaned: str) -> bool:
+    if suffix == ".go":
+        return bool(_GO_PUBLIC_RE.match(cleaned))
+    if suffix == ".rs":
+        return cleaned.startswith(("pub ", "pub(", "impl ", "impl<"))
+    return cleaned.startswith("export ")
+
+
+def _extract_regex_split(
+    source: str,
+    pattern: re.Pattern[str],
+    suffix: str,
+    *,
+    sig_clip: int = _SIG_CLIP_DETAIL,
+) -> tuple[list[str], list[str]]:
+    public: list[str] = []
+    private: list[str] = []
     for lineno, raw_line in enumerate(source.splitlines(), start=1):
         if not pattern.match(raw_line):
             continue
         cleaned = raw_line.split("{", 1)[0].strip().rstrip(";")
-        if cleaned:
-            symbols.append(f"{_clip(cleaned, 110)} [L{lineno}]")
-    return symbols
+        if not cleaned:
+            continue
+        formatted = f"{_clip(cleaned, sig_clip)} [L{lineno}]"
+        target = public if _is_public_regex_symbol(suffix, cleaned) else private
+        target.append(formatted)
+    return public, private
 
 
-def _extract_symbols(path: Path) -> list[str]:
+def _extract_symbols_split(
+    path: Path,
+    *,
+    max_class_methods: int = _MAX_CLASS_METHODS,
+    sig_clip: int = _SIG_CLIP_DETAIL,
+) -> tuple[list[str], list[str]]:
     try:
         source = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return []
+        return [], []
     if "\x00" in source:
-        return []
+        return [], []
     suffix = path.suffix.lower()
     if suffix == ".py":
-        return _extract_python(source)
+        return _extract_python_split(source, max_class_methods=max_class_methods, sig_clip=sig_clip)
     if suffix == ".go":
-        return _extract_regex(source, _GO_SIG_RE)
+        return _extract_regex_split(source, _GO_SIG_RE, suffix, sig_clip=sig_clip)
     if suffix == ".rs":
-        return _extract_regex(source, _RUST_SIG_RE)
-    return _extract_regex(source, _JS_SIG_RE)
+        return _extract_regex_split(source, _RUST_SIG_RE, suffix, sig_clip=sig_clip)
+    return _extract_regex_split(source, _JS_SIG_RE, suffix, sig_clip=sig_clip)
+
+
+def _extract_symbols(
+    path: Path,
+    *,
+    max_class_methods: int = _MAX_CLASS_METHODS,
+    sig_clip: int = _SIG_CLIP_DETAIL,
+) -> list[str]:
+    public, private = _extract_symbols_split(path, max_class_methods=max_class_methods, sig_clip=sig_clip)
+    return public or private
+
+
+def _format_capped_file_block(
+    rel: str,
+    path: Path,
+    *,
+    max_lines: int,
+    max_class_methods: int,
+    sig_clip: int,
+) -> str | None:
+    symbols = _extract_symbols(path, max_class_methods=max_class_methods, sig_clip=sig_clip)
+    if not symbols:
+        return None
+    shown = symbols[:max_lines]
+    extra = len(symbols) - len(shown)
+    header = f"{rel}:  # +{extra} more" if extra > 0 else f"{rel}:"
+    return "\n".join([header, *(f"  {s}" for s in shown)])
 
 
 def _working_set_paths(root: Path) -> set[str]:
@@ -254,11 +335,26 @@ def build_repo_map(
         key=lambda p: _rank_key(p, working_set, dirty_paths, recent_paths),
     )
 
+    detail_mode = len(candidates) <= _OVERVIEW_FILE_THRESHOLD
+    non_test_dirty = {p for p in dirty_paths if not is_test_path(p)}
+    hot_set = working_set | (non_test_dirty if len(non_test_dirty) <= 4 else set())
     entries: list[tuple[str, str]] = []
     for rel in candidates:
-        symbols = _extract_symbols(resolved / rel)
-        if symbols:
-            entries.append((rel, "\n".join([f"{rel}:", *(f"  {s}" for s in symbols)])))
+        if detail_mode:
+            max_lines, max_methods, sig_clip = _DETAIL_FILE_MAX_LINES, _MAX_CLASS_METHODS, _SIG_CLIP_DETAIL
+        elif rel in hot_set:
+            max_lines, max_methods, sig_clip = _HOT_FILE_MAX_LINES, _HOT_CLASS_METHODS, _SIG_CLIP_OVERVIEW
+        else:
+            max_lines, max_methods, sig_clip = _NORMAL_FILE_MAX_LINES, _NORMAL_CLASS_METHODS, _SIG_CLIP_OVERVIEW
+        block = _format_capped_file_block(
+            rel,
+            resolved / rel,
+            max_lines=max_lines,
+            max_class_methods=max_methods,
+            sig_clip=sig_clip,
+        )
+        if block is not None:
+            entries.append((rel, block))
 
     total = len(entries)
     prefix_note = f" (prefix: {prefix})" if prefix else ""
@@ -337,6 +433,7 @@ def build_hot_symbols_snippet(root: Path, rel_paths: Sequence[str], *, max_chars
     seen: set[str] = set()
     lines: list[str] = []
     used_chars = 0
+    max_lines = 6 if len(rel_paths) > 1 else 12
     for raw_path in rel_paths:
         rel = normalize_path(raw_path, case_fold=False)
         if not rel or rel in seen:
@@ -345,10 +442,13 @@ def build_hot_symbols_snippet(root: Path, rel_paths: Sequence[str], *, max_chars
         full = _eligible_snippet_file(resolved, rel)
         if full is None:
             continue
-        symbols = _extract_symbols(full)
+        symbols = _extract_symbols(full, max_class_methods=3, sig_clip=80)
         if not symbols:
             continue
-        block_lines = [f"{rel}:", *(f"  {s}" for s in symbols)]
+        shown = symbols[:max_lines]
+        extra = len(symbols) - len(shown)
+        header = f"{rel}:  # +{extra} more" if extra > 0 else f"{rel}:"
+        block_lines = [header, *(f"  {s}" for s in shown)]
         block_len = sum(len(line) for line in block_lines) + len(block_lines) - 1
         used_chars += (1 if lines else 0) + block_len
         lines.extend(block_lines)

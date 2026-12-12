@@ -85,14 +85,20 @@ def test_semantic_cache_hit_miss_sha_invalidation_and_roi(git_repo: Path) -> Non
     assert roi["cache_tokens_saved"] > 0
     assert daily_savings(git_repo)[0]["cache_hits"] == 1
 
-    # Commit invalidates old HEAD SHA entries automatically
+    # Commit advances HEAD: unscoped entry becomes soft-stale by default and misses when include_stale=False
     (git_repo / "app.py").write_text("print('v2')\n", encoding="utf-8")
     run_git(git_repo, "add", "app.py")
     run_git(git_repo, "commit", "-m", "chore: advance head")
-    assert lookup_qa(git_repo, "Explain auth flow", threshold=0.9, client=client) is None
+    soft = lookup_qa(git_repo, "Explain auth flow", threshold=0.9, client=client)
+    assert soft is not None
+    assert soft.stale is True
+    assert soft.stale_reason == "head_changed"
+    assert soft.stale_hint
+    assert lookup_qa(git_repo, "Explain auth flow", threshold=0.9, include_stale=False, client=client) is None
 
     stats = cache_stats(git_repo)
-    assert stats["entries"] == 1 and stats["total_hits"] == 1
+    assert stats["entries"] == 1 and stats["total_hits"] == 2
+    assert stats["stale_entries"] == 1 and stats["fresh_entries"] == 0
     assert clear_cache(git_repo) == 1
     assert cache_stats(git_repo)["entries"] == 0
     client.close()
@@ -195,11 +201,11 @@ def test_v1_to_v2_migration_branch_coverage_and_rollback(tmp_path: Path, monkeyp
     assert ("nomic-embed-text:latest", "nomic") in parts
     assert ("mxbai-embed-large:latest", "legacy_nomic") in parts
 
-    # Idempotency check on already-v2 DB
+    # Idempotency check on already-v3 DB
     with sqlite3.connect(p) as conn:
         conn.row_factory = sqlite3.Row
         semmod._migrate_cache_schema(conn)
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
 
     # Failure during migration rolls back user_version
     def boom(_conn: sqlite3.Connection) -> None:
@@ -364,3 +370,118 @@ def test_split_embed_no_token_leak_and_openai_compat_partition_alignment(
     assert seen_inputs[0] == ("nomic-embed-text-v1.5.gguf", "search_document: How does proxy bind?")
     assert seen_inputs[1] == ("nomic-embed-text-v1.5.gguf", "search_query: proxy binding details?")
     assert clear_cache(git_repo, model="nomic-embed-text-v1.5.gguf") == 1
+
+
+def test_v2_to_v3_migration_and_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(semmod, "_INITIALIZED_CACHE_DBS", set())
+    p = cache_db_path(tmp_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    blob = array.array("f", [1.0, 0.0]).tobytes()
+    with sqlite3.connect(p) as conn:
+        conn.execute(
+            "CREATE TABLE qa_cache (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,"
+            " head_sha TEXT NOT NULL DEFAULT '', namespace TEXT NOT NULL DEFAULT 'repo-qa',"
+            " question TEXT NOT NULL, answer TEXT NOT NULL, model TEXT NOT NULL,"
+            " dim INTEGER NOT NULL, prefix_scheme TEXT NOT NULL DEFAULT '',"
+            " embedding BLOB NOT NULL, tokens_est INTEGER NOT NULL DEFAULT 0,"
+            " hits INTEGER NOT NULL DEFAULT 0)"
+        )
+        conn.execute(
+            "INSERT INTO qa_cache (ts, head_sha, namespace, question, answer, model, dim, prefix_scheme, embedding)"
+            " VALUES ('t1', '', 'repo-qa', 'Q', 'A', 'nomic-embed-text:latest', 2, 'nomic', ?)",
+            (blob,),
+        )
+        conn.execute("PRAGMA user_version = 2")
+
+    stats = cache_stats(tmp_path)
+    assert stats["entries"] == 1 and stats["scoped_entries"] == 0
+    with sqlite3.connect(p) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(qa_cache)").fetchall()}
+        assert {"related_files", "file_hashes"} <= cols
+
+    def boom(_conn: sqlite3.Connection) -> None:
+        raise RuntimeError("v3 migration boom")
+
+    with sqlite3.connect(p) as conn:
+        conn.execute("PRAGMA user_version = 2")
+    monkeypatch.setattr(semmod, "_INITIALIZED_CACHE_DBS", set())
+    monkeypatch.setattr(semmod, "_migrate_cache_schema", boom)
+    with pytest.raises(RuntimeError, match="v3 migration boom"):
+        with semmod._connect_cache(tmp_path):
+            pass
+    with sqlite3.connect(p) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+
+
+def test_file_scoped_qa_durability_soft_stale_pruning_and_cli(git_repo: Path) -> None:
+    save_local_runtime(embed_backend="disabled")
+    init_context(git_repo)
+    (git_repo / "src").mkdir()
+    (git_repo / "src" / "core.py").write_text("def core() -> int:\n    return 1\n", encoding="utf-8")
+    (git_repo / "src" / "other.py").write_text("def other() -> int:\n    return 2\n", encoding="utf-8")
+    run_git(git_repo, "add", ".")
+    run_git(git_repo, "commit", "-m", "add core and other")
+
+    # Store via CLI --file with path traversal attempt stripped safely; also verify <dir> and missing file handling
+    res_store = CliRunner().invoke(
+        app,
+        [
+            "cache",
+            "store",
+            "What does core return?",
+            "core() returns [1]",
+            "--path",
+            str(git_repo),
+            "--file",
+            "src/core.py",
+            "--file",
+            "../outside.py",
+        ],
+    )
+    assert res_store.exit_code == 0, res_store.output
+    store_qa(git_repo, "What is in src dir?", "core and other", related_files=["src"])
+    store_qa(git_repo, "Unscoped question?", "Old answer")
+
+    # Unrelated commit advances HEAD -> scoped src/core.py entry stays FRESH, unscoped becomes soft-stale!
+    (git_repo / "src" / "other.py").write_text("def other() -> int:\n    return 3\n", encoding="utf-8")
+    run_git(git_repo, "add", "src/other.py")
+    run_git(git_repo, "commit", "-m", "touch other only")
+
+    fresh = lookup_qa(git_repo, "What does core return?", include_stale=False)
+    assert fresh is not None and fresh.stale is False and fresh.related_files == ["src/core.py"]
+
+    dir_stale = lookup_qa(git_repo, "What is in src dir?")
+    assert dir_stale is not None and dir_stale.stale is True and dir_stale.changed_files == ["src"]
+
+    # Fresh entry takes precedence over stale entry for same normalized question
+    store_qa(git_repo, "Unscoped question?", "New answer")
+    latest = lookup_qa(git_repo, "Unscoped question?")
+    assert latest is not None and latest.answer == "New answer" and latest.stale is False
+
+    # Backdate a fresh file-scoped entry >20 days and verify store_qa pruning preserves it while deleting stale >14d
+    with semmod._connect_cache(git_repo) as conn:
+        old_ts = (datetime.now(UTC) - timedelta(days=20)).isoformat()
+        conn.execute("UPDATE qa_cache SET ts = ? WHERE question = ?", (old_ts, "What does core return?"))
+        conn.execute("UPDATE qa_cache SET ts = ? WHERE answer = ?", (old_ts, "Old answer"))
+    store_qa(git_repo, "Trigger prune?", "ok")
+    assert lookup_qa(git_repo, "What does core return?", include_stale=False) is not None
+    assert lookup_qa(git_repo, "Unscoped question?", include_stale=False) is not None
+    with semmod._connect_cache(git_repo) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM qa_cache WHERE answer = 'Old answer'").fetchone()[0] == 0
+
+    # Uncommitted edit to src/core.py makes its scoped entry soft-stale immediately
+    (git_repo / "src" / "core.py").write_text("def core() -> int:\n    return 99\n", encoding="utf-8")
+    cli_hit = CliRunner().invoke(app, ["cache", "lookup", "What does core return?", "--path", str(git_repo)])
+    assert cli_hit.exit_code == 0, cli_hit.output
+    assert "STALE:" in cli_hit.output and "src/core.py" in cli_hit.output and "core() returns [1]" in cli_hit.output
+
+    cli_fresh_only = CliRunner().invoke(
+        app, ["cache", "lookup", "What does core return?", "--path", str(git_repo), "--fresh-only"]
+    )
+    assert cli_fresh_only.exit_code == 1
+
+    # clear_cache(stale_only=True) deletes only stale entries and preserves fresh ones
+    removed = clear_cache(git_repo, stale_only=True)
+    assert removed >= 2
+    assert cache_stats(git_repo)["stale_entries"] == 0

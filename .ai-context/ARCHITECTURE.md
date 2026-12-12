@@ -30,14 +30,14 @@ ai-wrap/
 │   ├── status.py                  # Shared status/ROI aggregation for MCP get_status & /api/status
 │   ├── state/                     # .ai-context/ schema, gitinfo (D9), store, brief, tier0, repomap, warm_context, ide_sync
 │   ├── compress/                  # Deterministic-first offload (see pipeline below)
-│   │   ├── filtering.py           #   pure-stdlib: noise/secret filter, scrub_secrets, strip_ansi, normalize_path, truncate_log, shared_context_root
+│   │   ├── filtering.py           #   pure-stdlib: noise/secret filter, scrub_secrets, strip_ansi, normalize_path, truncate_log, shared_context_root, read_git_head_sha, hash_repo_file
 │   │   ├── captures.py            #   pure-stdlib bounded (500KB) scrubbed raw-capture store under .ai-context/local/logs/captures/
 │   │   ├── shell_runner.py        #   pure-stdlib <50ms `ai-wrap run -- <cmd>` wrapper + SQLite v3 telemetry (`kind="shell"`)
 │   │   ├── skeleton.py            #   deterministic diff/log skeletons (failure-anchor clusters, volatile template folding, line-range labels)
 │   │   ├── fidelity.py            #   deterministic overlay validators (path grounding, error signatures, polarity)
 │   │   ├── schemas.py / service.py#   Pydantic overlay schemas, budget trim, CompressionOutcome + run_hybrid_overlay
 │   │   └── backend.py / ollama_client.py / *_compressor.py  # LocalRuntime protocol, OllamaClient, OpenAICompatBackend
-│   ├── cache/                     # Zero-dep SQLite Q&A cache (schema v2: model/dim/prefix partitioned, offline exact match)
+│   ├── cache/                     # Zero-dep SQLite Q&A cache (schema v3: durable related_files hashing, soft-stale hints, model/dim/prefix partitioned)
 │   ├── telemetry/                 # SQLite WAL (schema v3): repo request_log/compression_runs/savings_daily + cloud-only global quotas; usage.py, history.py
 │   ├── mcp/                       # Zero-dep JSON-RPC 2.0 stdio server (25 tools: 18 model-facing + 7 app-only, 5 resources, 1 prompt) + assets/status_app.html
 │   ├── system/                    # Hardware probe, recommender, doctor, setup, IDE wiring, on-demand 2s models registry (models.py)
@@ -128,6 +128,7 @@ Implementation status: **Phase A3 (Spine A complete)** (`docs/designs/phase-a3-o
 
 - **Lockstep manifests (`1.1.1`):** `pyproject.toml`, `src/aiorch/__init__.py`, `plugins/antigravity/plugin.json`, `src/aiorch/plugins/antigravity/plugin.json`, `extensions/vscode/package.json`, `ui/mcp-app/package.json`, `ui/mcp-app/src/app.ts`, and rebuilt `src/aiorch/mcp/assets/status_app.html`. See `docs/ROADMAP.md` for upcoming tracks.
 - **Worktree-shared vs per-worktree `.ai-context/local/` (`Cycle 3`):** Pure-stdlib zero-subprocess `shared_context_root()` in `compress/filtering.py` inspects `.git` (`gitdir:` + `commondir` -> parent `.git`) so linked git worktrees share the main repo's `telemetry.db` and `semantic_cache.db` (`telemetry/db.py`, `cache/semantic.py`, `compress/shell_runner.py`, `hooks._read_last_verification`, `warm_context._read_cached_qa_topics`) while keeping `warm_context.json`, `logs/captures/`, `last_hook.json`, and `state.lock` per worktree (and bailing out safely on submodules, bare repos, and uninitialized mains).
+- **Durable file-scoped Q&A cache, anti-starvation repomap & clean-HEAD warm context (`Cycle 4`):** `cache/semantic.py` bumps `semantic_cache.db` to schema v3 (`related_files`, `file_hashes`) with pure-stdlib SHA-256 content checks (`filtering.hash_repo_file`, `normalize_related_files`) and `gitinfo.changed_files_between` fallback so file-scoped answers stay fresh across unrelated commits/worktrees and surface soft-stale hints (`stale`, `stale_reason`, `changed_files`, `stale_hint`, `include_stale=False` / `--fresh-only`, `cache store --file` / MCP `related_files`) instead of hard HEAD expiry; `state/repomap.py` prioritizes public symbols (`export`, Go capitalized, Rust `pub`/`impl`, non-`_` Python) and caps per-file symbol lines (expanding `ai-wrap` from `2/92` to `25+/92` files in 1,200 tokens); `state/warm_context.py` falls back to recent 5 commits' touched files (prod before tests) when working tree & working set have no eligible source symbols, evaluates durable Q&A topics, suppresses empty stale banners, and `hooks.py`/`brief.py` use pure-stdlib `filtering.read_git_head_sha()` so D9 `.ai-context/`-only commits never trigger false stale warnings.
 
 ## Conventions
 

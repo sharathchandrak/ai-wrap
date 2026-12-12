@@ -116,6 +116,10 @@ def test_warm_context_skips_rebuild_when_unchanged_and_truncates_cleanly(git_rep
 
 
 def test_save_state_refreshes_warm_hot_symbols_when_working_set_changes_on_clean_tree(git_repo: Path) -> None:
+    (git_repo / "pinned_mod.py").write_text("def pinned_fn() -> str:\n    return 'pinned'\n", encoding="utf-8")
+    run_git(git_repo, "add", "pinned_mod.py")
+    run_git(git_repo, "commit", "-m", "add pinned_mod.py")
+
     (git_repo / "committed_mod.py").write_text("def committed_fn() -> str:\n    return 'ok'\n", encoding="utf-8")
     run_git(git_repo, "add", "committed_mod.py")
     run_git(git_repo, "commit", "-m", "add committed_mod.py")
@@ -127,14 +131,45 @@ def test_save_state_refreshes_warm_hot_symbols_when_working_set_changes_on_clean
     state = load_state(git_repo)
     save_state(git_repo, state, trigger="update")
     initial_warm = json.loads(warm_context_path(git_repo).read_text(encoding="utf-8"))
-    assert initial_warm["hot_symbols"] == ""
+    assert "committed_mod.py:" in initial_warm["hot_symbols"]
+    assert "def committed_fn() -> str [L1-2]" in initial_warm["hot_symbols"]
 
-    # Clean/unchanged working tree, only active_working_set changed -> save_state must force-rebuild warm_context.json
-    state.active_working_set = [WorkingSetEntry(path="committed_mod.py", purpose="focus")]
+    # Explicit active_working_set overrides clean-HEAD fallback to prioritize pinned_mod.py
+    state.active_working_set = [WorkingSetEntry(path="pinned_mod.py", purpose="focus")]
     save_state(git_repo, state, trigger="update")
     updated_warm = json.loads(warm_context_path(git_repo).read_text(encoding="utf-8"))
-    assert "committed_mod.py:" in updated_warm["hot_symbols"]
-    assert "def committed_fn() -> str [L1-2]" in updated_warm["hot_symbols"]
+    assert "pinned_mod.py:" in updated_warm["hot_symbols"]
+    assert "def pinned_fn() -> str [L1-2]" in updated_warm["hot_symbols"]
+
+
+def test_warm_context_clean_head_prefers_prod_over_tests_and_keeps_durable_qa_topics(git_repo: Path) -> None:
+    from aiorch.config import save_local_runtime
+
+    save_local_runtime(embed_backend="disabled")
+    init_context(git_repo)
+    (git_repo / "src").mkdir()
+    (git_repo / "tests").mkdir()
+    (git_repo / "src" / "prod.py").write_text("def prod_entry() -> int:\n    return 1\n", encoding="utf-8")
+    (git_repo / "tests" / "test_prod.py").write_text(
+        "def test_prod_entry() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    run_git(git_repo, "add", ".")
+    run_git(git_repo, "commit", "-m", "add prod and test")
+
+    # Store a file-scoped Q&A on src/prod.py, then make an unrelated commit updating tests/test_prod.py last
+    store_qa(git_repo, "What does prod_entry return?", "1", related_files=["src/prod.py"])
+    (git_repo / "tests" / "test_prod.py").write_text(
+        "def test_prod_entry() -> None:\n    assert 1 == 1\n", encoding="utf-8"
+    )
+    run_git(git_repo, "add", "tests/test_prod.py")
+    run_git(git_repo, "commit", "-m", "update test only")
+
+    wpath = refresh_warm_context(git_repo, force=True)
+    assert wpath is not None
+    data = json.loads(wpath.read_text(encoding="utf-8"))
+    assert data["hot_symbols"].index("src/prod.py:") < data["hot_symbols"].index("tests/test_prod.py:")
+    assert any(t["question"] == "What does prod_entry return?" for t in data["cached_qa_topics"])
+    assert format_warm_block({}, stale=True) == ""
 
 
 def test_refresh_warm_context_recomputes_dirty_state_inside_lock(git_repo: Path, monkeypatch) -> None:

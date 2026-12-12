@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from aiorch.compress.filtering import normalize_path, scrub_secrets, shared_context_root
+from aiorch.compress.filtering import normalize_path, read_git_head_sha, scrub_secrets, shared_context_root
 
 _BRIEF_CHAR_CAP = 3200
 _WARM_CHAR_CAP = 2800
@@ -170,7 +170,8 @@ def _dirty_entry_drifted(root: Path, item: object) -> bool:
 
 
 def _warm_is_stale(root: Path, state: dict, warm: dict) -> bool:
-    if str(warm.get("head_sha") or "") != str(state.get("head_sha") or ""):
+    expected_sha = read_git_head_sha(root) or str(state.get("head_sha") or "")
+    if str(warm.get("head_sha") or "") != expected_sha:
         return True
     dirty_files = warm.get("dirty_files")
     if not isinstance(dirty_files, list):
@@ -222,7 +223,7 @@ def _format_warm_section(root: Path, state: dict) -> str:
         sections.append(f"Uncommitted diff skeleton:\n{diff_skeleton}")
     if topic_block := _format_warm_topics(warm.get("cached_qa_topics")):
         sections.append(topic_block)
-    if not sections and not stale:
+    if not sections:
         return ""
     header = "Warm mid-feature context:"
     if stale:

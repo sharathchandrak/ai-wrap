@@ -16,6 +16,7 @@ from pathlib import Path
 from aiorch.compress.diff_compressor import collect_diff
 from aiorch.compress.filtering import (
     filter_and_truncate,
+    hash_repo_file,
     noise_reason,
     normalize_path,
     scrub_secrets,
@@ -26,7 +27,7 @@ from aiorch.compress.service import CompressorInputError
 from aiorch.compress.skeleton import build_diff_skeleton
 from aiorch.config import atomic_write_text, file_lock
 from aiorch.state import gitinfo
-from aiorch.state.repomap import build_hot_symbols_snippet
+from aiorch.state.repomap import build_hot_symbols_snippet, is_test_path
 from aiorch.state.schema import FileChange
 from aiorch.state.store import LOCAL_DIR, STATE_FILE, StateError, context_dir, load_state
 
@@ -86,13 +87,61 @@ def compute_dirty_state(root: Path) -> tuple[str, str, list[dict[str, object]]]:
     return sha, dirty_hash, stats
 
 
+def _is_topic_row_fresh(
+    root: Path,
+    head_sha: str,
+    row_sha: str,
+    raw_related: object,
+    raw_hashes: object,
+    hash_cache: dict[str, str],
+) -> bool:
+    try:
+        related = json.loads(str(raw_related or "[]"))
+        hashes = json.loads(str(raw_hashes or "{}"))
+    except ValueError:
+        related, hashes = [], {}
+    if isinstance(related, list) and related and isinstance(hashes, dict) and hashes:
+        for rel in related:
+            if not isinstance(rel, str) or not rel:
+                continue
+            rec = hashes.get(rel)
+            if rec in ("<dir>", "<oversized>") or not isinstance(rec, str):
+                if not head_sha or row_sha != head_sha:
+                    return False
+                continue
+            cur = hash_cache.get(rel)
+            if cur is None:
+                cur = hash_repo_file(root, rel)
+                hash_cache[rel] = cur
+            if cur != rec:
+                return False
+        return True
+    return bool(head_sha) and row_sha == head_sha
+
+
 def _read_cached_qa_topics(root: Path, head_sha: str, limit: int = 5) -> list[dict[str, object]]:
     db = context_dir(shared_context_root(root)) / LOCAL_DIR / "semantic_cache.db"
-    if not head_sha or not db.is_file():
+    if not db.is_file():
         return []
     conn: sqlite3.Connection | None = None
     try:
         conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=0.3)
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(qa_cache)").fetchall()}
+        if "related_files" in cols and "file_hashes" in cols:
+            rows = conn.execute(
+                "SELECT id, question, head_sha, related_files, file_hashes"
+                " FROM qa_cache ORDER BY hits DESC, id DESC LIMIT 100"
+            ).fetchall()
+            topics: list[dict[str, object]] = []
+            hash_cache: dict[str, str] = {}
+            for row_id, question, row_sha, raw_rel, raw_hashes in rows:
+                if _is_topic_row_fresh(root, head_sha, str(row_sha or ""), raw_rel, raw_hashes, hash_cache):
+                    topics.append({"id": int(row_id), "question": scrub_secrets(str(question))})
+                    if len(topics) >= limit:
+                        break
+            return topics
+        if not head_sha:
+            return []
         rows = conn.execute(
             "SELECT id, question FROM qa_cache WHERE head_sha = ? ORDER BY hits DESC, id DESC LIMIT ?",
             (head_sha, limit),
@@ -161,6 +210,14 @@ def _is_fresh_snapshot(wpath: Path, head_sha: str, dirty_hash: str) -> bool:
     )
 
 
+def _recent_source_paths(root: Path) -> list[str]:
+    if not gitinfo.is_git_repo(root):
+        return []
+    recent = [normalize_path(p, case_fold=False) for p in gitinfo.recent_touched_files(root, n=5)]
+    deduped = list(dict.fromkeys(p for p in recent if p))
+    return sorted(deduped, key=lambda p: 1 if is_test_path(p) else 0)
+
+
 def _ordered_hot_paths(root: Path, stats: list[dict[str, object]]) -> list[str]:
     try:
         state = load_state(root)
@@ -168,7 +225,8 @@ def _ordered_hot_paths(root: Path, stats: list[dict[str, object]]) -> list[str]:
     except StateError:
         ws_paths = []
     dirty_paths = [str(s["path"]) for s in stats if s.get("path")]
-    return list(dict.fromkeys([*ws_paths, *dirty_paths]))
+    ordered = list(dict.fromkeys([*ws_paths, *dirty_paths]))
+    return ordered or _recent_source_paths(root)
 
 
 def refresh_warm_context(root: Path, *, force: bool = False) -> Path | None:
@@ -191,6 +249,8 @@ def refresh_warm_context(root: Path, *, force: bool = False) -> Path | None:
             changes = []
         hot_paths = _ordered_hot_paths(root, stats)
         hot_symbols = scrub_secrets(build_hot_symbols_snippet(root, hot_paths, max_chars=1200))
+        if not hot_symbols:
+            hot_symbols = scrub_secrets(build_hot_symbols_snippet(root, _recent_source_paths(root), max_chars=1200))
         diff_skeleton = _build_dirty_diff_skeleton(root, changes)
         cached_topics = _read_cached_qa_topics(root, head_sha, limit=5)
         payload = {
@@ -248,7 +308,7 @@ def format_warm_block(payload: dict, *, stale: bool = False, max_chars: int = 28
     if topic_lines:
         sections.append("Warm Q&A cache topics:\n" + "\n".join(topic_lines))
 
-    if not sections and not stale:
+    if not sections:
         return ""
     header = "Warm mid-feature context:"
     if stale:

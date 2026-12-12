@@ -25,7 +25,7 @@ Picked up incrementally based on real daily-driver usage (`v1.1.x` / `v1.2` enha
 
 ### Active Dogfooding Enhancement Cycles
 - **Cycle 3 — Worktree-Shared Telemetry & Q&A Cache *(implemented)*:** Pure-stdlib `shared_context_root()` shares `telemetry.db` and `semantic_cache.db` across linked git worktrees while keeping `warm_context.json`, `captures/`, and `last_hook.json` per worktree.
-- **Cycle 4 — Durable File-Scoped Q&A Cache:** Add optional `related_files` scoping / soft-stale hints so stable architectural Q&A survives unrelated commits instead of expiring on every `HEAD` advance.
+- **Cycle 4 — Durable File-Scoped Q&A Cache, Repomap & Clean-HEAD Warm Context *(implemented)*:** Schema v3 `semantic_cache.db` with `related_files` SHA-256 scoping (`--file` / MCP `related_files`) and soft-stale hints (`include_stale=False` / `--fresh-only`), public-first per-file capped `get_repo_map` (`2/92` -> `25+/92` files), clean-HEAD recent-5-commits `warm_context.json` fallback, and pure-stdlib `read_git_head_sha()` eliminating D9 false-stale banners.
 - **Cycle 5 — `v1.1` Observability & Context-Budget UI Polish:** Surface `warm_context` freshness, `shell_guard` status, per-kind savings breakdown (`shell` / `tier0` / `diff` / `log`), and explicit `context_budget` warning details across `status`, MCP App, VS Code webview, and `/dashboard`.
 - **Cycle 6 — Live Dogfood Tuning:** Tune PowerShell/`PreToolUse` patterns, noisy-pass parser coverage, and live Antigravity ↔ VS Code/Cline resume behavior from Cycles 3–5 observations.
 

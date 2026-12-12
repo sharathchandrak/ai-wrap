@@ -11,9 +11,11 @@ This module MUST stay 100% Python standard library: ``aiorch.hooks`` imports
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -380,3 +382,113 @@ def shared_context_root(root: Path) -> Path:
     except (OSError, ValueError):
         pass
     return root
+
+
+def _is_hex_sha(text: str | None) -> bool:
+    return bool(text) and len(text) == 40 and all(ch in "0123456789abcdefABCDEF" for ch in text)
+
+
+def _resolve_git_dirs(root: Path) -> tuple[Path, Path] | None:
+    dot_git = root / ".git"
+    try:
+        if dot_git.is_dir():
+            return dot_git, dot_git
+        if not dot_git.is_file():
+            return None
+    except (OSError, ValueError):
+        return None
+    line = _read_first_line(dot_git)
+    if not line or line[:7].lower() != "gitdir:":
+        return None
+    gitdir = _resolve_git_pointer(root, line[7:].strip())
+    if gitdir is None:
+        return None
+    common = _resolve_git_pointer(gitdir, _read_first_line(gitdir / "commondir")) or gitdir
+    return gitdir, common
+
+
+def _read_packed_ref(common_dir: Path, ref_name: str) -> str | None:
+    packed = common_dir / "packed-refs"
+    try:
+        if not packed.is_file():
+            return None
+        for raw in packed.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if not line or line.startswith(("#", "^")):
+                continue
+            parts = line.split(" ", 1)
+            if len(parts) == 2 and parts[1].strip() == ref_name and _is_hex_sha(parts[0]):
+                return parts[0].lower()
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def read_git_head_sha(root: Path) -> str | None:
+    """Pure-stdlib, zero-subprocess reader for ``HEAD`` across normal repos and linked worktrees."""
+    dirs = _resolve_git_dirs(root)
+    if dirs is None:
+        return None
+    git_dir, common_dir = dirs
+    head_line = _read_first_line(git_dir / "HEAD")
+    if not head_line:
+        return None
+    if _is_hex_sha(head_line):
+        return head_line.lower()
+    if not head_line.startswith("ref:") or "\x00" in head_line:
+        return None
+    ref_name = head_line[4:].strip().replace("\\", "/")
+    if not ref_name or ".." in PurePosixPath(ref_name).parts:
+        return None
+    for base in (git_dir, common_dir):
+        val = _read_first_line(base / ref_name)
+        if _is_hex_sha(val):
+            return val.lower()  # type: ignore[union-attr]
+    return _read_packed_ref(common_dir, ref_name)
+
+
+def normalize_related_files(root: Path, paths: Sequence[str] | None) -> list[str]:
+    """Normalize and validate repo-relative file paths for durable cache scoping."""
+    if not paths:
+        return []
+    try:
+        resolved_root = root.resolve()
+    except (OSError, ValueError):
+        return []
+    seen: set[str] = set()
+    for raw in paths:
+        if not isinstance(raw, str) or "\x00" in raw:
+            continue
+        stripped = raw.strip()
+        if not stripped or Path(stripped).is_absolute():
+            continue
+        norm = normalize_path(stripped, case_fold=False).strip("/")
+        if not norm or ".." in PurePosixPath(norm).parts:
+            continue
+        try:
+            if not (resolved_root / norm).resolve().is_relative_to(resolved_root):
+                continue
+        except (OSError, ValueError):
+            continue
+        seen.add(norm)
+    return sorted(seen)
+
+
+def hash_repo_file(root: Path, rel: str, *, max_bytes: int = 2_097_152) -> str:
+    """Return a deterministic content fingerprint for ``rel`` inside ``root``, failing open to ``<missing>``."""
+    if not rel or "\x00" in rel or ".." in PurePosixPath(rel).parts:
+        return "<missing>"
+    try:
+        resolved_root = root.resolve()
+        full = (resolved_root / rel).resolve()
+        if not full.is_relative_to(resolved_root):
+            return "<missing>"
+        if full.is_dir():
+            return "<dir>"
+        if not full.is_file():
+            return "<missing>"
+        if full.stat().st_size > max_bytes:
+            return "<oversized>"
+        return f"sha256:{hashlib.sha256(full.read_bytes()).hexdigest()}"
+    except (OSError, ValueError):
+        return "<missing>"

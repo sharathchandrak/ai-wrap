@@ -171,3 +171,40 @@ def test_recent_touched_files_and_hot_symbols_edge_cases(tmp_path: Path, git_rep
     assert clipped.endswith("\n...")
     assert "def fn_a() -> int [L1-2]" in clipped
     assert "src/b.py:" not in clipped
+
+
+def test_repomap_public_first_anti_starvation_and_ai_wrap_repo(git_repo: Path) -> None:
+    init_context(git_repo)
+    (git_repo / "src").mkdir()
+    for i in range(28):
+        priv = "".join(f"def _priv_{i}_{j}() -> int:\n    return {j}\n" for j in range(15))
+        pub = "".join(f"def public_fn_{i}_{j}(arg: int) -> int:\n    return arg + {j}\n" for j in range(5))
+        (git_repo / "src" / f"mod_{i:02d}.py").write_text(priv + pub, encoding="utf-8")
+    (git_repo / "src" / "private_only.py").write_text("def _only_helper() -> int:\n    return 1\n", encoding="utf-8")
+    (git_repo / "src" / "web.ts").write_text(
+        "function _internal() {}\nexport function publicApi(id: string): void {}\n", encoding="utf-8"
+    )
+    (git_repo / "src" / "svc.go").write_text(
+        "package main\nfunc helper() {}\nfunc Serve(port int) error { return nil }\n", encoding="utf-8"
+    )
+    (git_repo / "src" / "lib.rs").write_text("fn helper() {}\npub fn start() {}\n", encoding="utf-8")
+    run_git(git_repo, "add", "src")
+    run_git(git_repo, "commit", "-m", "add 32 modules")
+
+    res = build_repo_map(git_repo, budget_tokens=1200)
+    assert res.files_included >= 20
+    assert "def public_fn_0_0" in res.text
+    assert "_priv_0_0" not in res.text
+    assert "export function publicApi(id: string): void" in res.text
+    assert "function _internal" not in res.text
+    assert "func Serve(port int) error" in res.text
+    assert "func helper()" not in res.text
+    assert "pub fn start()" in res.text
+
+    priv_res = build_repo_map(git_repo, prefix="src/private_only.py")
+    assert "def _only_helper() -> int [L1-2]" in priv_res.text
+
+    # Real repository anti-starvation check (expanded from 2/92 to >=25 files)
+    repo_root = Path(__file__).resolve().parents[1]
+    real_map = build_repo_map(repo_root, budget_tokens=1200)
+    assert real_map.files_included >= 25

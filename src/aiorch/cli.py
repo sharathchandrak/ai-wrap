@@ -635,7 +635,10 @@ def cache_stats_cmd(path: Path = typer.Option(Path("."), help="Repository root."
     """Show semantic cache entry count, hits, and active HEAD SHA."""
     s = cache_stats(path.resolve())
     sha = str(s["current_head_sha"])[:7] if s["current_head_sha"] else "n/a"
-    console.print(f"Entries: {s['entries']} | Total hits: {s['total_hits']} | HEAD: {sha}")
+    console.print(
+        f"Entries: {s['entries']} (fresh: {s['fresh_entries']}, scoped: {s['scoped_entries']})"
+        f" | Total hits: {s['total_hits']} | HEAD: {sha}"
+    )
     console.print(
         f"Active partition: {s['active_model']} ({s['prefix_scheme']})"
         f" — {s['active_partition_entries']} entries | Stale: {s['stale_entries']}"
@@ -646,7 +649,7 @@ def cache_stats_cmd(path: Path = typer.Option(Path("."), help="Repository root."
 def cache_clear_cmd(
     path: Path = typer.Option(Path("."), help="Repository root."),
     namespace: str | None = typer.Option(None, help="Only clear entries in this namespace."),
-    stale: bool = typer.Option(False, "--stale", help="Only delete entries from older commits."),
+    stale: bool = typer.Option(False, "--stale", help="Only delete entries that are stale."),
     model: str | None = typer.Option(None, "--model", help="Only delete entries for this embedding model tag."),
 ) -> None:
     """Delete cached semantic Q&A entries for this repository."""
@@ -660,10 +663,15 @@ def cache_lookup_cmd(
     path: Path = typer.Option(Path("."), help="Repository root."),
     threshold: float = typer.Option(DEFAULT_CACHE_THRESHOLD, help="Minimum cosine similarity threshold (0-1)."),
     namespace: str = typer.Option("repo-qa", help="Cache namespace."),
+    fresh_only: bool = typer.Option(False, "--fresh-only", help="Only return fresh (non-stale) entries."),
 ) -> None:
-    """Look up a semantically similar cached Q&A entry for the current HEAD."""
+    """Look up a semantically similar cached Q&A entry for the repository."""
     try:
-        match = lookup_qa(path.resolve(), question, threshold=threshold, namespace=namespace)
+        resolved = path.resolve()
+        if fresh_only:
+            match = lookup_qa(resolved, question, threshold=threshold, namespace=namespace, include_stale=False)
+        else:
+            match = lookup_qa(resolved, question, threshold=threshold, namespace=namespace)
     except (OllamaError, ConfigError, ValueError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None
@@ -671,6 +679,9 @@ def cache_lookup_cmd(
         console.print("[dim]Cache miss.[/dim]")
         raise typer.Exit(1)
     console.print(f"[green]HIT[/green] (score={match.score:.4f}, hits={match.hits}):")
+    if match.stale and match.stale_hint:
+        console.print("[yellow]STALE:[/yellow] ", end="")
+        console.print(match.stale_hint, markup=False)
     console.print(match.answer, markup=False)
 
 
@@ -680,10 +691,13 @@ def cache_store_cmd(
     answer: str = typer.Argument(..., help="Verified answer text."),
     path: Path = typer.Option(Path("."), help="Repository root."),
     namespace: str = typer.Option("repo-qa", help="Cache namespace."),
+    file: list[str] | None = typer.Option(
+        None, "--file", "-f", help="Repo-relative file path this answer depends on (repeatable)."
+    ),
 ) -> None:
     """Store a question/answer pair in the local semantic cache."""
     try:
-        row_id = store_qa(path.resolve(), question, answer, namespace=namespace)
+        row_id = store_qa(path.resolve(), question, answer, namespace=namespace, related_files=file)
     except (OllamaError, ConfigError, ValueError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None

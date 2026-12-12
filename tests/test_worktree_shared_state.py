@@ -97,6 +97,7 @@ def test_worktree_telemetry_and_cache_survive_worktree_removal(
     save_local_runtime(embed_backend="disabled")
     init_context(git_repo, name="demo")
     # Configure a real noisy passing Tier 0 check runnable without extra fixtures.
+    (git_repo / "shared_mod.py").write_text("def shared_fn() -> int:\n    return 7\n", encoding="utf-8")
     cfg_path = git_repo / ".ai-context" / "config.toml"
     cfg_text = cfg_path.read_text(encoding="utf-8")
     script_arg = "print('\\n'.join(f'test_{i} PASSED' for i in range(90)))"
@@ -104,7 +105,7 @@ def test_worktree_telemetry_and_cache_survive_worktree_removal(
         cfg_text + f"\n[checks]\nnoisy = {json.dumps([sys.executable, '-c', script_arg])}\n",
         encoding="utf-8",
     )
-    run_git(git_repo, "add", ".ai-context")
+    run_git(git_repo, "add", ".ai-context", "shared_mod.py")
     run_git(git_repo, "commit", "-m", "track context")
 
     wt_dir = tmp_path / "wt-dogfood"
@@ -132,6 +133,16 @@ def test_worktree_telemetry_and_cache_survive_worktree_removal(
         "In the main repo .ai-context/local/telemetry.db resolved via shared_context_root().",
     )
     assert stored_id > 0
+    (wt_dir / "wt_commit.py").write_text("x = 1\n", encoding="utf-8")
+    run_git(wt_dir, "add", "wt_commit.py")
+    run_git(wt_dir, "commit", "-m", "advance worktree head")
+    durable_id = store_qa(
+        wt_dir,
+        "What does shared_fn return?",
+        "7",
+        related_files=["shared_mod.py"],
+    )
+    assert durable_id > 0
 
     # Shared telemetry/cache exist under main repo; warm_context & captures remain isolated per worktree.
     assert (git_repo / ".ai-context" / "local" / "telemetry.db").is_file()
@@ -167,7 +178,10 @@ def test_worktree_telemetry_and_cache_survive_worktree_removal(
     assert any(r["kind"] == "shell" for r in rep["recent"]["compressions"])
 
     hit = lookup_qa(git_repo, "Where does shared telemetry live?")
-    assert hit is not None and hit.match_type == "exact"
+    assert hit is not None and hit.match_type == "exact" and hit.stale is False
     assert "shared_context_root()" in hit.answer
+    durable_hit = lookup_qa(git_repo, "What does shared_fn return?", include_stale=False)
+    assert durable_hit is not None and durable_hit.stale is False and durable_hit.answer == "7"
+    assert durable_hit.head_sha != head_sha
     assert os.fspath(db_path(git_repo)) == str(git_repo / ".ai-context" / "local" / "telemetry.db")
     assert json.loads(json.dumps(rep["offload"]))["repo"]["tier0_runs"] >= 1
