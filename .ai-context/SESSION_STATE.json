@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Release v1.3.0: Cycle 5 observability projections, 3-surface UI polish, and PR-only merge workflow.",
+  "current_objective": "Release v1.3.1: Cycle 6 live dogfood tuning (PowerShell/PreToolUse, noisy-pass parsers, cross-IDE resume & warning polish).",
   "guardrails": [
     "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
@@ -248,12 +248,22 @@
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Merge v1.3.0 release PR after CI passes, publish v1.3.0 GitHub Release/PyPI/VSIX, upgrade local CLI, and start Cycle 6 (live dogfood tuning).",
+  "next_action": "Merge v1.3.1 release PR after CI passes, publish v1.3.1 GitHub Release/PyPI/VSIX, upgrade local CLI & refresh Antigravity plugin, and evaluate Track 1 (Homebrew/Winget) or next dogfood priorities.",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "release/v1.3.0",
-  "head_sha": "a11c89f906748d73e96adee896756759abc4ccd3",
+  "branch": "release/v1.3.1",
+  "head_sha": "e0c0f2a7baa64029336e8407183355498f7abd24",
   "recent_commits": [
+    {
+      "sha": "e0c0f2a",
+      "subject": "feat(cycle6): tune PowerShell/PreToolUse guard, noisy-pass parsers, and cross-IDE resume polish (#3)",
+      "date": "2026-12-12"
+    },
+    {
+      "sha": "a5f6e33",
+      "subject": "chore: release v1.3.0 — Cycle 5 observability projections and 3-surface UI polish (#2)",
+      "date": "2026-12-12"
+    },
     {
       "sha": "a11c89f",
       "subject": "fix(ui): hide custom cooldown row, polish compression table, collapse inactive preset, and add PR guardrail (#1)",
@@ -267,16 +277,6 @@
     {
       "sha": "3094d3c",
       "subject": "feat(cycle5): add observability status projections and 3-surface UI polish",
-      "date": "2026-12-12"
-    },
-    {
-      "sha": "0af64c8",
-      "subject": "chore: refresh handoff after v1.2.0 release",
-      "date": "2026-12-12"
-    },
-    {
-      "sha": "d0d93f3",
-      "subject": "chore: release v1.2.0 — worktree-shared telemetry/cache, durable Q&A cache, repomap & warm-context fixes",
       "date": "2026-12-12"
     }
   ],
@@ -334,5 +334,5 @@
       "path": "uv.lock"
     }
   ],
-  "updated_at": "2026-12-12T15:26:53.570416Z"
+  "updated_at": "2026-12-12T16:33:37.532894Z"
 }

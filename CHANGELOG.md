@@ -2,6 +2,20 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [1.3.1] — 2026-12-12
+
+### Added
+- **Cycle 6 live dogfood tuning (`PR #3`, `hooks.py`, `compress/shell_runner.py`, `state/brief.py`, `state/ide_sync.py`):**
+  - Expanded pure-stdlib `PreToolUse` shell-guard classification (`hooks.py`) to strip `.ps1`/`.bat` alongside `.exe`/`.cmd` in `_strip_win_ext()`, classify `python -m` (`_classify_python`), `npm`/`pnpm` (`_classify_js_pkg_runner`), `cargo`, `go`, `tsc`, `jest`, `mypy`, `pyright`, and `uv run mypy|pyright` runners while keeping watch/banned flags unhandled.
+  - Expanded `shell_runner.py` direct/compound test runners (`jest`, `tsc`, `mypy`, `pyright`, `eslint`, `biome`, `yarn`, `bun`, `npm`/`pnpm`/`yarn`/`bun run <script>`, `uv run`/`python -m` with `mypy`/`pyright`/`unittest`) and noisy-pass summary matching (`Test Suites:`, `Tests:`, `mypy` `Success: no issues found`, `tsc`/`pyright` `0 errors`, `cargo`/`eslint`/`go` `(cached)`).
+  - Surfaced live branch divergence (`Live branch: <branch> (handoff recorded <state.branch>)`) in `state/brief.py`, and refreshed `warm_context.json` automatically before rendering `.clinerules/ai-wrap.md` in `state/ide_sync.py`.
+
+### Fixed
+- **Duplicate context warning prefix suppression (`PR #3`, `ui/mcp-app`, `extensions/vscode/src/dashboard.ts`, `proxy/dashboard.py`):** Avoided repeating `[target]` in rendered context warning items across all three UIs when `message` already contains the target path.
+
+### Changed
+- **`1.3.1` release lockstep:** Bumped all 7 manifests + `uv.lock` and rebuilt `src/aiorch/mcp/assets/status_app.html` to `1.3.1`.
+
 ## [1.3.0] — 2026-12-12
 
 ### Added
