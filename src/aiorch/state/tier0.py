@@ -347,10 +347,11 @@ def run_check(root: Path, name: str, *, timeout: float = 300.0, compress_on_fail
         known = ", ".join(sorted(checks)) or "(none configured in .ai-context/config.toml [checks])"
         raise ValueError(f"Unknown check '{name}'. Available: {known}")
 
+    resolved_exe = shutil.which(argv[0]) or argv[0]
     started = time.perf_counter()
     try:
         proc = subprocess.run(
-            argv,
+            [resolved_exe, *argv[1:]],
             cwd=root,
             capture_output=True,
             text=True,

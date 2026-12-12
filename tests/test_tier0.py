@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -261,3 +262,30 @@ def test_tier0_records_capture_path_and_excerpt_in_last_verification(git_repo: P
     assert ver["capture_path"] == res.capture_path
     assert isinstance(ver.get("excerpt"), str) and ver["excerpt"]
     assert "AssertionError: expected 1 == 2" in ver["excerpt"]
+
+
+def test_tier0_resolves_command_via_shutil_which(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    init_context(git_repo)
+    fake_bin = git_repo / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    script = git_repo / "fake_npm.py"
+    script.write_text("import sys\nprint('shim ok:', ' '.join(sys.argv[1:]))\n", encoding="utf-8")
+    if os.name == "nt":
+        shim = fake_bin / "fake_npm.cmd"
+        shim.write_text(f'@echo off\n"{sys.executable}" "{script}" %*\n', encoding="utf-8")
+    else:
+        shim = fake_bin / "fake_npm"
+        shim.write_text(f'#!/bin/sh\n"{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+        shim.chmod(0o755)
+
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+    (git_repo / ".ai-context" / "config.toml").write_text(
+        'stack = "ts-next"\n\n[checks]\ntypecheck = ["fake_npm", "run", "typecheck"]\n',
+        encoding="utf-8",
+    )
+
+    res = run_check(git_repo, "typecheck")
+    assert res.ok is True
+    assert res.returncode == 0
+    assert res.command == ["fake_npm", "run", "typecheck"]
+    assert "shim ok: run typecheck" in res.output

@@ -2,6 +2,13 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Windows Tier 0 `.cmd`/`.ps1` shim resolution (`src/aiorch/state/tier0.py`):** Resolve `argv[0]` via `shutil.which(argv[0]) or argv[0]` inside `run_check()` so `npm`, `npx`, `pnpm`, `yarn`, and `bun` checks execute cleanly on Windows instead of failing with `WinError 2`.
+- **`PreToolUse` shell guard `npx`/`pnpx`/`eslint` & watch-mode safety (`src/aiorch/hooks.py`):** Allowlist `npx`/`pnpx` (with `--no`/`--no-install` only, delegating to `tsc`/`vitest`/`jest`/`eslint`/`pyright`) and direct `eslint` (rejecting `--fix*`, `--init`, `--stdin`, `--print-config`, `--watch`), and bail out on `--watch`/`-w`/`--watchAll`/`--ui` in `npm`/`pnpm` runners so watch invocations never hang under `ai-wrap run`.
+- **`ai-wrap run` `npx`/`pnpx` collapse & Cargo pass summary priority (`src/aiorch/compress/shell_runner.py`):** Recognize `npx`/`pnpx` test runners in `_test_runner_label()` for noisy-pass collapse, and prefer non-zero `test result: ok` lines over Cargo's `Finished ... profile` stderr tail in `_extract_pass_summary_line()`.
+
 ## [1.4.0] — 2026-12-13
 
 ### Added
