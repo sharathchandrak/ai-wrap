@@ -19,6 +19,7 @@ from aiorch.compress.filtering import (
     noise_reason,
     normalize_path,
     scrub_secrets,
+    shared_context_root,
     split_diff,
 )
 from aiorch.compress.service import CompressorInputError
@@ -86,7 +87,7 @@ def compute_dirty_state(root: Path) -> tuple[str, str, list[dict[str, object]]]:
 
 
 def _read_cached_qa_topics(root: Path, head_sha: str, limit: int = 5) -> list[dict[str, object]]:
-    db = context_dir(root) / LOCAL_DIR / "semantic_cache.db"
+    db = context_dir(shared_context_root(root)) / LOCAL_DIR / "semantic_cache.db"
     if not head_sha or not db.is_file():
         return []
     conn: sqlite3.Connection | None = None

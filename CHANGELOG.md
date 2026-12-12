@@ -2,6 +2,11 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Worktree-shared telemetry & Q&A cache (`Cycle 3`, `compress/filtering.py`, `telemetry/db.py`, `cache/semantic.py`, `compress/shell_runner.py`, `hooks.py`, `state/warm_context.py`):** Added pure-stdlib zero-subprocess `shared_context_root()` so linked git worktrees automatically share the main repository's `telemetry.db` and `semantic_cache.db` (crediting Tier 0, `ai-wrap run`, compression savings, and cached Q&A to the main repo dashboard across worktree cleanup) while keeping `warm_context.json`, `logs/captures/`, and `last_hook.json` scoped per worktree and bailing out safely on submodules, bare repos, and uninitialized main repos.
+
 ## [1.1.1] — 2026-12-12
 
 ### Fixed

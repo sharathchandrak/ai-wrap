@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from aiorch.compress.filtering import normalize_path, scrub_secrets
+from aiorch.compress.filtering import normalize_path, scrub_secrets, shared_context_root
 
 _BRIEF_CHAR_CAP = 3200
 _WARM_CHAR_CAP = 2800
@@ -81,7 +81,7 @@ def _resolve_cwd(payload: dict) -> Path:
 
 
 def _read_last_verification(root: Path) -> str:
-    db_file = root / ".ai-context" / "local" / "telemetry.db"
+    db_file = shared_context_root(root) / ".ai-context" / "local" / "telemetry.db"
     if not db_file.is_file():
         return ""
     conn: sqlite3.Connection | None = None

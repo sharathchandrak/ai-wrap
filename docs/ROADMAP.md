@@ -21,7 +21,13 @@ Living status and upcoming tracks for `ai-wrap` (governed by [D-0007](../.ai-con
 
 ## Queued Incremental Tracks
 
-Picked up incrementally based on real daily-driver usage:
+Picked up incrementally based on real daily-driver usage (`v1.1.x` / `v1.2` enhancement cycles + Track 1):
+
+### Active Dogfooding Enhancement Cycles
+- **Cycle 3 — Worktree-Shared Telemetry & Q&A Cache *(implemented)*:** Pure-stdlib `shared_context_root()` shares `telemetry.db` and `semantic_cache.db` across linked git worktrees while keeping `warm_context.json`, `captures/`, and `last_hook.json` per worktree.
+- **Cycle 4 — Durable File-Scoped Q&A Cache:** Add optional `related_files` scoping / soft-stale hints so stable architectural Q&A survives unrelated commits instead of expiring on every `HEAD` advance.
+- **Cycle 5 — `v1.1` Observability & Context-Budget UI Polish:** Surface `warm_context` freshness, `shell_guard` status, per-kind savings breakdown (`shell` / `tier0` / `diff` / `log`), and explicit `context_budget` warning details across `status`, MCP App, VS Code webview, and `/dashboard`.
+- **Cycle 6 — Live Dogfood Tuning:** Tune PowerShell/`PreToolUse` patterns, noisy-pass parser coverage, and live Antigravity ↔ VS Code/Cline resume behavior from Cycles 3–5 observations.
 
 ### Track 1 — Distribution & Package Managers
 - **VS Code Marketplace & Open VSX auto-publishing *(shipped in `v0.9.2`)*:** `VSCE_PAT` and `OVSX_PAT` secrets configured (`ai-wrap` publisher/namespace); tagged releases attach `.vsix` to GitHub Releases and auto-publish to both registries with `--skip-duplicate`.

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Literal
 
 from aiorch.compress.backend import LocalRuntime, canonical_model_id
-from aiorch.compress.filtering import estimate_tokens
+from aiorch.compress.filtering import estimate_tokens, shared_context_root
 from aiorch.compress.ollama_client import OllamaError, canonical_ollama_tag
 from aiorch.compress.service import (
     make_client as _service_make_client,
@@ -85,7 +85,7 @@ class CacheMatch:
 
 
 def cache_db_path(root: Path) -> Path:
-    return context_dir(root) / LOCAL_DIR / "semantic_cache.db"
+    return context_dir(shared_context_root(root)) / LOCAL_DIR / "semantic_cache.db"
 
 
 def prefix_scheme_for_model(model: str) -> str:

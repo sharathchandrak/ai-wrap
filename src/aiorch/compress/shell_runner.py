@@ -24,6 +24,7 @@ from aiorch.compress.filtering import (
     filter_and_truncate,
     normalize_newlines,
     scrub_secrets,
+    shared_context_root,
     split_diff,
     strip_ansi,
     truncate_log,
@@ -330,7 +331,7 @@ def _record_shell_telemetry(root: Path | None, raw_text: str, emitted_text: str,
     if raw_tokens <= emitted_tokens:
         return
     net_saved = raw_tokens - emitted_tokens
-    db_file = ctx_dir / "local" / "telemetry.db"
+    db_file = shared_context_root(root) / ".ai-context" / "local" / "telemetry.db"
     conn: sqlite3.Connection | None = None
     try:
         existed = db_file.is_file() and db_file.stat().st_size > 0

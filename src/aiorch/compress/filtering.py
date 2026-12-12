@@ -15,7 +15,7 @@ import math
 import os
 import re
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 NOISE_EXACT = {
     "uv.lock",
@@ -319,3 +319,64 @@ def filter_and_truncate(
         raw_est_tokens=raw_est_tokens,
         kept_files=scrubbed,
     )
+
+
+def _read_first_line(path: Path) -> str | None:
+    try:
+        with path.open("rb") as fh:
+            chunk = fh.read(4096)
+        if not chunk:
+            return None
+        first = chunk.decode("utf-8", errors="strict").splitlines()[0].strip()
+        return first or None
+    except (OSError, UnicodeDecodeError, ValueError, IndexError):
+        return None
+
+
+def _resolve_git_pointer(base: Path, raw: str | None) -> Path | None:
+    if not raw or "\x00" in raw:
+        return None
+    try:
+        candidate = Path(raw)
+        if not candidate.is_absolute():
+            candidate = base / candidate
+        return candidate.resolve()
+    except (OSError, ValueError):
+        return None
+
+
+def _worktree_common_git_dir(root: Path) -> Path | None:
+    dot_git = root / ".git"
+    try:
+        is_file = dot_git.is_file()
+    except (OSError, ValueError):
+        return None
+    if not is_file:
+        return None
+    line = _read_first_line(dot_git)
+    if not line or line[:7].lower() != "gitdir:":
+        return None
+    gitdir = _resolve_git_pointer(root, line[7:].strip())
+    if gitdir is None:
+        return None
+    common_dir = _resolve_git_pointer(gitdir, _read_first_line(gitdir / "commondir"))
+    if common_dir is None or common_dir.name != ".git":
+        return None
+    try:
+        return common_dir if common_dir.is_dir() else None
+    except (OSError, ValueError):
+        return None
+
+
+def shared_context_root(root: Path) -> Path:
+    """Return the main repo root for linked git worktrees with ``.ai-context/``, else ``root``."""
+    common_dir = _worktree_common_git_dir(root)
+    if common_dir is None:
+        return root
+    main_root = common_dir.parent
+    try:
+        if (main_root / ".ai-context").is_dir():
+            return main_root
+    except (OSError, ValueError):
+        pass
+    return root

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from aiorch.compress.filtering import shared_context_root
 from aiorch.config import (
     ConfigError,
     ProviderConfig,
@@ -220,7 +221,7 @@ class RunMetrics:
 
 
 def db_path(root: Path) -> Path:
-    return context_dir(root) / LOCAL_DIR / "telemetry.db"
+    return context_dir(shared_context_root(root)) / LOCAL_DIR / "telemetry.db"
 
 
 def global_db_path() -> Path:
