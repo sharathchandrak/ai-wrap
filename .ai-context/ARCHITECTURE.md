@@ -1,6 +1,6 @@
 # Architecture — ai-wrap
 
-> Stack preset: `python` · Updated for `v1.0.1` — Spine A (Phases A1–A3), Spine B (`AGENTS.md` opt-in shim, automated VS Code `.vsix` CI/release pipeline, 7-manifest lockstep), `v0.9.1`/`v0.9.2` polish, Track 2 multi-IDE hooks + `openai_compat` E2E, Track 3 compression tuning + `1.x` contract freeze (`docs/CONTRACTS.md`), editable MCP App handoff chat-staging, and `v1.0.1` Tier 0 savings + Switch/Cooldown UX polish.
+> Stack preset: `python` · Updated for `v1.1.0` — Spine A (Phases A1–A3), Spine B (`AGENTS.md` opt-in shim, automated VS Code `.vsix` CI/release pipeline, 7-manifest lockstep), `v0.9.1`/`v0.9.2` polish, Track 2 multi-IDE hooks + `openai_compat` E2E, Track 3 compression tuning + `1.x` contract freeze (`docs/CONTRACTS.md`), editable MCP App handoff chat-staging, `v1.0.1` Tier 0 savings + Switch/Cooldown UX, and `v1.1.0` Cycle 1 & Cycle 2 (warm mid-feature context, `[Lstart-Lend]` hotness repomap, `<50ms` `ai-wrap run`, volatile template folding, opt-in `PreToolUse` shell guard, `scripts/bench_v1_1.py`).
 > Human-owned: ai-wrap never overwrites this file after init. Keep it current —
 > every AI agent (any IDE, any provider) reads this first.
 
@@ -126,7 +126,7 @@ Implementation status: **Phase A3 (Spine A complete)** (`docs/designs/phase-a3-o
 
 - **Pure-stdlib `ai-wrap run`, template folding & split-approval `PreToolUse` guard (`v1.1` Cycle 2):** `compress/captures.py` is decoupled to pure stdlib (zero `state`/`telemetry`/`pydantic` imports) and paired with `compress/shell_runner.py` (`entrypoint.py` `run` fast path, zero `pydantic`/`typer`/`rich`/`httpx` imports). `run_shell_cli()` passes through small output (`<= 60` lines and `<= 400` tokens) verbatim, collapses capture-backed noisy test/lint passes, emits `build_diff_skeleton` for `git diff` and `build_log_skeleton` for failures/logs, and records `kind="shell"` savings in SQLite v3. `compress/skeleton.py` folds repeated failure clusters across volatile tokens (`<TS>`, `<UUID>`, `<HEX>`, `<DUR>`) while keeping `file:line`, exception types, and first exemplars verbatim with up to `10` extra line coordinates. Pure-stdlib `hooks.py` adds opt-in `hook-event pre-tool` (`allow` for safe read-only `git diff|log|status`/`ruff check`/`ruff format --check`, `ask` for allowlisted test runners, `{}` bailout on metacharacters/banned flags/`AI_WRAP_RAW=1`, zero `last_hook.json` writes), persisted via `[setup].shell_guard` (`config.py`, `ide_wire.py`, `wizard.py`, `setup --shell-guard/--no-shell-guard`). `scripts/bench_v1_1.py` verifies all Cycle 1 + Cycle 2 guarantees offline (`--strict`, `--json`).
 
-- **Lockstep manifests (`1.0.1`):** `pyproject.toml`, `src/aiorch/__init__.py`, `plugins/antigravity/plugin.json`, `src/aiorch/plugins/antigravity/plugin.json`, `extensions/vscode/package.json`, `ui/mcp-app/package.json`, `ui/mcp-app/src/app.ts`, and rebuilt `src/aiorch/mcp/assets/status_app.html`. See `docs/ROADMAP.md` for upcoming tracks.
+- **Lockstep manifests (`1.1.0`):** `pyproject.toml`, `src/aiorch/__init__.py`, `plugins/antigravity/plugin.json`, `src/aiorch/plugins/antigravity/plugin.json`, `extensions/vscode/package.json`, `ui/mcp-app/package.json`, `ui/mcp-app/src/app.ts`, and rebuilt `src/aiorch/mcp/assets/status_app.html`. See `docs/ROADMAP.md` for upcoming tracks.
 
 ## Conventions
 

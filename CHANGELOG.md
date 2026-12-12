@@ -2,7 +2,7 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
-## [Unreleased]
+## [1.1.0] — 2026-12-12
 
 ### Added
 - **Hotness-ranked `[Lstart-Lend]` repo map (`state/repomap.py`, `state/gitinfo.py`):** Ranked repo map entries by working set, dirty/untracked files, recent 5 commits, clean files, and tests, with Python AST `[Lstart-Lend]` and TS/JS/Go/Rust `[Lline]` coordinates plus `build_hot_symbols_snippet()`.
@@ -13,6 +13,9 @@ All notable changes to `ai-wrap` are documented in this file.
 - **Volatile template failure folding (`compress/skeleton.py`):** `_dedupe()` normalizes only volatile tokens (ISO timestamps, UUIDs, hex pointers, durations) so repeated identical-site failures fold to `repeated N times` with the first exemplar verbatim and up to `10` extra coordinates while keeping distinct `file:line` and exception types separate.
 - **Opt-in split-approval `PreToolUse` shell guard (`hooks.py`, `config.py`, `system/ide_wire.py`, `system/wizard.py`, `cli.py`):** Added pure-stdlib `ai-wrap hook-event pre-tool --format auto|antigravity|claude` (`allow` for read-only `git diff|log|status` & `ruff check`/`ruff format --check`, `ask`/rewrite-only for allowlisted test commands, strict `{}` bailout on shell metacharacters, banned flags, `vitest` watch mode, and `AI_WRAP_RAW=1`, with zero `last_hook.json` writes), persisted via `[setup].shell_guard` and `ai-wrap setup --shell-guard / --no-shell-guard`.
 - **Offline Cycle 1 + Cycle 2 verification benchmark (`scripts/bench_v1_1.py`):** Self-contained offline benchmark suite (`--strict`, `--json`) validating repomap ranking, cold `SessionStart` warm injection, `.clinerules/ai-wrap.md` cap, Tier 0 & `ai-wrap run` reductions, zero-`pydantic` fast-path overhead, template folding, `git diff` offload, and the `PreToolUse` security matrix in an isolated `TemporaryDirectory`.
+
+### Changed
+- **`1.1.0` release lockstep & rules:** Bumped all 7 manifests and rebuilt `src/aiorch/mcp/assets/status_app.html` to `1.1.0`, and updated Antigravity `rules/AGENTS.md` to reference `ai-wrap run -- <cmd>` for ad-hoc shell offload.
 
 ## [1.0.1] — 2026-12-11
 

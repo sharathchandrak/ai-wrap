@@ -64,6 +64,7 @@ uv run ai-wrap --help
 ```bash
 ai-wrap --version            # print installed ai-wrap version (-V)
 ai-wrap setup                # scans GPU/RAM, picks profile (cpu|6gb|12gb|24gb) + models, inits repo, wires IDEs
+ai-wrap setup --shell-guard  # also wire opt-in split allow/ask PreToolUse shell offload hook
 ai-wrap doctor               # read-only check of OS/GPU, local runtime, llmfit, IDEs, Antigravity plugin, and .ai-context/
 ai-wrap init --global        # write default config.toml manually
 ai-wrap init                 # inside any repo: scaffolds .ai-context/ (auto-detects stack & Tier 0 tools)
@@ -74,6 +75,7 @@ ai-wrap preset [NAME]        # view or persist routing preset (max_quality | bal
 ai-wrap map [--budget 1200]  # compact structural AST/signature repo map (working-set prioritized)
 ai-wrap check --list         # list allowlisted Tier 0 checks (auto-detected toolchain or [checks])
 ai-wrap check tests          # run a deterministic Tier 0 check (zero cloud tokens)
+ai-wrap run -- pytest -q     # <50ms pure-stdlib noisy-pass/diff/failure shell offload with raw captures
 ai-wrap validate             # CI/hook integrity check (exits 1 on missing/invalid files)
 ```
 
@@ -281,6 +283,7 @@ uv run ruff check .
 uv run ruff format --check src tests
 uv run pytest
 uv run python scripts/e2e_lifecycle.py --strict --use-dev
+uv run python scripts/bench_v1_1.py --strict
 # Optional live local runtime smoke test (llama-server / LM Studio):
 uv run python scripts/e2e_lifecycle.py --live-openai-compat http://127.0.0.1:8080 --use-dev
 ```
