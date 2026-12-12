@@ -2,6 +2,21 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [1.4.0] — 2026-12-13
+
+### Added
+- **Cycle 7 deterministic context-budget archival (`PR #6`, `src/aiorch/state/archive.py`, `cli_monitors.py`, `context_budget.py`, `mcp/tools.py`):**
+  - Added `ai-wrap context archive` (`--keep-decisions`, `--keep-steps`, `--decisions-only`, `--steps-only`, `--dry-run`, `--json`) moving older `## D-NNNN` decisions and `completed_steps` to `.ai-context/archive/` (`DECISIONS-archive.md`, `COMPLETED_STEPS.md`) while keeping active `D-NNNN` index bullets, custom sections, and cross-archive ID uniqueness (`next_decision_id()`).
+  - Dogfooded on `ai-wrap` itself (`-4,847` tokens across `9` archived decisions and `43` completed steps; `0` context-budget warnings) and updated `handoff_large`/`decisions_large` warning hints to reference `ai-wrap context archive`.
+- **Track 1 all-OS standalone bundles, Homebrew & WinGet manifests (`PR #7`, `scripts/build_binary.py`, `scripts/gen_manifests.py`, `Formula/ai-wrap.rb`, `packaging/winget/`, `.github/workflows/release.yml`):**
+  - Added PyInstaller `--onedir` standalone core builder + smoke-tester (`windows-x64` `.zip`, `macos-arm64` `.tar.gz`, `linux-x64` `.tar.gz`, `.sha256` sidecars), pure-stdlib Homebrew & WinGet `1.10.0` (`sharathchandrak.ai-wrap`) manifest generator, baseline `Formula/ai-wrap.rb`, and `release.yml` `binaries` + `package-managers` jobs (GitHub Release uploads + optional `HOMEBREW_TAP_TOKEN` auto-sync).
+
+### Fixed
+- **Frozen-binary runtime safety (`PR #7`, `src/aiorch/system/ide_wire.py`, `src/aiorch/hooks.py`):** Added `getattr(sys, "frozen", False)` and `len(parents) > 2` guards in `resolve_mcp_command()`, `resolve_hook_command()`, and `_resolve_run_prefix()` so standalone Homebrew/WinGet binaries self-wire without `uv`, `uvx`, or `python -m`.
+
+### Changed
+- **Documentation, architecture & PR hygiene sync (`PR #5`, `PR #7`, `SECURITY.md`, `README.md`, `CONTRIBUTING.md`, `docs/`, `.ai-context/`):** Updated `SECURITY.md`, `README.md` (Homebrew/WinGet install + architecture diagram), `CONTRIBUTING.md` (standing PR docs/diagrams/handoff checklist), `docs/CONTRACTS.md`, `docs/ROADMAP.md`, `.ai-context/ARCHITECTURE.md` (`Release & Distribution Pipeline` diagram), `.ai-context/DECISIONS.md` (`D-0016`–`D-0018`), and `1.4.0` 7-manifest lockstep + rebuilt `src/aiorch/mcp/assets/status_app.html`.
+
 ## [1.3.1] — 2026-12-12
 
 ### Added
