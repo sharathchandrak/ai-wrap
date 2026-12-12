@@ -4,8 +4,13 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Release v1.4.0: Cycle 7 deterministic context archival, Track 1 all-OS standalone bundles (Homebrew/WinGet), and docs/diagrams sync.",
+  "current_objective": "Fix setup --refresh-ide (preserve custom models on plugin refresh), add handoff update --add-guardrail/--add-issue, and restore all 6 repo guardrails.",
   "guardrails": [
+    "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
+    "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
+    "Honor D-0007: passive zero-token observability only; never scrape private IDE databases; offline tests only.",
+    "Keep src/aiorch/hooks.py 100% pure-stdlib, fail-open (exit 0), and zero-SQLite-write.",
+    "Keep main clean; develop all feature work in a separate git worktree, open a GitHub PR, and merge only after CI checks and review pass (never force-merge or push feature work directly to main).",
     "Every PR must update relevant docs, architecture/design diagrams, and .ai-context/HANDOFF.md + SESSION_STATE.json alongside code changes."
   ],
   "completed_steps": [
@@ -72,12 +77,17 @@
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Merge v1.4.0 release PR after CI passes, publish v1.4.0 GitHub Release (verifying PyPI, VSIX, 3-OS binaries, and Homebrew/WinGet manifests), upgrade local CLI & plugin, then daily-drive on a non-Python repo.",
+  "next_action": "Merge PR #9 after CI passes, then daily-drive ai-wrap on a non-Python repo.",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "release/v1.4.0",
-  "head_sha": "b38414d72f5749e0964e38cda3fbcc584f7367e3",
+  "branch": "fix/setup-refresh-and-guardrails",
+  "head_sha": "f73a0f77431500344bf7d0deb5d166f15468bc2b",
   "recent_commits": [
+    {
+      "sha": "f73a0f7",
+      "subject": "chore: release v1.4.0 — Cycle 7 context archival & Track 1 Homebrew/WinGet bundles (#8)",
+      "date": "2026-12-13"
+    },
     {
       "sha": "b38414d",
       "subject": "feat(track1): add all-OS standalone bundles, Homebrew formula, and Winget manifests (#7)",
@@ -97,11 +107,6 @@
       "sha": "3b52e9a",
       "subject": "chore: release v1.3.1 — Cycle 6 live dogfood tuning (#4)",
       "date": "2026-12-12"
-    },
-    {
-      "sha": "e0c0f2a",
-      "subject": "feat(cycle6): tune PowerShell/PreToolUse guard, noisy-pass parsers, and cross-IDE resume polish (#3)",
-      "date": "2026-12-12"
     }
   ],
   "working_tree_changes": [
@@ -111,52 +116,28 @@
     },
     {
       "status": " M",
-      "path": "CHANGELOG.md"
+      "path": "README.md"
     },
     {
       "status": " M",
-      "path": "docs/ROADMAP.md"
+      "path": "plugins/antigravity/README.md"
     },
     {
       "status": " M",
-      "path": "extensions/vscode/package.json"
+      "path": "src/aiorch/cli.py"
     },
     {
       "status": " M",
-      "path": "plugins/antigravity/plugin.json"
+      "path": "src/aiorch/system/wizard.py"
     },
     {
       "status": " M",
-      "path": "pyproject.toml"
+      "path": "tests/test_cli.py"
     },
     {
       "status": " M",
-      "path": "src/aiorch/__init__.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/mcp/assets/status_app.html"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/plugins/antigravity/plugin.json"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_packaging.py"
-    },
-    {
-      "status": " M",
-      "path": "ui/mcp-app/package.json"
-    },
-    {
-      "status": " M",
-      "path": "ui/mcp-app/src/app.ts"
-    },
-    {
-      "status": " M",
-      "path": "uv.lock"
+      "path": "tests/test_setup_wizard.py"
     }
   ],
-  "updated_at": "2026-12-12T18:46:14.407747Z"
+  "updated_at": "2026-12-12T19:24:13.784358Z"
 }

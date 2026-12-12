@@ -81,10 +81,11 @@ uv run ai-wrap --help
 ai-wrap --version            # print installed ai-wrap version (-V)
 ai-wrap setup                # scans GPU/RAM, picks profile (cpu|6gb|12gb|24gb) + models, inits repo, wires IDEs
 ai-wrap setup --shell-guard  # also wire opt-in split allow/ask PreToolUse shell offload hook
+ai-wrap setup --refresh-ide  # refresh IDE MCP/hooks/plugin without overwriting config.toml models
 ai-wrap doctor               # read-only check of OS/GPU, local runtime, llmfit, IDEs, Antigravity plugin, and .ai-context/
 ai-wrap init --global        # write default config.toml manually
 ai-wrap init                 # inside any repo: scaffolds .ai-context/ (auto-detects stack & Tier 0 tools)
-ai-wrap handoff update       # refresh git facts; set objective, next action, --guardrail, --working-set, --issue
+ai-wrap handoff update       # refresh git facts; set objective, next action, --add-guardrail/--guardrail, --working-set, --add-issue/--issue
 ai-wrap status               # show objective, working set, staleness tripwire & local ROI
 ai-wrap status --json        # machine-readable JSON (offload.repo / offload.global telemetry)
 ai-wrap preset [NAME]        # view or persist routing preset (max_quality | balanced | quota_saver)
