@@ -810,6 +810,11 @@ def _resolve_run_prefix() -> str:
     return f'"{sys.executable}" -m aiorch.entrypoint'
 
 
+def _pre_tool_passthrough(resolved_fmt: str) -> dict:
+    """No-op PreToolUse passthrough: Antigravity requires decision='allow' (no objection), Claude uses {}."""
+    return {"decision": "allow"} if resolved_fmt == "antigravity" else {}
+
+
 def _build_pre_tool_response(resolved_fmt: str, tier: Literal["readonly", "test"], rewritten: str) -> dict:
     if resolved_fmt == "antigravity":
         return {"decision": "allow" if tier == "readonly" else "ask", "overwrite": {"CommandLine": rewritten}}
@@ -821,18 +826,23 @@ def _build_pre_tool_response(resolved_fmt: str, tier: Literal["readonly", "test"
 
 def handle_pre_tool(payload: dict, *, fmt: str = "auto") -> dict:
     """Rewrite strictly allowlisted shell calls to `ai-wrap run -- <cmd>` (split allow/ask, zero SQLite/receipts)."""
-    resolved_fmt = _detect_format(payload, fmt) if isinstance(payload, dict) else "antigravity"
+    resolved_fmt = (
+        _detect_format(payload, fmt)
+        if isinstance(payload, dict)
+        else ("antigravity" if fmt in {"auto", "antigravity"} else fmt)
+    )
+    passthrough = _pre_tool_passthrough(resolved_fmt)
     raw_cmd = _extract_shell_command(payload, resolved_fmt)
     if raw_cmd is None or _has_shell_metachars(raw_cmd):
-        return {}
+        return passthrough
     cleaned_cmd = raw_cmd.strip()
     tokenized = _tokenize_shell_command(cleaned_cmd)
     if tokenized is None:
-        return {}
+        return passthrough
     tokens, raw_tokens = tokenized
     tier = _classify_shell_command(tokens, raw_tokens)
     if tier is None:
-        return {}
+        return passthrough
     rewritten = f"{_resolve_run_prefix()} run -- {cleaned_cmd}"
     return _build_pre_tool_response(resolved_fmt, tier, rewritten)
 
@@ -859,7 +869,11 @@ def run_hook_cli(argv: list[str] | None = None) -> int:
         print(json.dumps(out))
     except Exception as exc:
         _log_hook_error(payload, exc)
-        print("{}")
+        if args.event == "pre-tool":
+            safe_payload = payload if isinstance(payload, dict) else {}
+            print(json.dumps(_pre_tool_passthrough(_detect_format(safe_payload, args.format))))
+        else:
+            print("{}")
     return 0
 
 

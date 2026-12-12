@@ -388,7 +388,7 @@ def _check_c2_git_diff_run(repo: Path, env: dict[str, str]) -> tuple[dict[str, A
 
 def _pre_tool_expected_ok(out: dict[str, Any], expected: str) -> bool:
     if expected == "bailout":
-        return out == {}
+        return out == {"decision": "allow"}
     cmd_out = str(((out.get("overwrite") or {}).get("CommandLine")) or "")
     return out.get("decision") == expected and " run -- " in cmd_out
 

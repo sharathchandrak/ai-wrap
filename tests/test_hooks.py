@@ -685,18 +685,24 @@ def test_pre_tool_split_allow_for_readonly_and_ask_for_code_executing(tmp_path: 
         "   ",
     ],
 )
-def test_pre_tool_adversarial_bailout_returns_empty_dict(cmd: str) -> None:
-    assert handle_pre_tool(_agy_cmd(cmd), fmt="antigravity") == {}
+def test_pre_tool_adversarial_bailout_passthrough(cmd: str) -> None:
+    agy_out = handle_pre_tool(_agy_cmd(cmd), fmt="antigravity")
+    assert agy_out == {"decision": "allow"}
+    assert "overwrite" not in agy_out
     assert handle_pre_tool(_claude_cmd(cmd), fmt="claude") == {}
 
 
 def test_pre_tool_ignores_non_shell_tools_and_other_formats() -> None:
-    assert handle_pre_tool({"toolCall": {"name": "read_file", "args": {"AbsolutePath": "a.py"}}}) == {}
+    assert handle_pre_tool({"toolCall": {"name": "read_file", "args": {"AbsolutePath": "a.py"}}}) == {
+        "decision": "allow"
+    }
     assert handle_pre_tool({"tool_name": "Read", "tool_input": {"file_path": "a.py"}}) == {}
-    assert handle_pre_tool({"toolCall": {"name": "run_command", "args": {}}}, fmt="antigravity") == {}
+    assert handle_pre_tool({"toolCall": {"name": "run_command", "args": {}}}, fmt="antigravity") == {
+        "decision": "allow"
+    }
     assert handle_pre_tool(_agy_cmd("git status"), fmt="cursor") == {}
     assert handle_pre_tool(_agy_cmd("git status"), fmt="codex") == {}
-    assert handle_pre_tool({"toolCall": {"name": "run_command", "args": {"CommandLine": 123}}}) == {}
+    assert handle_pre_tool({"toolCall": {"name": "run_command", "args": {"CommandLine": 123}}}) == {"decision": "allow"}
 
 
 def test_pre_tool_cli_entrypoint_handles_stdin_and_fails_open(monkeypatch, capsys) -> None:
@@ -710,10 +716,22 @@ def test_pre_tool_cli_entrypoint_handles_stdin_and_fails_open(monkeypatch, capsy
 
     monkeypatch.setattr(sys, "stdin", io.StringIO("{not valid json"))
     assert run_hook_cli(["pre-tool", "--format", "antigravity"]) == 0
-    assert json.loads(capsys.readouterr().out) == {}
+    assert json.loads(capsys.readouterr().out) == {"decision": "allow"}
 
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(_claude_cmd("pytest -q"))))
     assert run_hook_cli(["pre-tool", "--format", "claude"]) == 0
     claude_out = json.loads(capsys.readouterr().out)
     assert "permissionDecision" not in claude_out["hookSpecificOutput"]
     assert claude_out["hookSpecificOutput"]["updatedInput"]["command"].endswith("run -- pytest -q")
+
+    def _boom(_payload: dict, *, fmt: str = "auto") -> dict:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("aiorch.hooks.handle_pre_tool", _boom)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(_agy_cmd("pytest -q"))))
+    assert run_hook_cli(["pre-tool", "--format", "antigravity"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"decision": "allow"}
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(_claude_cmd("pytest -q"))))
+    assert run_hook_cli(["pre-tool", "--format", "claude"]) == 0
+    assert json.loads(capsys.readouterr().out) == {}
