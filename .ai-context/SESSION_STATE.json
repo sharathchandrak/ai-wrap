@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Implemented v1.1 Cycle 2 on feat/v1.1-cycle2-shell-offload (pure-stdlib ai-wrap run, volatile template folding, split allow/ask PreToolUse shell guard, persistent --shell-guard setup, and Cycle 1/2 live benchmark harness).",
+  "current_objective": "v1.1.0 released across PyPI, GitHub Releases, VS Code Marketplace, and Open VSX.",
   "guardrails": [
     "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
@@ -216,16 +216,30 @@
     {
       "description": "feat(bench): add Cycle 1/2 live benchmark script and update v1.1 docs",
       "commit": "109c0fb"
+    },
+    {
+      "description": "chore: release v1.1.0 — zero-click warm resume, <50ms ai-wrap run, and opt-in PreToolUse shell guard",
+      "commit": "b8c45f8"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Approve final review, merge feat/v1.1-cycle2-shell-offload into main, and optionally push / cut v1.1.0.",
+  "next_action": "Upgrade local CLI/plugin to v1.1.0 and dogfood Cycle 1 warm resume + Cycle 2 shell offload.",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "feat/v1.1-cycle2-shell-offload",
-  "head_sha": "109c0fb1203fc749571c9ec0942003b5aa38ddf1",
+  "branch": "main",
+  "head_sha": "b8c45f878d3705809617e87ba4dce0a1456daedc",
   "recent_commits": [
+    {
+      "sha": "b8c45f8",
+      "subject": "chore: release v1.1.0 — zero-click warm resume, <50ms ai-wrap run, and opt-in PreToolUse shell guard",
+      "date": "2026-12-12"
+    },
+    {
+      "sha": "7d3382a",
+      "subject": "chore: update Cycle 2 handoff",
+      "date": "2026-12-12"
+    },
     {
       "sha": "109c0fb",
       "subject": "feat(bench): add Cycle 1/2 live benchmark script and update v1.1 docs",
@@ -240,18 +254,8 @@
       "sha": "4850023",
       "subject": "fix(hooks): harden PreToolUse against comments, ruff clusters, and flag quoting",
       "date": "2026-12-12"
-    },
-    {
-      "sha": "e3731c5",
-      "subject": "feat(hooks): add split allow/ask PreToolUse shell guard",
-      "date": "2026-12-12"
-    },
-    {
-      "sha": "f55fdec",
-      "subject": "feat(compress): add volatile-only template failure folding in skeleton",
-      "date": "2026-12-12"
     }
   ],
   "working_tree_changes": [],
-  "updated_at": "2026-12-11T21:13:24.540235Z"
+  "updated_at": "2026-12-12T05:37:48.927475Z"
 }
