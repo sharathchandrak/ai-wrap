@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "v1.1.0 released across PyPI, GitHub Releases, VS Code Marketplace, and Open VSX.",
+  "current_objective": "v1.1.1 released across PyPI, GitHub Releases, VS Code Marketplace, and Open VSX.",
   "guardrails": [
     "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
@@ -220,16 +220,39 @@
     {
       "description": "chore: release v1.1.0 — zero-click warm resume, <50ms ai-wrap run, and opt-in PreToolUse shell guard",
       "commit": "b8c45f8"
+    },
+    {
+      "description": "fix(hooks): emit decision=allow passthrough on Antigravity PreToolUse bailout and error",
+      "commit": "8930997"
+    },
+    {
+      "description": "chore: release v1.1.1 — fix Antigravity PreToolUse bailout passthrough",
+      "commit": "53b7586"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Upgrade local CLI/plugin to v1.1.0 and dogfood Cycle 1 warm resume + Cycle 2 shell offload.",
+  "next_action": "Upgrade local CLI/plugin to v1.1.1, re-enable ai-wrap setup --shell-guard, and dogfood Cycle 1 + Cycle 2.",
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "b8c45f878d3705809617e87ba4dce0a1456daedc",
+  "head_sha": "53b75868c79ff351a128d5b35ad8ff57c4e7e52b",
   "recent_commits": [
+    {
+      "sha": "53b7586",
+      "subject": "chore: release v1.1.1 — fix Antigravity PreToolUse bailout passthrough",
+      "date": "2026-12-12"
+    },
+    {
+      "sha": "8930997",
+      "subject": "fix(hooks): emit decision=allow passthrough on Antigravity PreToolUse bailout and error",
+      "date": "2026-12-12"
+    },
+    {
+      "sha": "dba779c",
+      "subject": "chore: refresh handoff after v1.1.0 release",
+      "date": "2026-12-12"
+    },
     {
       "sha": "b8c45f8",
       "subject": "chore: release v1.1.0 — zero-click warm resume, <50ms ai-wrap run, and opt-in PreToolUse shell guard",
@@ -239,23 +262,8 @@
       "sha": "7d3382a",
       "subject": "chore: update Cycle 2 handoff",
       "date": "2026-12-12"
-    },
-    {
-      "sha": "109c0fb",
-      "subject": "feat(bench): add Cycle 1/2 live benchmark script and update v1.1 docs",
-      "date": "2026-12-12"
-    },
-    {
-      "sha": "a619bef",
-      "subject": "feat(setup): add persistent opt-in --shell-guard PreToolUse wiring",
-      "date": "2026-12-12"
-    },
-    {
-      "sha": "4850023",
-      "subject": "fix(hooks): harden PreToolUse against comments, ruff clusters, and flag quoting",
-      "date": "2026-12-12"
     }
   ],
   "working_tree_changes": [],
-  "updated_at": "2026-12-12T05:37:48.927475Z"
+  "updated_at": "2026-12-12T07:27:02.322377Z"
 }
