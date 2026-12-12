@@ -760,12 +760,12 @@ function renderSavings(report: StatusReport): void {
         const ul = el("ul", { className: "handoff-list" });
         if (details.length) {
           for (const d of details) {
-            ul.appendChild(
-              el("li", undefined, [
-                el("span", { className: "mono", text: `[${d.target}] ` }),
-                document.createTextNode(d.message),
-              ]),
-            );
+            const kids: (HTMLElement | Text)[] = [];
+            if (d.target && !d.message.includes(d.target)) {
+              kids.push(el("span", { className: "mono", text: `[${d.target}] ` }));
+            }
+            kids.push(document.createTextNode(d.message));
+            ul.appendChild(el("li", undefined, kids));
           }
         } else {
           for (const msg of fallbackMsgs) {

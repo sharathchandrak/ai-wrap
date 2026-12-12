@@ -227,7 +227,10 @@ async function refresh() {
       const cSections = [];
       if (cWarnLen) {
         const itemsHtml = cDetails.length
-          ? cDetails.map(d => `<li><span class="mono">[${esc(d.target)}]</span> ${esc(d.message)}</li>`).join("")
+          ? cDetails.map(d => {
+              const prefix = d.target && !String(d.message || "").includes(d.target) ? `<span class="mono">[${esc(d.target)}]</span> ` : "";
+              return `<li>${prefix}${esc(d.message)}</li>`;
+            }).join("")
           : cWarnings.map(w => `<li>${esc(w)}</li>`).join("");
         cSections.push(`<h3>Warnings</h3><ul style="margin:2px 0 6px;padding-left:18px">${itemsHtml}</ul>`);
       }

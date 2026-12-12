@@ -40,9 +40,28 @@ _DIFF_SKELETON_BUDGET_TOKENS = 1200
 _LOG_SKELETON_BUDGET_TOKENS = 1500
 _LOCAL_SCHEMA_VERSION = 3
 _TRUTHY_ENV = frozenset({"1", "true", "yes", "on"})
-_DIRECT_TEST_RUNNERS = frozenset({"pytest", "ruff", "vitest", "npm", "pnpm", "cargo", "go"})
-_COMPOUND_LABEL_RUNNERS = frozenset({"npm", "pnpm", "cargo", "go"})
-_UV_TEST_RUNNERS = frozenset({"pytest", "ruff"})
+_DIRECT_TEST_RUNNERS = frozenset(
+    {
+        "pytest",
+        "ruff",
+        "vitest",
+        "jest",
+        "tsc",
+        "mypy",
+        "pyright",
+        "eslint",
+        "biome",
+        "npm",
+        "pnpm",
+        "yarn",
+        "bun",
+        "cargo",
+        "go",
+    }
+)
+_COMPOUND_LABEL_RUNNERS = frozenset({"npm", "pnpm", "yarn", "bun", "cargo", "go"})
+_SCRIPT_RUN_TOOLS = frozenset({"npm", "pnpm", "yarn", "bun"})
+_UV_TEST_RUNNERS = frozenset({"pytest", "ruff", "mypy", "pyright", "unittest"})
 _GIT_ARG_FLAGS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"})
 
 _PASS_SUMMARY_RE = re.compile(
@@ -51,7 +70,14 @@ _PASS_SUMMARY_RE = re.compile(
     r"|All checks passed"
     r"|test result:\s*ok"
     r"|Test Files\s+\d+\s+passed"
-    r"|^ok\s+\S+\s+\d"
+    r"|Test Suites:\s+\d+\s+passed"
+    r"|Tests:\s+\d+\s+passed"
+    r"|Success:\s+no issues found in \d+ source files?"
+    r"|\b0 errors,\s+\d+\s+warnings?"
+    r"|Found 0 errors"
+    r"|Finished\s+`?[\w-]+`?\s+profile"
+    r"|Checked \d+ files? in"
+    r"|^ok\s+\S+\s+(?:\d|\(cached\))"
     r")",
     re.IGNORECASE,
 )
@@ -187,20 +213,43 @@ def _git_subcommand(cmd: list[str]) -> str:
     return ""
 
 
+def _uv_runner_label(cmd: list[str]) -> str | None:
+    if len(cmd) < 3:
+        return None
+    idx = 1
+    while idx < len(cmd) and cmd[idx].startswith("-"):
+        idx += 1
+    if idx >= len(cmd) or cmd[idx] != "run":
+        return None
+    for tok in cmd[idx + 1 :]:
+        if not tok.startswith("-"):
+            stem = _exe_stem(tok)
+            return stem if stem in _UV_TEST_RUNNERS else None
+    return None
+
+
+def _python_runner_label(cmd: list[str]) -> str | None:
+    idx = 1
+    while idx < len(cmd) and cmd[idx].startswith("-") and cmd[idx] != "-m":
+        idx += 1
+    if idx + 1 < len(cmd) and cmd[idx] == "-m":
+        stem = _exe_stem(cmd[idx + 1])
+        return stem if stem in _UV_TEST_RUNNERS else None
+    return None
+
+
 def _test_runner_label(cmd: list[str]) -> str | None:
     exe = _exe_stem(cmd[0])
     if exe in _DIRECT_TEST_RUNNERS:
+        if exe in _SCRIPT_RUN_TOOLS and len(cmd) >= 3 and cmd[1] == "run" and not cmd[2].startswith("-"):
+            return f"{exe} run {cmd[2]}"
         if exe in _COMPOUND_LABEL_RUNNERS and len(cmd) >= 2 and not cmd[1].startswith("-"):
             return f"{exe} {cmd[1]}"
         return exe
-    if exe == "uv" and len(cmd) >= 3 and cmd[1] == "run":
-        for tok in cmd[2:]:
-            if not tok.startswith("-"):
-                stem = _exe_stem(tok)
-                return stem if stem in _UV_TEST_RUNNERS else None
-    if exe.startswith("python") and len(cmd) >= 3 and cmd[1] == "-m":
-        stem = _exe_stem(cmd[2])
-        return stem if stem in _UV_TEST_RUNNERS else None
+    if exe == "uv":
+        return _uv_runner_label(cmd)
+    if exe.startswith("python"):
+        return _python_runner_label(cmd)
     return None
 
 

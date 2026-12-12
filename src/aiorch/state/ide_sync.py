@@ -42,7 +42,18 @@ def _validate_targets(targets: Sequence[str] | None, *, default_all: bool = Fals
     return normalized
 
 
+def _maybe_refresh_warm_for_cline(root: Path) -> None:
+    try:
+        from aiorch.state.warm_context import refresh_warm_context
+
+        refresh_warm_context(root)
+    except Exception:
+        pass
+
+
 def _render_shim(root: Path, target: str) -> str:
+    if target == "cline":
+        _maybe_refresh_warm_for_cline(root)
     brief = build_handoff_prompt(root, include_warm=(target == "cline"))
     body = "\n".join(
         [

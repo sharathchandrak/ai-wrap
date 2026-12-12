@@ -470,7 +470,9 @@ export function renderDashboardHtml(nonce: string): string {
           if (cDetails.length) {
             cDetails.forEach(function (d) {
               var li = el("li");
-              li.appendChild(el("span", "mono", "[" + d.target + "] "));
+              if (d.target && String(d.message || "").indexOf(d.target) === -1) {
+                li.appendChild(el("span", "mono", "[" + d.target + "] "));
+              }
               li.appendChild(document.createTextNode(d.message));
               wul.appendChild(li);
             });

@@ -271,3 +271,29 @@ def test_bench_v1_1_script_passes_strict_offline(monkeypatch: pytest.MonkeyPatch
     report = bench_v1_1.run_benchmarks(strict=True)
     assert report["healthy"] is True, report["checks"]
     assert all(c["ok"] for c in report["checks"])
+
+
+@pytest.mark.parametrize(
+    ("cmd", "expected_label", "summary_line"),
+    [
+        (["npm", "run", "typecheck"], "npm run typecheck", "Found 0 errors. Watching for file changes."),
+        (["jest"], "jest", "Test Suites: 4 passed, 4 total"),
+        (["mypy", "src/"], "mypy", "Success: no issues found in 12 source files"),
+        (["pyright"], "pyright", "0 errors, 0 warnings, 0 informations"),
+        (["cargo", "clippy"], "cargo clippy", "Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.2s"),
+        (["go", "test", "./..."], "go test", "ok  \tgithub.com/org/pkg\t(cached)"),
+        (["uv", "--offline", "run", "pytest"], "pytest", "12 passed in 0.40s"),
+        (["python", "-u", "-m", "pytest"], "pytest", "8 passed in 0.25s"),
+    ],
+)
+def test_shell_runner_parses_multi_ecosystem_pass_summaries(
+    tmp_path: Path, cmd: list[str], expected_label: str, summary_line: str
+) -> None:
+    from aiorch.compress.shell_runner import _summarize_noisy_pass, _test_runner_label
+
+    assert _test_runner_label(cmd) == expected_label
+    noisy_log = "\n".join([f"detail line {i}" for i in range(80)] + [summary_line])
+    summary = _summarize_noisy_pass(expected_label, noisy_log, 42, ".ai-context/local/logs/captures/cap.log")
+    assert f"PASS {expected_label}" in summary
+    assert estimate_tokens(summary) <= 55
+    assert ";" in summary
