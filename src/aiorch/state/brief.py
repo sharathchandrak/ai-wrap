@@ -82,6 +82,9 @@ def _git_context_sections(root: Path, state) -> list[str]:
         parts.append("Recent commits:\n" + "\n".join(lines))
     if not gitinfo.is_git_repo(root):
         return parts
+    live_branch = gitinfo.current_branch(root)
+    if live_branch and state.branch and live_branch != state.branch:
+        parts.append(f"Live branch: {live_branch} (handoff recorded {state.branch})")
     commits = gitinfo.commits_since(root, state.head_sha)
     if commits:
         parts.append(f"Live git delta: {len(commits)} commit(s) since handoff.")

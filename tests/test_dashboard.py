@@ -120,6 +120,7 @@ def test_dashboard_and_status_expose_cycle5_observability_fields(tmp_path: Path)
         "warning_details",
         "formatDurationMs",
         "not_applicable",
+        "!String(d.message",
     ):
         assert marker in page, marker
 

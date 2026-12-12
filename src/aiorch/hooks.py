@@ -608,7 +608,6 @@ _GIT_SAFE_PRE_FLAGS = frozenset(
     }
 )
 _UV_SAFE_RUN_FLAGS = frozenset({"--offline", "--frozen", "--no-sync", "--locked", "-q", "--quiet"})
-_TEST_SUBCMD_TOOLS = frozenset({"npm", "pnpm", "cargo", "go"})
 
 
 def _extract_shell_command(payload: dict, resolved_fmt: str) -> str | None:
@@ -671,7 +670,7 @@ def _is_clean_word(tok: str) -> bool:
 
 
 def _strip_win_ext(name: str) -> str:
-    return name[:-4] if name.endswith((".exe", ".cmd")) else name
+    return name[:-4] if name.endswith((".exe", ".cmd", ".ps1", ".bat")) else name
 
 
 def _is_banned_flag(tok: str, *, is_go: bool) -> bool:
@@ -693,7 +692,7 @@ def _has_any_banned_flag(tokens: list[str], raw_tokens: list[str], *, is_go: boo
 def _is_already_wrapped(cmd: str, tokens: list[str]) -> bool:
     if cmd == "ai-wrap" or "aiorch.entrypoint" in tokens or "aiorch.hooks" in tokens:
         return True
-    return cmd.startswith("python") and "-m" in tokens
+    return cmd.startswith("python") and len(tokens) >= 3 and tokens[1] == "-m" and tokens[2].startswith("aiorch")
 
 
 def _classify_git(args: list[str], raw_args: list[str]) -> Literal["readonly"] | None:
@@ -759,6 +758,67 @@ def _skip_uv_safe_flags(args: list[str], raw_args: list[str], idx: int) -> int:
     return idx
 
 
+def _has_watch_flag(args: list[str], raw_args: list[str], *, include_watch_all: bool = False) -> bool:
+    for tok in (*args, *(t.strip("\"'") for t in raw_args)):
+        if tok in {"--watch", "-w"} or tok.startswith("--watch="):
+            return True
+        if include_watch_all and (tok == "--watchAll" or tok.startswith("--watchAll=")):
+            return True
+    return False
+
+
+def _classify_python(args: list[str], raw_args: list[str]) -> Literal["readonly", "test"] | None:
+    if len(args) < 2 or len(raw_args) < 2 or args[0] != "-m":
+        return None
+    if not _is_clean_word(raw_args[0]) or not _is_clean_bare_token(raw_args[1]):
+        return None
+    mod = args[1].lower()
+    if mod in {"pytest", "mypy", "unittest"}:
+        return "test"
+    if mod == "ruff":
+        return _classify_ruff(args[2:], raw_args[2:])
+    return None
+
+
+def _classify_js_pkg_runner(args: list[str], raw_args: list[str]) -> Literal["test"] | None:
+    if not args or not raw_args or not _is_clean_word(raw_args[0]):
+        return None
+    if args[0] == "test":
+        return "test"
+    if args[0] == "run" and len(args) >= 2 and len(raw_args) >= 2:
+        if _is_clean_bare_token(raw_args[1]) and args[1] in {"test", "lint", "typecheck", "check"}:
+            return "test"
+    return None
+
+
+def _classify_cargo(args: list[str], raw_args: list[str]) -> Literal["test"] | None:
+    if args and raw_args and args[0] in {"test", "check", "clippy"} and _is_clean_word(raw_args[0]):
+        return "test"
+    return None
+
+
+def _classify_go(args: list[str], raw_args: list[str]) -> Literal["test"] | None:
+    if args and raw_args and args[0] in {"test", "vet"} and _is_clean_word(raw_args[0]):
+        return "test"
+    return None
+
+
+def _classify_tsc(args: list[str], raw_args: list[str]) -> Literal["test"] | None:
+    if _has_watch_flag(args, raw_args):
+        return None
+    if "--noEmit" in _pre_double_dash(args) and "--noEmit" in _pre_double_dash(raw_args):
+        return "test"
+    return None
+
+
+def _classify_jest(args: list[str], raw_args: list[str]) -> Literal["test"] | None:
+    return None if _has_watch_flag(args, raw_args, include_watch_all=True) else "test"
+
+
+def _classify_pyright(args: list[str], raw_args: list[str]) -> Literal["test"] | None:
+    return None if _has_watch_flag(args, raw_args) else "test"
+
+
 def _classify_uv(args: list[str], raw_args: list[str]) -> Literal["readonly", "test"] | None:
     idx = _skip_uv_safe_flags(args, raw_args, 0)
     if idx >= len(args) or idx >= len(raw_args) or args[idx] != "run" or not _is_clean_word(raw_args[idx]):
@@ -767,16 +827,10 @@ def _classify_uv(args: list[str], raw_args: list[str]) -> Literal["readonly", "t
     if idx >= len(args) or idx >= len(raw_args) or not _is_clean_bare_token(raw_args[idx]):
         return None
     runner = _strip_win_ext(args[idx].lower())
-    if runner == "pytest":
+    if runner in {"pytest", "mypy", "pyright"}:
         return "test"
     if runner == "ruff":
         return _classify_ruff(args[idx + 1 :], raw_args[idx + 1 :])
-    return None
-
-
-def _classify_test_subcmd(args: list[str], raw_args: list[str]) -> Literal["test"] | None:
-    if args and raw_args and args[0] == "test" and _is_clean_word(raw_args[0]):
-        return "test"
     return None
 
 
@@ -788,15 +842,22 @@ def _classify_shell_command(tokens: list[str], raw_tokens: list[str]) -> Literal
         return None
     if _has_any_banned_flag(tokens[1:], raw_tokens[1:], is_go=(cmd == "go")):
         return None
-    if cmd == "pytest":
+    if cmd in {"pytest", "mypy"}:
         return "test"
-    if cmd in _TEST_SUBCMD_TOOLS:
-        return _classify_test_subcmd(tokens[1:], raw_tokens[1:])
+    if cmd.startswith("python"):
+        return _classify_python(tokens[1:], raw_tokens[1:])
     handlers = {
         "git": _classify_git,
         "ruff": _classify_ruff,
         "uv": _classify_uv,
         "vitest": _classify_vitest,
+        "npm": _classify_js_pkg_runner,
+        "pnpm": _classify_js_pkg_runner,
+        "cargo": _classify_cargo,
+        "go": _classify_go,
+        "tsc": _classify_tsc,
+        "jest": _classify_jest,
+        "pyright": _classify_pyright,
     }
     handler = handlers.get(cmd)
     return handler(tokens[1:], raw_tokens[1:]) if handler is not None else None

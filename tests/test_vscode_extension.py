@@ -75,3 +75,4 @@ def test_vscode_extension_manifest_and_source() -> None:
     assert dashboard.index(".hidden { display: none !important; }") > dashboard.index(".custom-dur-row")
     assert '<details id="preset-details" class="preset-details">' in dashboard
     assert '<details id="preset-details" class="preset-details" open>' not in dashboard
+    assert "indexOf(d.target) === -1" in dashboard

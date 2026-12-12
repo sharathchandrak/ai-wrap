@@ -292,3 +292,25 @@ def test_warm_brief_total_cap_and_resume_mcp_prompt_integration(git_repo: Path) 
     capped = build_handoff_prompt(git_repo, include_warm=True)
     assert len(capped) <= WARM_BRIEF_TOTAL_CAP
     assert "Warm mid-feature context:" in capped
+
+
+def test_sync_cline_refreshes_warm_context_and_flags_live_branch_mismatch(git_repo: Path) -> None:
+    from aiorch.state.brief import build_handoff_prompt
+    from aiorch.state.store import load_state, save_state
+    from tests.conftest import run_git
+
+    init_context(git_repo, name="branch-sync")
+    run_git(git_repo, "add", ".")
+    run_git(git_repo, "commit", "-m", "init")
+    state = load_state(git_repo)
+    orig_branch = state.branch
+    save_state(git_repo, state, trigger="update")
+
+    # Dirty edit after save_state + switch branch without running handoff update
+    run_git(git_repo, "checkout", "-b", "feat/live-branch")
+    (git_repo / "live_edit.py").write_text("def live_fn() -> int:\n    return 7\n", encoding="utf-8")
+
+    sync_ide_shims(git_repo, targets=["cline"])
+    cline_text = (git_repo / ".clinerules" / "ai-wrap.md").read_text(encoding="utf-8")
+    assert "def live_fn() -> int [L1-2]" in cline_text
+    assert f"Live branch: feat/live-branch (handoff recorded {orig_branch})" in build_handoff_prompt(git_repo)

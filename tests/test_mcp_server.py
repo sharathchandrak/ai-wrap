@@ -320,6 +320,9 @@ def test_mcp_app_dashboard_and_app_only_tools(tmp_path: Path, monkeypatch: pytes
     ):
         assert marker in html, marker
     assert '<details id="preset-details" class="preset-details" open>' not in html
+    assert ".message.includes(" in html
+    app_ts = (Path(__file__).resolve().parents[1] / "ui" / "mcp-app" / "src" / "app.ts").read_text(encoding="utf-8")
+    assert "!d.message.includes(d.target)" in app_ts
 
     custom_html = tmp_path / "custom.html"
     custom_html.write_text("<html><body>dev-override</body></html>", encoding="utf-8")
