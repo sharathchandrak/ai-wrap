@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "v1.2.0 released: Cycle 3 (worktree-shared telemetry/cache) & Cycle 4 (durable file-scoped Q&A cache, anti-starvation repomap, clean-HEAD warm context) shipped.",
+  "current_objective": "Cycle 5 merged on main: additive status_report() observability projections and 3-surface UI polish.",
   "guardrails": [
     "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
@@ -240,16 +240,30 @@
     {
       "description": "chore: release v1.2.0 — worktree-shared telemetry/cache, durable Q&A cache, repomap & warm-context fixes",
       "commit": "d0d93f3"
+    },
+    {
+      "description": "feat(cycle5): add observability status projections and 3-surface UI polish",
+      "commit": "3094d3c"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Start Cycle 5 (v1.1/v1.2 observability & context-budget UI polish) or upgrade local CLI to v1.2.0.",
+  "next_action": "Start Cycle 6 (live dogfood tuning) or cut v1.2.1 / v1.3.0 release after CI is green.",
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "d0d93f31c52c57884c2bc51d90e0ce2cf39178bd",
+  "head_sha": "3094d3ca39441728bc060300d1b09ec4d89d794a",
   "recent_commits": [
+    {
+      "sha": "3094d3c",
+      "subject": "feat(cycle5): add observability status projections and 3-surface UI polish",
+      "date": "2026-12-12"
+    },
+    {
+      "sha": "0af64c8",
+      "subject": "chore: refresh handoff after v1.2.0 release",
+      "date": "2026-12-12"
+    },
     {
       "sha": "d0d93f3",
       "subject": "chore: release v1.2.0 — worktree-shared telemetry/cache, durable Q&A cache, repomap & warm-context fixes",
@@ -264,18 +278,8 @@
       "sha": "08b5372",
       "subject": "chore: refresh handoff after Cycle 3",
       "date": "2026-12-12"
-    },
-    {
-      "sha": "ea355a8",
-      "subject": "feat(state): share telemetry.db and semantic_cache.db across linked git worktrees",
-      "date": "2026-12-12"
-    },
-    {
-      "sha": "c108b5e",
-      "subject": "chore: refresh handoff after v1.1.1 release",
-      "date": "2026-12-12"
     }
   ],
   "working_tree_changes": [],
-  "updated_at": "2026-12-12T12:33:05.809357Z"
+  "updated_at": "2026-12-12T14:55:40.367985Z"
 }
