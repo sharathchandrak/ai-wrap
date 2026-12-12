@@ -212,3 +212,19 @@ Format:
 - Decision: Tune `compress/skeleton.py` (`FAILURE_ANCHOR_RES`) and `compress/fidelity.py` (`_CLASS_RE`, `_IGNORED_CODE_RE`, `_RUST_TEST_RE`, `_ERR_CODE_RE`) for real-world Python/pytest, Rust/Cargo, JS/TS/pnpm/Vitest, Go, and CI runner logs while filtering benign tokens (`ERROR_COUNT = 0`, `SHA256`, `PY312`, `PEP561`, `ES2022`, `test_ValueError`). Freeze the `1.x` contracts in `docs/CONTRACTS.md` and lock them via `tests/test_contracts.py` (covering `SessionState` schema `version: 1`, zero-network `status_report()`, the 25-tool / 5-resource / 1-prompt MCP surface, `last_hook.json` `schema_version: 1`, and AST-verified `D5` isolation + pure-stdlib top-level imports in `hooks.py` and `filtering.py`).
 - Rationale: Real-world build/test logs span multiple ecosystems beyond the initial 12 Python exceptions, and locking external machine contracts in executable tests prevents accidental breaking changes across `1.x` releases without adding runtime dependencies or violating `D-0007`.
 - Consequences: Future `1.x` changes to `SESSION_STATE.json`, `status --json`, MCP tool/resource/prompt registries, or `last_hook.json` must be additive-only or update the frozen contract explicitly; `tests/test_contracts.py` enforces `D5` module boundaries and pure-stdlib fast-path imports on every CI run.
+
+## D-0016 — Zero-click warm context, fast-path shell offload, worktree sharing & observability (`v1.1.0`–`v1.3.1`, Cycles 1–6)
+
+- Date: 2026-12-12
+- Status: accepted
+- Decision: Keep `SessionStart`/`Stop`/`PreToolUse` and `ai-wrap run` 100% deterministic and pure-stdlib (`warm_context.json`, `[Lstart-Lend]` hotness repomap, template failure folding, split `allow`/`ask` shell guard with Windows `.ps1`/`.bat` stripping and multi-ecosystem runner coverage), share `telemetry.db` and schema-v3 `semantic_cache.db` (`related_files`/`file_hashes`) across linked git worktrees while isolating per-worktree state, and surface additive `status_report()` observability across MCP App, VS Code webview, and `/dashboard`.
+- Rationale: Eliminates cold-start re-read storms and native shell bypasses in `<50ms` without 3B cold-load latency, preserves `D5` / `D-0007` / `1.x` frozen contracts, and keeps worktree savings attributed to the main repo.
+- Consequences: `hooks.py`, `filtering.py`, `captures.py`, and `shell_runner.py` remain top-level pure-stdlib; `status_report()` remains 0-network / 0-GPU-subprocess and additive-only.
+
+## D-0017 — PR-only merge workflow and `main` branch protection
+
+- Date: 2026-12-12
+- Status: accepted
+- Decision: Route all changes (features, docs, releases) through isolated worktrees and GitHub PRs targeting protected `main` (`enforce_admins: true`, linear history, all 7 CI checks required) instead of committing or pushing directly to `main`.
+- Rationale: Guarantees cross-OS (`ubuntu`, `macos`, `windows`) CI, contract locks, and user review gate every change before landing on `main`.
+- Consequences: Post-release handoff refreshes on local `main` must either fold into the next branch or land via PR.

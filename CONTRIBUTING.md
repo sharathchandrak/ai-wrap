@@ -17,19 +17,26 @@ All tests **must run 100% offline** — never require a running Ollama server, n
 
 ```bash
 uv run ruff check .
+uv run ruff format --check src tests scripts
 uv run pytest
+uv run ai-wrap validate
+uv run python scripts/bench_v1_1.py --strict
 ```
+
+When modifying `ui/mcp-app/` or `extensions/vscode/`, also rebuild and type-check those packages (`npm run typecheck && npm run build` / `npm run compile`).
 
 ## Architecture Guardrails
 
-1. **D5 Subscription Boundary:** Core modules (`aiorch.state`, `aiorch.compress`, `aiorch.mcp`, `aiorch.telemetry`) must **never** import from `aiorch.proxy` or `aiorch.router`, and must never make cloud API calls or require API keys.
+1. **D5 Subscription Boundary:** Core modules (`aiorch.state`, `aiorch.compress`, `aiorch.cache`, `aiorch.telemetry`, `aiorch.system`, `aiorch.hooks`, `aiorch.mcp`) must **never** import from `aiorch.proxy` or `aiorch.router`, and must never make cloud API calls or require API keys.
 2. **D9 Fixed-Point Handoff:** Commits touching only `.ai-context/` are excluded from staleness checks and completed-step appends via git pathspec `:(exclude).ai-context/`.
 3. **Human Ownership:** `.ai-context/ARCHITECTURE.md`, `.ai-context/DECISIONS.md`, and human-owned fields of `SESSION_STATE.json` are never overwritten silently after `init`.
 4. **Core vs `[proxy]` Extra:** Keep core `pyproject.toml` dependencies minimal (`typer`, `httpx`, `pydantic`, `rich`); `fastapi` and `uvicorn` belong strictly in `[project.optional-dependencies] proxy`.
 
 ## Pull Request Checklist
 
-- [ ] `uv run ruff check .` passes (including `C90` complexity <= 10).
-- [ ] `uv run pytest` passes offline with tests covering new/changed behavior.
-- [ ] D5 import boundary preserved.
-- [ ] User-facing docs (`README.md`, `CHANGELOG.md`) updated if CLI/config behavior changed.
+- [ ] `uv run ruff check .` and `uv run ruff format --check src tests scripts` pass (including `C90` complexity <= 10).
+- [ ] `uv run pytest` passes offline (including `tests/test_contracts.py` and `tests/test_plugin_bundle.py`) with tests covering new/changed behavior.
+- [ ] `uv run ai-wrap validate` passes and D5 / pure-stdlib import boundaries are preserved.
+- [ ] UI assets rebuilt (`src/aiorch/mcp/assets/status_app.html` / `extensions/vscode`) if frontend files changed.
+- [ ] User-facing docs (`README.md`, `CHANGELOG.md`) and version manifests (7-manifest lockstep on releases) updated when applicable.
+- [ ] All changes land via PRs against `main` (`main` branch protection enforces linear history and all 7 CI checks).

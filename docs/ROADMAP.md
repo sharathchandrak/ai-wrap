@@ -23,7 +23,7 @@ Living status and upcoming tracks for `ai-wrap` (governed by [D-0007](../.ai-con
 
 ## Queued Incremental Tracks
 
-Picked up incrementally based on real daily-driver usage (`v1.1.x` / `v1.2` enhancement cycles + Track 1):
+Cycles 3–6 are shipped (`v1.2.0`–`v1.3.1`); remaining queued work focuses on Homebrew/Winget packaging (`Track 1`) and future dogfood priorities:
 
 ### Active Dogfooding Enhancement Cycles
 - **Cycle 3 — Worktree-Shared Telemetry & Q&A Cache *(implemented)*:** Pure-stdlib `shared_context_root()` shares `telemetry.db` and `semantic_cache.db` across linked git worktrees while keeping `warm_context.json`, `captures/`, and `last_hook.json` per worktree.
@@ -33,7 +33,7 @@ Picked up incrementally based on real daily-driver usage (`v1.1.x` / `v1.2` enha
 
 ### Track 1 — Distribution & Package Managers
 - **VS Code Marketplace & Open VSX auto-publishing *(shipped in `v0.9.2`)*:** `VSCE_PAT` and `OVSX_PAT` secrets configured (`ai-wrap` publisher/namespace); tagged releases attach `.vsix` to GitHub Releases and auto-publish to both registries with `--skip-duplicate`.
-- **Homebrew & Winget manifests:** Publish `Formula/ai-wrap.rb` and Winget manifests pointing at GitHub Release / PyPI artifacts once `0.9.x` stabilizes.
+- **Homebrew & Winget manifests:** Publish `Formula/ai-wrap.rb` and Winget manifests pointing at GitHub Release / PyPI artifacts.
 
 ### Track 2 — Live Runtime & Multi-IDE Verification *(shipped in `v1.0.0`)*
 - **Loopback + live `llama-server` / `openai_compat` E2E harness *(shipped)*:** `scripts/e2e_lifecycle.py` Phase 8 runs a stdlib loopback single-slot `openai_compat` + split multi-model embedding check on every `--strict` run, and `--live-openai-compat <url>` (optional `--live-embed-url <url>`) smoke-tests a running `llama.cpp` `llama-server` / LM Studio instance end-to-end.
@@ -41,4 +41,4 @@ Picked up incrementally based on real daily-driver usage (`v1.1.x` / `v1.2` enha
 
 ### Track 3 — `v1.0.0` Stability & Contract Freeze *(shipped in `v1.0.0`)*
 - **Real-world compression tuning *(shipped)*:** Expanded `compress/skeleton.py` and `compress/fidelity.py` across pytest, Rust/Cargo, JS/TS/pnpm/Vitest, Go, and CI logs while excluding benign zero/version/hash tokens (`SHA256`, `PY312`, `PEP561`, `ES2022`, `test_ValueError`).
-- **Contract freeze *(shipped)*:** Documented `1.x` compatibility policy and contracts in [docs/CONTRACTS.md](CONTRACTS.md) and locked `.ai-context/SESSION_STATE.json` schema `v1`, `status --json` (14 keys + `offload`/`roi`/`models`/`handoff`), the 25-tool / 5-resource / 1-prompt MCP surface, `last_hook.json` `schema_version: 1`, and AST-checked `D5`/pure-stdlib boundaries in `tests/test_contracts.py`.
+- **Contract freeze *(shipped)*:** Documented `1.x` compatibility policy and contracts in [docs/CONTRACTS.md](CONTRACTS.md) and locked `.ai-context/SESSION_STATE.json` schema `v1`, `status --json` (`15` top-level keys, additive-only), the 25-tool / 5-resource / 1-prompt MCP surface, `last_hook.json` `schema_version: 1`, and AST-checked `D5`/pure-stdlib boundaries in `tests/test_contracts.py`.
