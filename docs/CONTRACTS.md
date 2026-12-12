@@ -44,7 +44,7 @@ Source: [`src/aiorch/status.py`](../src/aiorch/status.py).
 
 **Operational guarantee:** `status_report()` performs **zero** network requests and **zero** GPU/Ollama subprocess calls.
 
-### Top-Level Keys (14)
+### Top-Level Keys (15)
 
 - `version` (`str`)
 - `preset` (`"max_quality" | "balanced" | "quota_saver"`)
@@ -54,19 +54,20 @@ Source: [`src/aiorch/status.py`](../src/aiorch/status.py).
 - `roi` (`dict`) — legacy 7-key numeric projection:
   `local_tokens`, `cloud_tokens`, `offload_ratio`, `compression_tokens`, `cache_hits`, `cache_tokens_saved`, `est_cost_saved_usd`
 - `offload` (`dict`):
-  - `offload.repo` (10 keys): `tokens_kept_out_of_cloud`, `compression_runs`, `compression_net_tokens_saved`, `compression_local_compute_tokens`, `tier0_runs`, `cache_hits`, `cache_tokens_saved`, `local_proxy_tokens`, `cloud_proxy_tokens`, `proxy_offload_ratio`
+  - `offload.repo` (12 keys): `tokens_kept_out_of_cloud`, `compression_runs`, `compression_net_tokens_saved`, `compression_local_compute_tokens`, `compression_by_kind` (`dict[str, {runs, net_tokens_saved}]` with canonical `shell`, `tier0`, `diff`, `log`), `tier0_runs`, `cache_hits`, `cache_tokens_saved`, `cache` (`{entries, fresh_entries, scoped_entries, stale_entries}`), `local_proxy_tokens`, `cloud_proxy_tokens`, `proxy_offload_ratio`
   - `offload.global` (5 keys): `cloud_tracked`, `cloud_24h_tokens`, `cloud_24h_requests`, `cloud_24h_cost_usd`, `cloud_sources`
 - `models` (`dict`, 13 keys):
   `active_profile`, `profile_source`, `router`, `coder`, `heavy`, `embed_model`, `ollama_base_url`, `backend`, `base_url`, `embed_backend`, `embed_base_url`, `capabilities`, `cache_partition`
   - `models.capabilities` (6 keys): `backend`, `can_pull`, `can_inspect_loaded`, `can_switch_model`, `can_switch_embed`, `can_embed`
   - `models.cache_partition` (2 keys): `model`, `prefix_scheme`
 - `proxy` (`dict`, 1 key): `has_cloud_providers` (`bool`)
+- `setup` (`dict`, 1 key): `shell_guard` (`bool`)
 - `daily_savings` (`list[dict]`)
 - `recent` (`dict`, 2 keys): `requests` (`list[dict]`), `compressions` (`list[dict]`)
-- `handoff` (`dict | null`) — `null` when uninitialized; when initialized (11 keys):
-  `objective`, `next_action`, `active_provider`, `stale_commits`, `branch`, `head_sha`, `guardrails`, `known_issues`, `active_working_set`, `last_verification`, `hook_receipt`
+- `handoff` (`dict | null`) — `null` when uninitialized; when initialized (12 keys):
+  `objective`, `next_action`, `active_provider`, `stale_commits`, `branch`, `head_sha`, `guardrails`, `known_issues`, `active_working_set`, `last_verification`, `hook_receipt`, `warm_context` (`{exists, stale, head_match, generated_at, hot_symbols_count, hot_symbols_chars, cached_qa_topics_count, dirty_files_count}`)
 - `usage_summary` (`dict`, 3 keys): `totals_24h`, `windows`, `runaway_alerts`
-- `context_budget` (`dict`, 4 keys): `total_tokens`, `window_tokens`, `utilization_pct`, `warning_count`
+- `context_budget` (`dict`, 7 keys): `total_tokens`, `window_tokens`, `utilization_pct`, `warning_count`, `warnings`, `warning_details` (`list[{code, target, category, message}]`), `largest_items` (`list[{name, category, tokens}]`)
 
 ---
 

@@ -26,7 +26,20 @@ def _measure_file(root: Path, rel_path: str, category: str) -> dict | None:
     }
 
 
-def _collect_working_set(root: Path, warnings: list[str]) -> list[dict]:
+def _add_warning(
+    warnings: list[str],
+    warning_details: list[dict[str, str]],
+    *,
+    code: str,
+    target: str,
+    category: str,
+    message: str,
+) -> None:
+    warnings.append(message)
+    warning_details.append({"code": code, "target": target, "category": category, "message": message})
+
+
+def _collect_working_set(root: Path, warnings: list[str], warning_details: list[dict[str, str]]) -> list[dict]:
     items: list[dict] = []
     try:
         state = load_state(root)
@@ -38,30 +51,59 @@ def _collect_working_set(root: Path, warnings: list[str]) -> list[dict]:
             continue
         item = _measure_file(root, rel, "working_set")
         if item is None:
-            warnings.append(f"Active working-set file missing on disk: {rel}")
+            _add_warning(
+                warnings,
+                warning_details,
+                code="missing_working_set",
+                target=rel,
+                category="working_set",
+                message=f"Active working-set file missing on disk: {rel}",
+            )
             items.append({"name": rel, "category": "working_set", "tokens": 0, "bytes": 0, "missing": True})
         else:
             items.append(item)
     return items
 
 
-def _collect_ai_context(resolved: Path, warnings: list[str]) -> list[dict]:
+def _collect_ai_context(resolved: Path, warnings: list[str], warning_details: list[dict[str, str]]) -> list[dict]:
     ctx = context_dir(resolved)
     if not ctx.is_dir():
-        warnings.append("No .ai-context/ directory found (run `ai-wrap init`).")
+        _add_warning(
+            warnings,
+            warning_details,
+            code="missing_context",
+            target=".ai-context/",
+            category="ai_context",
+            message="No .ai-context/ directory found (run `ai-wrap init`).",
+        )
         return []
     items: list[dict] = []
     for fname in (HANDOFF_FILE, ARCH_FILE, DECISIONS_FILE, STATE_FILE):
-        measured = _measure_file(resolved, f".ai-context/{fname}", "ai_context")
+        rel = f".ai-context/{fname}"
+        measured = _measure_file(resolved, rel, "ai_context")
         if measured is None:
             continue
         items.append(measured)
         if fname == HANDOFF_FILE and measured["tokens"] > 2500:
-            warnings.append(
-                f".ai-context/HANDOFF.md is {measured['tokens']} tokens (>2500); trim completed steps or brief."
+            _add_warning(
+                warnings,
+                warning_details,
+                code="handoff_large",
+                target=rel,
+                category="ai_context",
+                message=(
+                    f".ai-context/HANDOFF.md is {measured['tokens']} tokens (>2500); trim completed steps or brief."
+                ),
             )
         if fname == DECISIONS_FILE and measured["tokens"] > 4000:
-            warnings.append(f".ai-context/DECISIONS.md is {measured['tokens']} tokens (>4000); keep entries concise.")
+            _add_warning(
+                warnings,
+                warning_details,
+                code="decisions_large",
+                target=rel,
+                category="ai_context",
+                message=f".ai-context/DECISIONS.md is {measured['tokens']} tokens (>4000); keep entries concise.",
+            )
     return items
 
 
@@ -71,8 +113,9 @@ def analyze_context_budget(root: Path, *, window_tokens: int = DEFAULT_CONTEXT_W
         raise ValueError("window_tokens must be positive")
     resolved = root.resolve()
     warnings: list[str] = []
-    items = _collect_ai_context(resolved, warnings)
-    items.extend(_collect_working_set(resolved, warnings))
+    warning_details: list[dict[str, str]] = []
+    items = _collect_ai_context(resolved, warnings, warning_details)
+    items.extend(_collect_working_set(resolved, warnings, warning_details))
 
     repo_map = build_repo_map(resolved)
     if repo_map.est_tokens > 0 and repo_map.files_total > 0:
@@ -90,12 +133,28 @@ def analyze_context_budget(root: Path, *, window_tokens: int = DEFAULT_CONTEXT_W
         measured = _measure_file(resolved, rel_path, f"ide_shim:{target}")
         if measured is not None:
             items.append(measured)
+            if measured["tokens"] > 2000:
+                _add_warning(
+                    warnings,
+                    warning_details,
+                    code="shim_large",
+                    target=rel_path,
+                    category=f"ide_shim:{target}",
+                    message=f"{rel_path} is {measured['tokens']} tokens (>2000); review IDE rule/shim bloat.",
+                )
 
     total_tokens = sum(int(i["tokens"]) for i in items)
     util_pct = round((total_tokens / window_tokens) * 100.0, 2)
     if util_pct > 10.0:
-        warnings.append(
-            f"Context footprint uses {util_pct}% of {window_tokens:,} token window (>10%); review largest items."
+        _add_warning(
+            warnings,
+            warning_details,
+            code="high_utilization",
+            target="context_window",
+            category="context_window",
+            message=(
+                f"Context footprint uses {util_pct}% of {window_tokens:,} token window (>10%); review largest items."
+            ),
         )
 
     ranked = sorted(items, key=lambda i: int(i["tokens"]), reverse=True)
@@ -106,4 +165,5 @@ def analyze_context_budget(root: Path, *, window_tokens: int = DEFAULT_CONTEXT_W
         "items": ranked,
         "largest_items": ranked[:5],
         "warnings": warnings,
+        "warning_details": warning_details,
     }

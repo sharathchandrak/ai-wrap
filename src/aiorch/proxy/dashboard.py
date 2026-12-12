@@ -36,15 +36,19 @@ DASHBOARD_HTML = """<!doctype html>
     <p class="muted" id="handoff"></p>
     <details id="handoff-details" style="margin-top:6px;display:none"><summary id="handoff-details-summary" class="muted" style="cursor:pointer"></summary><div id="handoff-details-body" style="margin-top:6px"></div></details>
     <p class="muted" id="hook-receipt"></p>
+    <p class="muted" id="warm-guard-status"></p>
     <p class="muted mono" id="models-info"></p></div>
   <div class="card"><h2>Savings &amp; local work</h2>
     <h3>This Repo · All-Time</h3>
     <div class="metric" id="kept-local">-</div>
     <p class="muted" id="repo-breakdown"></p>
+    <p class="muted mono" id="kind-breakdown"></p>
+    <p class="muted" id="cache-breakdown"></p>
     <p class="muted" id="local-compute"></p>
     <h3>All Repos · 24h</h3>
     <p class="muted" id="global-cloud"></p>
-    <p class="muted" id="budget"></p></div>
+    <p class="muted" id="budget"></p>
+    <details id="context-details" style="margin-top:6px;display:none"><summary id="context-details-summary" class="muted" style="cursor:pointer"></summary><div id="context-details-body" style="margin-top:6px"></div></details></div>
 </div>
 <div class="card"><h2>Providers</h2><table id="providers"></table></div>
 <div class="row">
@@ -130,6 +134,20 @@ async function refresh() {
     el("hook-receipt").textContent = (ss && hookAge)
       ? `Startup hook: ${ss.format || "hook"} (${Number(ss.injected_chars || 0)} chars · ${hookAge}${ss.truncated ? " · truncated" : ""})`
       : "";
+    const statusBits = [];
+    const warm = s.handoff?.warm_context;
+    if (warm) {
+      if (!warm.exists) {
+        statusBits.push("Warm: none");
+      } else {
+        const wReason = warm.stale ? `${warm.head_match === false ? "head drift" : "dirty drift"} · ` : "";
+        statusBits.push(`Warm: ${warm.stale ? "stale" : "fresh"} (${wReason}${Number(warm.hot_symbols_count || 0)} sym · ${Number(warm.hot_symbols_chars || 0)}c · ${Number(warm.cached_qa_topics_count || 0)} Q&A)`);
+      }
+    }
+    if (s.setup !== undefined) {
+      statusBits.push(`Shell guard: ${s.setup.shell_guard ? "on" : "off"}`);
+    }
+    el("warm-guard-status").textContent = statusBits.join(" | ");
     const m = s.models;
     const embInfo = m ? (m.embed_backend ? `${m.embed_backend}${m.embed_base_url ? ` (${m.embed_base_url})` : ""}` : "same") : "";
     el("models-info").textContent = m
@@ -156,6 +174,21 @@ async function refresh() {
       parts.push(`Proxy Local Ratio: ${Math.round(proxyRatio * 100)}%`);
     }
     el("repo-breakdown").textContent = parts.join(" | ");
+    const byKind = repo?.compression_by_kind;
+    if (byKind) {
+      const kindOrder = ["shell", "tier0", "diff", "log"];
+      const kindKeys = kindOrder.concat(Object.keys(byKind).filter(k => !kindOrder.includes(k)));
+      el("kind-breakdown").textContent = kindKeys
+        .filter(k => byKind[k])
+        .map(k => `${k}: ${Number(byKind[k].net_tokens_saved || 0).toLocaleString()}t (${Number(byKind[k].runs || 0)})`)
+        .join(" · ");
+    } else {
+      el("kind-breakdown").textContent = "";
+    }
+    const cacheSum = repo?.cache;
+    el("cache-breakdown").textContent = cacheSum
+      ? `Q&A cache: ${Number(cacheSum.fresh_entries || 0)} fresh · ${Number(cacheSum.scoped_entries || 0)} file-scoped · ${Number(cacheSum.stale_entries || 0)} stale (${Number(cacheSum.entries || 0)} total)`
+      : "";
     el("local-compute").textContent = `Local model compute: ${localCompute.toLocaleString()} tok (on-device, $0)`;
 
     const u24 = s.usage_summary?.totals_24h;
@@ -170,9 +203,36 @@ async function refresh() {
       : "Tracked Cloud Usage: Not tracked (IDE subscription)";
 
     const ctx = s.context_budget;
+    const warnCount = ctx ? Number(ctx.warning_count || 0) : 0;
     el("budget").textContent =
-      (ctx ? `Context budget: ${Number(ctx.total_tokens || 0).toLocaleString()} tok (${ctx.utilization_pct}%)` : "") +
+      (ctx ? `Context budget: ${Number(ctx.total_tokens || 0).toLocaleString()} tok (${ctx.utilization_pct}%${warnCount > 0 ? ` · ${warnCount}w` : ""})` : "") +
       (s.usage_summary?.runaway_alerts ? ` | alerts: ${s.usage_summary.runaway_alerts}` : "");
+    const cd = el("context-details");
+    const cDetails = ctx?.warning_details || [];
+    const cWarnings = ctx?.warnings || [];
+    const cLargest = ctx?.largest_items || [];
+    const cWarnLen = cDetails.length || cWarnings.length;
+    if (cWarnLen || cLargest.length) {
+      const targets = Array.from(new Set(cDetails.map(d => d.target).filter(Boolean)));
+      el("context-details-summary").textContent = cWarnLen
+        ? `Context warnings (${cWarnLen})${targets.length ? `: ${targets.join(", ")}` : ""}`
+        : `Context footprint (top ${cLargest.length} items)`;
+      const cSections = [];
+      if (cWarnLen) {
+        const itemsHtml = cDetails.length
+          ? cDetails.map(d => `<li><span class="mono">[${esc(d.target)}]</span> ${esc(d.message)}</li>`).join("")
+          : cWarnings.map(w => `<li>${esc(w)}</li>`).join("");
+        cSections.push(`<h3>Warnings</h3><ul style="margin:2px 0 6px;padding-left:18px">${itemsHtml}</ul>`);
+      }
+      if (cLargest.length) {
+        cSections.push(`<h3>Largest context items</h3><ul style="margin:2px 0 6px;padding-left:18px">${cLargest.map(i => `<li><span class="mono">${esc(i.name)}</span> — ${Number(i.tokens || 0).toLocaleString()} tok</li>`).join("")}</ul>`);
+      }
+      el("context-details-body").innerHTML = cSections.join("");
+      cd.style.display = "block";
+    } else {
+      cd.style.display = "none";
+      el("context-details-body").innerHTML = "";
+    }
 
     el("providers").innerHTML = "<thead><tr><th scope='col'>provider</th><th scope='col'>model</th><th scope='col'>quota (60 min)</th><th scope='col'>cooldown</th><th scope='col'></th></tr></thead><tbody>" +
       Object.entries(s.providers).map(([name, p]) => {

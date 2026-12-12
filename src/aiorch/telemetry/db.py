@@ -412,12 +412,20 @@ def daily_savings(root: Path, days: int = 14) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def _zero_repo_metrics() -> dict[str, int | float | None]:
+_COMPRESSION_KINDS: tuple[str, ...] = ("shell", "tier0", "diff", "log")
+
+
+def _empty_compression_by_kind() -> dict[str, dict[str, int]]:
+    return {kind: {"runs": 0, "net_tokens_saved": 0} for kind in _COMPRESSION_KINDS}
+
+
+def _zero_repo_metrics() -> dict[str, object]:
     return {
         "compression_runs": 0,
         "compression_net_tokens_saved": 0,
         "compression_legacy_tokens": 0,
         "compression_local_compute_tokens": 0,
+        "compression_by_kind": _empty_compression_by_kind(),
         "cache_hits": 0,
         "cache_tokens_saved": 0,
         "tier0_runs": 0,
@@ -427,7 +435,7 @@ def _zero_repo_metrics() -> dict[str, int | float | None]:
     }
 
 
-def collect_repo_metrics(root: Path, local_providers: set[str] | None = None) -> dict[str, int | float | None]:
+def collect_repo_metrics(root: Path, local_providers: set[str] | None = None) -> dict[str, object]:
     """Read repo-local telemetry in a single SQLite pass without creating missing DB files."""
     if not db_path(root).exists():
         return _zero_repo_metrics()
@@ -445,12 +453,23 @@ def collect_repo_metrics(root: Path, local_providers: set[str] | None = None) ->
             " COALESCE(SUM(prompt_tokens + eval_tokens), 0) AS compute_tok"
             " FROM compression_runs WHERE status = 'ok'"
         ).fetchone()
+        kind_rows = conn.execute(
+            "SELECT kind, COUNT(*) AS runs,"
+            " COALESCE(SUM(CASE WHEN raw_est_tokens > 0 THEN net_tokens_saved ELSE 0 END), 0) AS net_saved"
+            " FROM compression_runs WHERE status = 'ok' GROUP BY kind"
+        ).fetchall()
         daily_row = conn.execute(
             "SELECT COALESCE(SUM(cache_hits), 0) AS cache_hits,"
             " COALESCE(SUM(cache_tokens_saved), 0) AS cache_saved,"
             " COALESCE(SUM(tier0_runs), 0) AS tier0_runs"
             " FROM savings_daily"
         ).fetchone()
+
+    by_kind = _empty_compression_by_kind()
+    for row in kind_rows:
+        kind = str(row["kind"] or "").strip()
+        if kind:
+            by_kind[kind] = {"runs": int(row["runs"]), "net_tokens_saved": int(row["net_saved"])}
 
     local_proxy = sum(int(r["toks"]) for r in req_rows if str(r["provider"]) in local_set)
     total_proxy = sum(int(r["toks"]) for r in req_rows)
@@ -460,6 +479,7 @@ def collect_repo_metrics(root: Path, local_providers: set[str] | None = None) ->
         "compression_net_tokens_saved": int(comp_row["net_saved"]) if comp_row else 0,
         "compression_legacy_tokens": int(comp_row["legacy_tok"]) if comp_row else 0,
         "compression_local_compute_tokens": int(comp_row["compute_tok"]) if comp_row else 0,
+        "compression_by_kind": by_kind,
         "cache_hits": int(daily_row["cache_hits"]) if daily_row else 0,
         "cache_tokens_saved": int(daily_row["cache_saved"]) if daily_row else 0,
         "tier0_runs": int(daily_row["tier0_runs"]) if daily_row else 0,

@@ -75,6 +75,17 @@ interface WorkingSetItem {
   purpose?: string;
 }
 
+interface WarmContextSummary {
+  exists: boolean;
+  stale: boolean | null;
+  head_match: boolean | null;
+  generated_at?: string;
+  hot_symbols_count: number;
+  hot_symbols_chars: number;
+  cached_qa_topics_count: number;
+  dirty_files_count: number;
+}
+
 interface HandoffInfo {
   objective: string;
   next_action: string;
@@ -87,6 +98,7 @@ interface HandoffInfo {
   active_working_set?: WorkingSetItem[];
   last_verification?: LastVerification | null;
   hook_receipt?: HookReceipt | null;
+  warm_context?: WarmContextSummary | null;
 }
 
 interface RoiInfo {
@@ -99,14 +111,28 @@ interface RoiInfo {
   est_cost_saved_usd: number;
 }
 
+interface CompressionKindStats {
+  runs: number;
+  net_tokens_saved: number;
+}
+
+interface CacheSummary {
+  entries: number;
+  fresh_entries: number;
+  scoped_entries: number;
+  stale_entries: number;
+}
+
 interface OffloadRepoInfo {
   tokens_kept_out_of_cloud: number;
   compression_runs: number;
   compression_net_tokens_saved: number;
   compression_local_compute_tokens: number;
+  compression_by_kind?: Record<string, CompressionKindStats>;
   tier0_runs: number;
   cache_hits: number;
   cache_tokens_saved: number;
+  cache?: CacheSummary;
   local_proxy_tokens: number;
   cloud_proxy_tokens: number;
   proxy_offload_ratio: number | null;
@@ -198,11 +224,31 @@ interface UsageSummary {
   runaway_alerts: number;
 }
 
+interface ContextWarningDetail {
+  code: string;
+  target: string;
+  category: string;
+  message: string;
+}
+
+interface ContextBudgetItem {
+  name: string;
+  category: string;
+  tokens: number;
+}
+
 interface ContextBudgetSummary {
   total_tokens: number;
   window_tokens: number;
   utilization_pct: number;
   warning_count: number;
+  warnings?: string[];
+  warning_details?: ContextWarningDetail[];
+  largest_items?: ContextBudgetItem[];
+}
+
+interface SetupInfo {
+  shell_guard: boolean;
 }
 
 interface StatusReport {
@@ -214,6 +260,7 @@ interface StatusReport {
   offload?: OffloadInfo;
   models?: ModelsSummary;
   proxy?: { has_cloud_providers?: boolean };
+  setup?: SetupInfo;
   daily_savings: DailyRow[];
   recent: { requests: RecentRequest[]; compressions: RecentCompression[] };
   handoff: HandoffInfo | null;
@@ -258,6 +305,7 @@ let useCustomDuration = false;
 let userPickedProvider = false;
 let currentHookFresh = false;
 let handoffDetailsOpen = false;
+let contextDetailsOpen: boolean | null = null;
 let pendingHandoffSummary = "";
 let hostCanUpdateContext = false;
 let hostCanSendMessage = false;
@@ -450,38 +498,60 @@ function renderPresets(report: StatusReport): void {
   }
 }
 
-function renderHookReceipt(handoff: HandoffInfo | null): void {
+function renderHookReceipt(handoff: HandoffInfo | null, setup?: SetupInfo): void {
   const badgeEl = document.getElementById("hook-receipt-badge");
   if (!badgeEl) return;
   badgeEl.replaceChildren();
+  badgeEl.className = "badge-row";
   currentHookFresh = false;
   const ss = handoff?.hook_receipt?.session_start;
-  if (!ss || typeof ss.ts !== "string") {
-    return;
+  if (ss && typeof ss.ts === "string") {
+    const tsMs = Date.parse(ss.ts);
+    if (Number.isFinite(tsMs)) {
+      const ageText = formatAge(tsMs);
+      const chars = typeof ss.injected_chars === "number" ? ss.injected_chars : 0;
+      const fmt = typeof ss.format === "string" && ss.format ? ss.format : "hook";
+      const trunc = ss.truncated === true ? " · truncated" : "";
+      const ageMs = Date.now() - tsMs;
+      currentHookFresh = ageMs >= 0 && ageMs < 30 * 60 * 1000 && (handoff?.stale_commits ?? 0) === 0;
+      badgeEl.appendChild(
+        el("span", {
+          className: currentHookFresh ? "badge ok" : "badge",
+          text: `Startup hook: ${fmt} (${chars} chars · ${ageText}${trunc})`,
+        }),
+      );
+    }
   }
-  const tsMs = Date.parse(ss.ts);
-  if (!Number.isFinite(tsMs)) {
-    return;
+  if (setup !== undefined) {
+    badgeEl.appendChild(
+      el("span", {
+        className: setup.shell_guard ? "badge ok" : "badge",
+        text: `Shell guard: ${setup.shell_guard ? "on" : "off"}`,
+      }),
+    );
   }
-  const ageText = formatAge(tsMs);
-  const chars = typeof ss.injected_chars === "number" ? ss.injected_chars : 0;
-  const fmt = typeof ss.format === "string" && ss.format ? ss.format : "hook";
-  const trunc = ss.truncated === true ? " · truncated" : "";
-  const ageMs = Date.now() - tsMs;
-  currentHookFresh = ageMs >= 0 && ageMs < 30 * 60 * 1000 && (handoff?.stale_commits ?? 0) === 0;
-  badgeEl.appendChild(
-    el("span", {
-      className: currentHookFresh ? "badge ok" : "badge",
-      text: `Startup hook: ${fmt} (${chars} chars · ${ageText}${trunc})`,
-    }),
-  );
+  const warm = handoff?.warm_context;
+  if (warm) {
+    if (!warm.exists) {
+      badgeEl.appendChild(el("span", { className: "badge", text: "Warm: none" }));
+    } else {
+      const counts = `${warm.hot_symbols_count} sym · ${warm.hot_symbols_chars}c · ${warm.cached_qa_topics_count} Q&A`;
+      const reason = warm.stale ? `${warm.head_match === false ? "head drift" : "dirty drift"} · ` : "";
+      badgeEl.appendChild(
+        el("span", {
+          className: warm.stale ? "badge warn" : "badge ok",
+          text: `Warm: ${warm.stale ? "stale" : "fresh"} (${reason}${counts})`,
+        }),
+      );
+    }
+  }
 }
 
-function renderHandoff(handoff: HandoffInfo | null): void {
+function renderHandoff(handoff: HandoffInfo | null, setup?: SetupInfo): void {
   const container = document.getElementById("handoff-panel");
   if (!container) return;
   container.replaceChildren();
-  renderHookReceipt(handoff);
+  renderHookReceipt(handoff, setup);
   syncWorkspaceButtons();
   if (!handoff) {
     container.className = "muted";
@@ -628,15 +698,103 @@ function renderSavings(report: StatusReport): void {
     keptTokens < localCompute && (repo?.compression_net_tokens_saved ?? 0) === 0 && localCompute > 0
       ? " · includes pre-v0.9 legacy runs"
       : "";
-  const repoBlock = el("div", { className: "scope-block" }, [
+  const repoChildren: HTMLElement[] = [
     el("div", { className: "scope-title", text: "This Repo · All-Time" }),
     repoGrid,
-    el("div", {
-      className: "muted",
-      text: `Local model compute: ${localCompute.toLocaleString()} tok (on-device, $0)${computeSuffix}`,
-    }),
-  ]);
-  (repoBlock.lastElementChild as HTMLElement).style.marginTop = "6px";
+  ];
+  const byKind = repo?.compression_by_kind;
+  if (byKind) {
+    const kindOrder = ["shell", "tier0", "diff", "log"];
+    const extraKinds = Object.keys(byKind).filter((k) => !kindOrder.includes(k));
+    const kindRow = el("div", { className: "kind-row" });
+    for (const kind of [...kindOrder, ...extraKinds]) {
+      const stats = byKind[kind];
+      if (!stats) continue;
+      kindRow.appendChild(
+        el("span", {
+          className: stats.runs > 0 ? "badge ok mono" : "badge mono",
+          text: `${kind}: ${stats.net_tokens_saved.toLocaleString()}t (${stats.runs})`,
+        }),
+      );
+    }
+    if (kindRow.childElementCount > 0) repoChildren.push(kindRow);
+  }
+  const cacheSummary = repo?.cache;
+  if (cacheSummary) {
+    const cacheLine = el("div", {
+      className: "muted mono",
+      text: `Q&A cache: ${cacheSummary.fresh_entries} fresh · ${cacheSummary.scoped_entries} file-scoped · ${cacheSummary.stale_entries} stale (${cacheSummary.entries} total)`,
+    });
+    cacheLine.style.marginTop = "6px";
+    repoChildren.push(cacheLine);
+  }
+  const computeLine = el("div", {
+    className: "muted",
+    text: `Local model compute: ${localCompute.toLocaleString()} tok (on-device, $0)${computeSuffix}`,
+  });
+  computeLine.style.marginTop = "6px";
+  repoChildren.push(computeLine);
+
+  const ctx = report.context_budget;
+  if (ctx) {
+    const details = ctx.warning_details ?? [];
+    const fallbackMsgs = ctx.warnings ?? [];
+    const largest = ctx.largest_items ?? [];
+    if (details.length || fallbackMsgs.length || largest.length) {
+      const warnCount = details.length || fallbackMsgs.length;
+      const targets = Array.from(new Set(details.map((d) => d.target).filter(Boolean)));
+      const ctxDetails = el("details", { className: "handoff-details" });
+      ctxDetails.id = "context-budget-details";
+      ctxDetails.open = contextDetailsOpen ?? warnCount > 0;
+      ctxDetails.addEventListener("toggle", () => {
+        contextDetailsOpen = ctxDetails.open;
+      });
+      const summaryText =
+        warnCount > 0
+          ? `Context warnings (${warnCount})${targets.length ? `: ${targets.join(", ")}` : ""}`
+          : `Context footprint (top ${largest.length} items)`;
+      ctxDetails.appendChild(el("summary", { text: summaryText }));
+      const body = el("div", { className: "handoff-details-body" });
+      if (warnCount > 0) {
+        body.appendChild(el("div", { className: "handoff-sub-title", text: "Warnings" }));
+        const ul = el("ul", { className: "handoff-list" });
+        if (details.length) {
+          for (const d of details) {
+            ul.appendChild(
+              el("li", undefined, [
+                el("span", { className: "mono", text: `[${d.target}] ` }),
+                document.createTextNode(d.message),
+              ]),
+            );
+          }
+        } else {
+          for (const msg of fallbackMsgs) {
+            ul.appendChild(el("li", { text: msg }));
+          }
+        }
+        body.appendChild(ul);
+      }
+      if (largest.length) {
+        body.appendChild(el("div", { className: "handoff-sub-title", text: "Largest context items" }));
+        body.appendChild(
+          el(
+            "ul",
+            { className: "handoff-list" },
+            largest.map((item) =>
+              el("li", undefined, [
+                el("span", { className: "mono", text: item.name }),
+                document.createTextNode(` — ${item.tokens.toLocaleString()} tok`),
+              ]),
+            ),
+          ),
+        );
+      }
+      ctxDetails.appendChild(body);
+      repoChildren.push(ctxDetails);
+    }
+  }
+
+  const repoBlock = el("div", { className: "scope-block" }, repoChildren);
 
   const cloudTracked = globalUsage
     ? globalUsage.cloud_tracked
@@ -1046,7 +1204,7 @@ function renderReport(report: StatusReport): void {
     }
   }
   renderPresets(report);
-  renderHandoff(report.handoff);
+  renderHandoff(report.handoff, report.setup);
   renderSavings(report);
   renderModels(report.models);
   renderProviders(report.providers, report.failover_threshold);

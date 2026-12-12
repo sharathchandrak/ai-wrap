@@ -70,6 +70,7 @@ def test_status_json_contract_zero_network(tmp_path: Path, git_repo: Path, monke
         "offload",
         "models",
         "proxy",
+        "setup",
         "daily_savings",
         "recent",
         "handoff",
@@ -105,12 +106,21 @@ def test_status_json_contract_zero_network(tmp_path: Path, git_repo: Path, monke
         "compression_runs",
         "compression_net_tokens_saved",
         "compression_local_compute_tokens",
+        "compression_by_kind",
         "tier0_runs",
         "cache_hits",
         "cache_tokens_saved",
+        "cache",
         "local_proxy_tokens",
         "cloud_proxy_tokens",
         "proxy_offload_ratio",
+    }
+    assert set(rep["offload"]["repo"]["compression_by_kind"]) >= {"shell", "tier0", "diff", "log"}
+    assert set(rep["offload"]["repo"]["cache"]) == {
+        "entries",
+        "fresh_entries",
+        "scoped_entries",
+        "stale_entries",
     }
     assert set(rep["offload"]["global"]) == {
         "cloud_tracked",
@@ -155,12 +165,33 @@ def test_status_json_contract_zero_network(tmp_path: Path, git_repo: Path, monke
         "active_working_set",
         "last_verification",
         "hook_receipt",
+        "warm_context",
     }
     assert isinstance(rep["handoff"]["hook_receipt"], dict)
+    assert set(rep["handoff"]["warm_context"]) == {
+        "exists",
+        "stale",
+        "head_match",
+        "generated_at",
+        "hot_symbols_count",
+        "hot_symbols_chars",
+        "cached_qa_topics_count",
+        "dirty_files_count",
+    }
     assert set(rep["proxy"]) == {"has_cloud_providers"}
+    assert set(rep["setup"]) == {"shell_guard"}
+    assert isinstance(rep["setup"]["shell_guard"], bool)
     assert set(rep["recent"]) == {"requests", "compressions"}
     assert set(rep["usage_summary"]) == {"totals_24h", "windows", "runaway_alerts"}
-    assert set(rep["context_budget"]) == {"total_tokens", "window_tokens", "utilization_pct", "warning_count"}
+    assert set(rep["context_budget"]) == {
+        "total_tokens",
+        "window_tokens",
+        "utilization_pct",
+        "warning_count",
+        "warnings",
+        "warning_details",
+        "largest_items",
+    }
 
 
 def test_mcp_surface_contract_25_tools_5_resources_1_prompt(git_repo: Path) -> None:

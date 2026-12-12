@@ -62,3 +62,12 @@ def test_vscode_extension_manifest_and_source() -> None:
     assert "custom-hours" in dashboard
     assert "custom-mins" in dashboard
     assert "codex" in dashboard
+    for marker in (
+        "warm_context",
+        "shell_guard",
+        "compression_by_kind",
+        "warning_details",
+        "context-budget-details",
+    ):
+        assert marker in dashboard, marker
+        assert marker in src or marker == "context-budget-details", marker

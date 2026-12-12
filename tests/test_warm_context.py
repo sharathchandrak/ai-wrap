@@ -14,6 +14,7 @@ from aiorch.state.warm_context import (
     format_warm_block,
     refresh_warm_context,
     warm_context_path,
+    warm_context_summary,
 )
 from tests.conftest import run_git
 
@@ -207,3 +208,45 @@ def test_collect_dirty_stats_skips_nul_byte_path_without_crashing(git_repo: Path
     from aiorch.state.warm_context import _collect_dirty_stats
 
     assert _collect_dirty_stats(git_repo, [FileChange(status="??", path="bad\x00.py")]) == []
+
+
+def test_warm_context_summary_reports_missing_corrupt_fresh_and_drifted_states(git_repo: Path) -> None:
+    from aiorch.config import save_local_runtime
+
+    missing = warm_context_summary(git_repo)
+    assert missing["exists"] is False and missing["stale"] is None and missing["hot_symbols_count"] == 0
+
+    init_context(git_repo)
+    wpath = warm_context_path(git_repo)
+    wpath.parent.mkdir(parents=True, exist_ok=True)
+    wpath.write_text("{corrupt", encoding="utf-8")
+    assert warm_context_summary(git_repo)["exists"] is False
+
+    save_local_runtime(embed_backend="disabled")
+    (git_repo / "app.py").write_text("def alpha() -> int:\n    return 1\n", encoding="utf-8")
+    store_qa(git_repo, "What is alpha?", "Returns 1.", related_files=["app.py"])
+    refresh_warm_context(git_repo, force=True)
+
+    fresh = warm_context_summary(git_repo)
+    assert fresh["exists"] is True
+    assert fresh["stale"] is False
+    assert fresh["head_match"] is True
+    assert fresh["hot_symbols_count"] >= 1
+    assert fresh["hot_symbols_chars"] > 0
+    assert fresh["cached_qa_topics_count"] == 1
+    assert fresh["dirty_files_count"] >= 1
+
+    # Dirty file drift sets stale=True while head_match remains True
+    (git_repo / "app.py").write_text("def alpha() -> int:\n    return 2\n", encoding="utf-8")
+    dirty_drift = warm_context_summary(git_repo)
+    assert dirty_drift["exists"] is True
+    assert dirty_drift["head_match"] is True
+    assert dirty_drift["stale"] is True
+
+    # Advancing HEAD without refreshing warm_context sets head_match=False and stale=True
+    run_git(git_repo, "add", "app.py")
+    run_git(git_repo, "commit", "-m", "advance head")
+    head_drift = warm_context_summary(git_repo)
+    assert head_drift["exists"] is True
+    assert head_drift["head_match"] is False
+    assert head_drift["stale"] is True

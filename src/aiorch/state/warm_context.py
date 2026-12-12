@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -19,6 +21,7 @@ from aiorch.compress.filtering import (
     hash_repo_file,
     noise_reason,
     normalize_path,
+    read_git_head_sha,
     scrub_secrets,
     shared_context_root,
     split_diff,
@@ -40,6 +43,67 @@ _TRUNCATION_SUFFIX = "\n... (warm truncated)"
 def warm_context_path(root: Path) -> Path:
     """Return path to ``.ai-context/local/warm_context.json``."""
     return context_dir(root) / LOCAL_DIR / "warm_context.json"
+
+
+def _dirty_entry_drifted(root: Path, item: object) -> bool:
+    if not isinstance(item, dict):
+        return True
+    rel = str(item.get("path") or "").strip()
+    if not rel:
+        return True
+    try:
+        st = os.stat(root / rel)
+    except (OSError, ValueError):
+        return True
+    return not stat.S_ISREG(st.st_mode) or st.st_mtime_ns != item.get("mtime_ns") or st.st_size != item.get("size")
+
+
+def _count_valid_topics(raw: object) -> int:
+    if not isinstance(raw, list):
+        return 0
+    return sum(1 for t in raw if isinstance(t, dict) and "id" in t and str(t.get("question") or "").strip())
+
+
+def warm_context_summary(root: Path, *, fallback_head_sha: str = "") -> dict[str, object]:
+    """Return read-only freshness and size metadata for ``warm_context.json`` (0-subprocess)."""
+    empty: dict[str, object] = {
+        "exists": False,
+        "stale": None,
+        "head_match": None,
+        "generated_at": "",
+        "hot_symbols_count": 0,
+        "hot_symbols_chars": 0,
+        "cached_qa_topics_count": 0,
+        "dirty_files_count": 0,
+    }
+    wpath = warm_context_path(root)
+    if not wpath.is_file():
+        return empty
+    try:
+        data = json.loads(wpath.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return empty
+    if not isinstance(data, dict):
+        return empty
+
+    expected_sha = read_git_head_sha(root) or fallback_head_sha
+    warm_head = str(data.get("head_sha") or "")
+    head_match = warm_head == expected_sha
+    dirty_files = data.get("dirty_files")
+    dirty_drifted = (not isinstance(dirty_files, list)) or any(_dirty_entry_drifted(root, item) for item in dirty_files)
+    stale = (not head_match) or dirty_drifted
+    hot_symbols = str(data.get("hot_symbols") or "").strip()
+    hot_symbols_count = sum(1 for line in hot_symbols.splitlines() if line.startswith("  ") and line.strip())
+    return {
+        "exists": True,
+        "stale": stale,
+        "head_match": head_match,
+        "generated_at": str(data.get("generated_at") or ""),
+        "hot_symbols_count": hot_symbols_count,
+        "hot_symbols_chars": len(hot_symbols),
+        "cached_qa_topics_count": _count_valid_topics(data.get("cached_qa_topics")),
+        "dirty_files_count": len(dirty_files) if isinstance(dirty_files, list) else 0,
+    }
 
 
 def _collect_dirty_stats(root: Path, changes: list[FileChange]) -> list[dict[str, object]]:

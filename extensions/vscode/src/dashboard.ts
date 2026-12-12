@@ -121,7 +121,8 @@ export function renderDashboardHtml(nonce: string): string {
     draftModels: null,
     userToggledPreset: false,
     lastAutoPresetOpen: null,
-    handoffDetailsOpen: false
+    handoffDetailsOpen: false,
+    contextDetailsOpen: null
   };
 
   function byId(id) { return document.getElementById(id); }
@@ -266,6 +267,13 @@ export function renderDashboardHtml(nonce: string): string {
     title(card, "Handoff");
     var h = report.handoff;
     if (!h) {
+      if (report.setup !== undefined) {
+        var uninitPills = el("div");
+        uninitPills.appendChild(
+          el("span", report.setup.shell_guard ? "pill ok" : "pill", "Shell guard: " + (report.setup.shell_guard ? "on" : "off"))
+        );
+        card.appendChild(uninitPills);
+      }
       card.appendChild(el("div", "muted", ".ai-context/ is not initialized in this workspace."));
       card.appendChild(button("Init .ai-context/ + Cline shim", function () { send({ type: "initWorkspace" }); }, "primary"));
       return;
@@ -279,16 +287,35 @@ export function renderDashboardHtml(nonce: string): string {
       line.appendChild(el("span", "muted mono", " · " + branchHead));
     }
     card.appendChild(line);
-    var ss = h.hook_receipt && h.hook_receipt.session_start;
+    var ss = h && h.hook_receipt && h.hook_receipt.session_start;
     var ageLabel = ss ? fmtAge(ss.ts) : null;
+    var statusRow = el("div");
     if (ss && ageLabel) {
       var chars = typeof ss.injected_chars === "number" ? ss.injected_chars : 0;
       var trunc = ss.truncated === true ? " · truncated" : "";
-      var hline = el("div");
-      hline.appendChild(
+      statusRow.appendChild(
         el("span", "pill", "Startup hook: " + (ss.format || "hook") + " (" + chars + " chars · " + ageLabel + trunc + ")")
       );
-      card.appendChild(hline);
+    }
+    if (report.setup !== undefined) {
+      statusRow.appendChild(
+        el("span", report.setup.shell_guard ? "pill ok" : "pill", "Shell guard: " + (report.setup.shell_guard ? "on" : "off"))
+      );
+    }
+    var warm = h && h.warm_context;
+    if (warm) {
+      if (!warm.exists) {
+        statusRow.appendChild(el("span", "pill", "Warm: none"));
+      } else {
+        var warmCounts = warm.hot_symbols_count + " sym · " + warm.hot_symbols_chars + "c · " + warm.cached_qa_topics_count + " Q&A";
+        var warmReason = warm.stale ? ((warm.head_match === false ? "head drift" : "dirty drift") + " · ") : "";
+        statusRow.appendChild(
+          el("span", warm.stale ? "pill warn" : "pill ok", "Warm: " + (warm.stale ? "stale" : "fresh") + " (" + warmReason + warmCounts + ")")
+        );
+      }
+    }
+    if (statusRow.childNodes.length) {
+      card.appendChild(statusRow);
     }
     var v = h.last_verification;
     if (v) {
@@ -377,12 +404,96 @@ export function renderDashboardHtml(nonce: string): string {
       grid.appendChild(kpi("Proxy Local Ratio", Math.round(proxyRatio * 100) + "%"));
     }
     var ctx = report.context_budget;
-    if (ctx) grid.appendChild(kpi("Context", (ctx.total_tokens || 0).toLocaleString() + "t", (ctx.utilization_pct || 0) + "%"));
+    if (ctx) {
+      var ctxWarn = ctx.warning_count > 0 ? " · " + ctx.warning_count + "w" : "";
+      grid.appendChild(kpi("Context", (ctx.total_tokens || 0).toLocaleString() + "t", (ctx.utilization_pct || 0) + "%" + ctxWarn));
+    }
     card.appendChild(grid);
+    var byKind = repo && repo.compression_by_kind;
+    if (byKind) {
+      var kindOrder = ["shell", "tier0", "diff", "log"];
+      var kindKeys = kindOrder.concat(Object.keys(byKind).filter(function (k) { return kindOrder.indexOf(k) === -1; }));
+      var kindRow = el("div", "");
+      kindRow.style.marginTop = "6px";
+      kindKeys.forEach(function (k) {
+        var st = byKind[k];
+        if (!st) return;
+        kindRow.appendChild(
+          el("span", (st.runs > 0 ? "pill ok mono" : "pill mono"), k + ": " + (st.net_tokens_saved || 0).toLocaleString() + "t (" + (st.runs || 0) + ")")
+        );
+      });
+      if (kindRow.childNodes.length) card.appendChild(kindRow);
+    }
+    var cacheSum = repo && repo.cache;
+    if (cacheSum) {
+      card.appendChild(
+        el(
+          "div",
+          "muted mono",
+          "Q&A cache: " + cacheSum.fresh_entries + " fresh · " + cacheSum.scoped_entries + " file-scoped · " + cacheSum.stale_entries + " stale (" + cacheSum.entries + " total)"
+        )
+      );
+    }
     var computeSuffix = (kept < localCompute && (!repo || (repo.compression_net_tokens_saved || 0) === 0) && localCompute > 0)
       ? " · includes pre-v0.9 legacy runs"
       : "";
     card.appendChild(el("div", "muted", "Local model compute: " + localCompute.toLocaleString() + " tok (on-device, $0)" + computeSuffix));
+
+    if (ctx) {
+      var cDetails = Array.isArray(ctx.warning_details) ? ctx.warning_details : [];
+      var cWarnings = Array.isArray(ctx.warnings) ? ctx.warnings : [];
+      var cLargest = Array.isArray(ctx.largest_items) ? ctx.largest_items : [];
+      if (cDetails.length || cWarnings.length || cLargest.length) {
+        var warnLen = cDetails.length || cWarnings.length;
+        var seenTargets = {};
+        var targetList = [];
+        cDetails.forEach(function (d) {
+          if (d && d.target && !seenTargets[d.target]) {
+            seenTargets[d.target] = true;
+            targetList.push(d.target);
+          }
+        });
+        var ctxDet = el("details", "handoff-details");
+        ctxDet.id = "context-budget-details";
+        ctxDet.open = state.contextDetailsOpen !== null ? !!state.contextDetailsOpen : warnLen > 0;
+        ctxDet.addEventListener("toggle", function () {
+          state.contextDetailsOpen = ctxDet.open;
+        });
+        var sumLabel = warnLen > 0
+          ? "Context warnings (" + warnLen + ")" + (targetList.length ? ": " + targetList.join(", ") : "")
+          : "Context footprint (top " + cLargest.length + " items)";
+        ctxDet.appendChild(el("summary", "", sumLabel));
+        var ctxBody = el("div");
+        if (warnLen > 0) {
+          ctxBody.appendChild(el("div", "handoff-sub-title", "Warnings"));
+          var wul = el("ul", "handoff-list");
+          if (cDetails.length) {
+            cDetails.forEach(function (d) {
+              var li = el("li");
+              li.appendChild(el("span", "mono", "[" + d.target + "] "));
+              li.appendChild(document.createTextNode(d.message));
+              wul.appendChild(li);
+            });
+          } else {
+            cWarnings.forEach(function (w) { wul.appendChild(el("li", "", w)); });
+          }
+          ctxBody.appendChild(wul);
+        }
+        if (cLargest.length) {
+          ctxBody.appendChild(el("div", "handoff-sub-title", "Largest context items"));
+          var lul = el("ul", "handoff-list");
+          cLargest.forEach(function (item) {
+            var li = el("li");
+            li.appendChild(el("span", "mono", item.name));
+            li.appendChild(document.createTextNode(" — " + Number(item.tokens || 0).toLocaleString() + " tok"));
+            lul.appendChild(li);
+          });
+          ctxBody.appendChild(lul);
+        }
+        ctxDet.appendChild(ctxBody);
+        card.appendChild(ctxDet);
+      }
+    }
 
     var totals24 = (report.usage_summary && report.usage_summary.totals_24h) || {};
     var cloudTracked = globalUsage ? !!globalUsage.cloud_tracked : !!((totals24.total_tokens || 0) > 0);

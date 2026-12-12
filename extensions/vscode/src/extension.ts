@@ -24,15 +24,53 @@ interface HookSessionStartReceipt {
   truncated?: boolean;
 }
 
+interface WarmContextSummary {
+  exists: boolean;
+  stale: boolean | null;
+  head_match: boolean | null;
+  generated_at?: string;
+  hot_symbols_count: number;
+  hot_symbols_chars: number;
+  cached_qa_topics_count: number;
+  dirty_files_count: number;
+}
+
+interface CompressionKindStats {
+  runs: number;
+  net_tokens_saved: number;
+}
+
+interface CacheSummary {
+  entries: number;
+  fresh_entries: number;
+  scoped_entries: number;
+  stale_entries: number;
+}
+
+interface ContextWarningDetail {
+  code: string;
+  target: string;
+  category: string;
+  message: string;
+}
+
+interface ContextBudgetItem {
+  name: string;
+  category: string;
+  tokens: number;
+}
+
 interface OffloadInfo {
   repo: {
     tokens_kept_out_of_cloud: number;
     compression_runs: number;
     compression_net_tokens_saved: number;
     compression_local_compute_tokens: number;
+    compression_by_kind?: Record<string, CompressionKindStats>;
     tier0_runs: number;
     cache_hits: number;
     cache_tokens_saved: number;
+    cache?: CacheSummary;
     local_proxy_tokens: number;
     cloud_proxy_tokens: number;
     proxy_offload_ratio: number | null;
@@ -87,6 +125,7 @@ interface StatusReport {
   offload?: OffloadInfo;
   models?: ModelsSummary;
   proxy?: { has_cloud_providers?: boolean };
+  setup?: { shell_guard: boolean };
   handoff: {
     objective: string;
     next_action: string;
@@ -94,9 +133,17 @@ interface StatusReport {
     stale_commits: number;
     last_verification?: LastVerification | null;
     hook_receipt?: { session_start?: HookSessionStartReceipt | null } | null;
+    warm_context?: WarmContextSummary | null;
   } | null;
   usage_summary?: { totals_24h?: { total_tokens: number; est_cost_usd: number; sources?: string[] } };
-  context_budget?: { total_tokens: number; utilization_pct: number };
+  context_budget?: {
+    total_tokens: number;
+    utilization_pct: number;
+    warning_count?: number;
+    warnings?: string[];
+    warning_details?: ContextWarningDetail[];
+    largest_items?: ContextBudgetItem[];
+  };
 }
 
 interface ResumePayload {
@@ -269,8 +316,22 @@ function renderStatusBar(data: FetchedStatus): void {
         `- **Startup hook:** ${ss.format || "hook"} (${chars} chars · ${hookAge}${ss.truncated ? " · truncated" : ""})\n`,
       );
     }
+    if (report.handoff.warm_context) {
+      const w = report.handoff.warm_context;
+      if (!w.exists) {
+        md.appendMarkdown("- **Warm context:** none\n");
+      } else {
+        const reason = w.stale ? `${w.head_match === false ? "head drift" : "dirty drift"} · ` : "";
+        md.appendMarkdown(
+          `- **Warm context:** ${w.stale ? "stale" : "fresh"} (${reason}${w.hot_symbols_count} sym · ${w.hot_symbols_chars}c · ${w.cached_qa_topics_count} Q&A)\n`,
+        );
+      }
+    }
   } else {
     md.appendMarkdown("- `.ai-context/` not initialized in this workspace.\n");
+  }
+  if (report.setup !== undefined) {
+    md.appendMarkdown(`- **Shell guard:** ${report.setup.shell_guard ? "on" : "off"}\n`);
   }
 
   const tier0Runs = repoOffload?.tier0_runs ?? 0;
@@ -283,6 +344,30 @@ function renderStatusBar(data: FetchedStatus): void {
       `- Local checks run: **${tier0Runs}** · Q&A cache hits: **${cacheHits}** (${cacheSaved.toLocaleString()}t saved)\n` +
       `- Local model compute: ${localCompute.toLocaleString()} tok (on-device, $0)\n`,
   );
+  if (repoOffload?.compression_by_kind) {
+    const kindParts = Object.entries(repoOffload.compression_by_kind)
+      .filter(([, v]) => v.runs > 0)
+      .map(([k, v]) => `${k}: ${v.net_tokens_saved.toLocaleString()}t (${v.runs})`);
+    if (kindParts.length > 0) {
+      md.appendMarkdown(`- Compression by kind: ${kindParts.join(" · ")}\n`);
+    }
+  }
+  if (repoOffload?.cache) {
+    const c = repoOffload.cache;
+    md.appendMarkdown(
+      `- Q&A cache index: ${c.fresh_entries} fresh · ${c.scoped_entries} file-scoped · ${c.stale_entries} stale (${c.entries} total)\n`,
+    );
+  }
+  if (report.context_budget) {
+    const cb = report.context_budget;
+    const warnCount = cb.warning_count ?? cb.warnings?.length ?? 0;
+    md.appendMarkdown(
+      `- Context budget: ${cb.total_tokens.toLocaleString()}t (${cb.utilization_pct}%)${warnCount > 0 ? ` · ${warnCount} warning(s)` : ""}\n`,
+    );
+    for (const d of cb.warning_details ?? []) {
+      md.appendMarkdown(`  - \`${d.target}\`: ${d.message}\n`);
+    }
+  }
 
   const globalOffload = report.offload?.global;
   const cloudTracked = globalOffload

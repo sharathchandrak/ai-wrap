@@ -238,3 +238,92 @@ def test_status_report_handoff_includes_sub_sections_and_defaults(tmp_path: Path
     assert handoff["guardrails"] == ["Keep 4-dep core", "Honor D5 boundary"]
     assert handoff["known_issues"] == ["Open VSX namespace pending"]
     assert handoff["active_working_set"] == [{"path": "src/aiorch/status.py", "purpose": "Handoff payload"}]
+
+
+def test_status_report_cycle5_observability_projections_and_isolation(git_repo: Path) -> None:
+    from aiorch.cache.semantic import cache_db_path, store_qa
+    from aiorch.config import SetupConfig, save_local_runtime
+    from aiorch.state.warm_context import refresh_warm_context, warm_context_path
+    from tests.conftest import run_git
+
+    # Uninitialized path never creates semantic_cache.db
+    empty_rep = status_report(git_repo)
+    assert not cache_db_path(git_repo).exists()
+    assert empty_rep["setup"]["shell_guard"] is False
+    assert empty_rep["offload"]["repo"]["cache"] == {
+        "entries": 0,
+        "fresh_entries": 0,
+        "scoped_entries": 0,
+        "stale_entries": 0,
+    }
+    assert empty_rep["offload"]["repo"]["compression_by_kind"] == {
+        "shell": {"runs": 0, "net_tokens_saved": 0},
+        "tier0": {"runs": 0, "net_tokens_saved": 0},
+        "diff": {"runs": 0, "net_tokens_saved": 0},
+        "log": {"runs": 0, "net_tokens_saved": 0},
+    }
+
+    init_context(git_repo, name="obs-repo")
+    save_local_runtime(embed_backend="disabled")
+    (git_repo / "app.py").write_text("def run() -> int:\n    return 1\n", encoding="utf-8")
+    (git_repo / "stale.py").write_text("def old() -> int:\n    return 0\n", encoding="utf-8")
+    run_git(git_repo, "add", ".")
+    run_git(git_repo, "commit", "-m", "baseline")
+
+    store_qa(git_repo, "What does run do?", "Returns 1.", related_files=["app.py"])
+    store_qa(git_repo, "What does old do?", "Returns 0.", related_files=["stale.py"])
+    (git_repo / "stale.py").write_text("def old() -> int:\n    return 9\n", encoding="utf-8")
+
+    # Per-kind compression runs (error excluded, legacy v2 counted in runs with 0 net_saved)
+    record_run(
+        git_repo,
+        RunMetrics(
+            kind="shell", model="deterministic", raw_est_tokens=500, emitted_est_tokens=50, net_tokens_saved=450
+        ),
+    )
+    record_run(
+        git_repo,
+        RunMetrics(
+            kind="tier0", model="deterministic", raw_est_tokens=1000, emitted_est_tokens=20, net_tokens_saved=980
+        ),
+    )
+    record_run(git_repo, RunMetrics(kind="diff", model="old", prompt_tokens=100, eval_tokens=50))
+    record_run(git_repo, RunMetrics(kind="log", model="m", status="error", error="offline"))
+
+    # Trigger DECISIONS.md context budget warning + generate fresh warm_context.json
+    (context_dir(git_repo) / "DECISIONS.md").write_text("decision " * 4500, encoding="utf-8")
+    refresh_warm_context(git_repo, force=True)
+
+    cfg = GlobalConfig(setup=SetupConfig(shell_guard=True))
+    rep = status_report(git_repo, cfg)
+    assert rep["setup"] == {"shell_guard": True}
+    assert rep["offload"]["repo"]["compression_by_kind"] == {
+        "shell": {"runs": 1, "net_tokens_saved": 450},
+        "tier0": {"runs": 1, "net_tokens_saved": 980},
+        "diff": {"runs": 1, "net_tokens_saved": 0},
+        "log": {"runs": 0, "net_tokens_saved": 0},
+    }
+    assert rep["offload"]["repo"]["cache"] == {
+        "entries": 2,
+        "fresh_entries": 1,
+        "scoped_entries": 2,
+        "stale_entries": 1,
+    }
+    warm = rep["handoff"]["warm_context"]
+    assert warm["exists"] is True and warm["stale"] is False and warm["head_match"] is True
+    assert warm["hot_symbols_count"] >= 1 and warm["cached_qa_topics_count"] >= 1
+    assert rep["context_budget"]["warning_count"] >= 1
+    assert any(d["target"] == ".ai-context/DECISIONS.md" for d in rep["context_budget"]["warning_details"])
+    assert len(rep["context_budget"]["largest_items"]) >= 1
+
+    # Corrupt semantic_cache.db and missing warm_context.json fail open cleanly
+    cache_db_path(git_repo).write_bytes(b"not a sqlite db")
+    warm_context_path(git_repo).unlink()
+    degraded = status_report(git_repo, cfg)
+    assert degraded["offload"]["repo"]["cache"] == {
+        "entries": 0,
+        "fresh_entries": 0,
+        "scoped_entries": 0,
+        "stale_entries": 0,
+    }
+    assert degraded["handoff"]["warm_context"]["exists"] is False

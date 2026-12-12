@@ -101,3 +101,34 @@ def test_dashboard_and_status_expose_handoff_sub_sections(tmp_path: Path) -> Non
     assert handoff["guardrails"] == ["Preserve D5 boundary"]
     assert handoff["known_issues"] == ["None"]
     assert handoff["active_working_set"] == [{"path": "src/aiorch/status.py", "purpose": "Status"}]
+
+
+def test_dashboard_and_status_expose_cycle5_observability_fields(tmp_path: Path) -> None:
+    from aiorch.state.store import init_context
+
+    init_context(tmp_path)
+    client, _ = _client(tmp_path, {"local": _ok_json}, _cfg())
+    page = client.get("/dashboard").text
+    for marker in (
+        "warm-guard-status",
+        "kind-breakdown",
+        "cache-breakdown",
+        "context-details",
+        "compression_by_kind",
+        "warm_context",
+        "shell_guard",
+        "warning_details",
+    ):
+        assert marker in page, marker
+
+    status = client.get("/api/status").json()
+    assert status["setup"] == {"shell_guard": False}
+    assert status["handoff"]["warm_context"]["exists"] is True
+    assert set(status["offload"]["repo"]["compression_by_kind"]) >= {"shell", "tier0", "diff", "log"}
+    assert set(status["offload"]["repo"]["cache"]) == {
+        "entries",
+        "fresh_entries",
+        "scoped_entries",
+        "stale_entries",
+    }
+    assert "warning_details" in status["context_budget"] and "largest_items" in status["context_budget"]

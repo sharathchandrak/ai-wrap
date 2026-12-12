@@ -7,10 +7,11 @@ CLI ``status``, and IDE extensions. Local data only; zero network or subprocess 
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
 from aiorch import __version__
-from aiorch.cache.semantic import prefix_scheme_for_model
+from aiorch.cache.semantic import cache_db_path, cache_stats, prefix_scheme_for_model
 from aiorch.compress.backend import build_capabilities, canonical_model_id
 from aiorch.compress.service import resolve_active_profile
 from aiorch.config import (
@@ -27,6 +28,7 @@ from aiorch.state import gitinfo
 from aiorch.state.brief import load_last_verification
 from aiorch.state.context_budget import analyze_context_budget
 from aiorch.state.store import LOCAL_DIR, StateError, context_dir, load_state
+from aiorch.state.warm_context import warm_context_summary
 from aiorch.telemetry.db import (
     collect_repo_metrics,
     connect,
@@ -41,7 +43,7 @@ from aiorch.telemetry.db import (
 from aiorch.telemetry.usage import usage_report
 
 
-def _project_roi(snap: dict[str, int | float | None], cost_per_mtok: float) -> dict:
+def _project_roi(snap: dict[str, object], cost_per_mtok: float) -> dict:
     local = int(snap["local_proxy_tokens"] or 0)
     cloud = int(snap["cloud_proxy_tokens"] or 0)
     comp_net = int(snap["compression_net_tokens_saved"] or 0)
@@ -67,7 +69,23 @@ def roi_metrics(root: Path, cost_per_mtok: float = 3.0, *, local_providers: set[
     return _project_roi(snap, cost_per_mtok)
 
 
-def _build_offload_block(snap: dict[str, int | float | None], usage_24h: dict) -> dict[str, object]:
+def _read_cache_summary(root: Path, cfg: GlobalConfig) -> dict[str, int]:
+    zero = {"entries": 0, "fresh_entries": 0, "scoped_entries": 0, "stale_entries": 0}
+    if not cache_db_path(root).exists():
+        return zero
+    try:
+        stats = cache_stats(root, cfg=cfg)
+    except (sqlite3.Error, OSError, ValueError):
+        return zero
+    return {
+        "entries": int(stats["entries"]),
+        "fresh_entries": int(stats["fresh_entries"]),
+        "scoped_entries": int(stats["scoped_entries"]),
+        "stale_entries": int(stats["stale_entries"]),
+    }
+
+
+def _build_offload_block(snap: dict[str, object], usage_24h: dict, cache_summary: dict[str, int]) -> dict[str, object]:
     comp_net = int(snap["compression_net_tokens_saved"] or 0)
     cache_saved = int(snap["cache_tokens_saved"] or 0)
     local_proxy = int(snap["local_proxy_tokens"] or 0)
@@ -83,9 +101,11 @@ def _build_offload_block(snap: dict[str, int | float | None], usage_24h: dict) -
             "compression_runs": int(snap["compression_runs"] or 0),
             "compression_net_tokens_saved": comp_net,
             "compression_local_compute_tokens": int(snap["compression_local_compute_tokens"] or 0),
+            "compression_by_kind": snap["compression_by_kind"],
             "tier0_runs": int(snap["tier0_runs"] or 0),
             "cache_hits": int(snap["cache_hits"] or 0),
             "cache_tokens_saved": cache_saved,
+            "cache": cache_summary,
             "local_proxy_tokens": local_proxy,
             "cloud_proxy_tokens": int(snap["cloud_proxy_tokens"] or 0),
             "proxy_offload_ratio": snap["proxy_offload_ratio"],
@@ -190,6 +210,7 @@ def _build_handoff(root: Path) -> dict | None:
             "active_working_set": [{"path": w.path, "purpose": w.purpose} for w in state.active_working_set],
             "last_verification": load_last_verification(root),
             "hook_receipt": _read_hook_receipt(root),
+            "warm_context": warm_context_summary(root, fallback_head_sha=state.head_sha or ""),
         }
     except StateError:
         return None
@@ -238,6 +259,7 @@ def status_report(
     active_cooldowns = list_active_cooldowns()
     providers = _build_providers(root, cfg, profile.coder, active_cooldowns)
     snap = collect_repo_metrics(root, local_providers=local_providers)
+    cache_summary = _read_cache_summary(root, cfg)
     usage_24h = usage_report(root, cfg=cfg, since="24h")
     ctx_budget = analyze_context_budget(root)
     return {
@@ -247,10 +269,13 @@ def status_report(
         "providers": providers,
         "active_cooldowns": active_cooldowns,
         "roi": _project_roi(snap, cfg.dashboard.cost_per_mtok),
-        "offload": _build_offload_block(snap, usage_24h),
+        "offload": _build_offload_block(snap, usage_24h, cache_summary),
         "models": _models_summary(cfg, profile_name, profile, profile_source),
         "proxy": {
             "has_cloud_providers": any(not is_local_adapter(p.adapter) for p in cfg.providers.values()),
+        },
+        "setup": {
+            "shell_guard": bool(cfg.setup.shell_guard),
         },
         "daily_savings": daily_savings(root),
         "recent": recent_activity(root),
@@ -265,5 +290,15 @@ def status_report(
             "window_tokens": ctx_budget["window_tokens"],
             "utilization_pct": ctx_budget["utilization_pct"],
             "warning_count": len(ctx_budget["warnings"]),
+            "warnings": list(ctx_budget["warnings"]),
+            "warning_details": list(ctx_budget["warning_details"]),
+            "largest_items": [
+                {
+                    "name": str(item["name"]),
+                    "category": str(item["category"]),
+                    "tokens": int(item["tokens"]),
+                }
+                for item in ctx_budget["largest_items"][:3]
+            ],
         },
     }

@@ -308,6 +308,14 @@ def test_mcp_app_dashboard_and_app_only_tools(tmp_path: Path, monkeypatch: pytes
     assert "app_set_preset" in html
     assert "<datalist" not in html and "<select" not in html
     assert '<script src="http' not in html and '<link rel="stylesheet" href="http' not in html
+    for marker in (
+        "warm_context",
+        "shell_guard",
+        "compression_by_kind",
+        "warning_details",
+        "context-budget-details",
+    ):
+        assert marker in html, marker
 
     custom_html = tmp_path / "custom.html"
     custom_html.write_text("<html><body>dev-override</body></html>", encoding="utf-8")
