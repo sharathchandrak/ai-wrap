@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Track 1: all-OS standalone core bundles (scripts/build_binary.py), Homebrew formula + WinGet 1.10.0 manifest generator (scripts/gen_manifests.py), release.yml automation, and docs/handoff sync.",
+  "current_objective": "Release v1.4.0: Cycle 7 deterministic context archival, Track 1 all-OS standalone bundles (Homebrew/WinGet), and docs/diagrams sync.",
   "guardrails": [
     "Every PR must update relevant docs, architecture/design diagrams, and .ai-context/HANDOFF.md + SESSION_STATE.json alongside code changes."
   ],
@@ -72,12 +72,17 @@
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Merge Track 1 PR after CI passes, cut v1.4.0 release (Cycle 7 + Track 1 standalone binaries/Homebrew/Winget), then daily-drive on a non-Python repo.",
+  "next_action": "Merge v1.4.0 release PR after CI passes, publish v1.4.0 GitHub Release (verifying PyPI, VSIX, 3-OS binaries, and Homebrew/WinGet manifests), upgrade local CLI & plugin, then daily-drive on a non-Python repo.",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "feat/track1-homebrew-winget",
-  "head_sha": "350283ced6c5ea92664994e549dfb85cf57cadb5",
+  "branch": "release/v1.4.0",
+  "head_sha": "b38414d72f5749e0964e38cda3fbcc584f7367e3",
   "recent_commits": [
+    {
+      "sha": "b38414d",
+      "subject": "feat(track1): add all-OS standalone bundles, Homebrew formula, and Winget manifests (#7)",
+      "date": "2026-12-13"
+    },
     {
       "sha": "350283c",
       "subject": "feat(cycle7): add deterministic context archival and dogfood .ai-context cleanup (#6)",
@@ -97,11 +102,6 @@
       "sha": "e0c0f2a",
       "subject": "feat(cycle6): tune PowerShell/PreToolUse guard, noisy-pass parsers, and cross-IDE resume polish (#3)",
       "date": "2026-12-12"
-    },
-    {
-      "sha": "a5f6e33",
-      "subject": "chore: release v1.3.0 — Cycle 5 observability projections and 3-surface UI polish (#2)",
-      "date": "2026-12-12"
     }
   ],
   "working_tree_changes": [
@@ -111,19 +111,7 @@
     },
     {
       "status": " M",
-      "path": ".ai-context/DECISIONS.md"
-    },
-    {
-      "status": " M",
-      "path": ".github/workflows/release.yml"
-    },
-    {
-      "status": " M",
-      "path": "CONTRIBUTING.md"
-    },
-    {
-      "status": " M",
-      "path": "README.md"
+      "path": "CHANGELOG.md"
     },
     {
       "status": " M",
@@ -131,28 +119,44 @@
     },
     {
       "status": " M",
-      "path": "src/aiorch/hooks.py"
+      "path": "extensions/vscode/package.json"
     },
     {
       "status": " M",
-      "path": "src/aiorch/system/ide_wire.py"
+      "path": "plugins/antigravity/plugin.json"
     },
     {
-      "status": "??",
-      "path": "Formula/"
+      "status": " M",
+      "path": "pyproject.toml"
     },
     {
-      "status": "??",
-      "path": "packaging/"
+      "status": " M",
+      "path": "src/aiorch/__init__.py"
     },
     {
-      "status": "??",
-      "path": "scripts/build_binary.py"
+      "status": " M",
+      "path": "src/aiorch/mcp/assets/status_app.html"
     },
     {
-      "status": "??",
-      "path": "scripts/gen_manifests.py"
+      "status": " M",
+      "path": "src/aiorch/plugins/antigravity/plugin.json"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_packaging.py"
+    },
+    {
+      "status": " M",
+      "path": "ui/mcp-app/package.json"
+    },
+    {
+      "status": " M",
+      "path": "ui/mcp-app/src/app.ts"
+    },
+    {
+      "status": " M",
+      "path": "uv.lock"
     }
   ],
-  "updated_at": "2026-12-12T18:24:42.488189Z"
+  "updated_at": "2026-12-12T18:46:14.407747Z"
 }
