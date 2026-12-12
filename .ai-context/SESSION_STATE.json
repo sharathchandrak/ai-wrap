@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Cycle 5 merged on main: additive status_report() observability projections and 3-surface UI polish.",
+  "current_objective": "Release v1.3.0: Cycle 5 observability projections, 3-surface UI polish, and PR-only merge workflow.",
   "guardrails": [
     "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
@@ -248,12 +248,17 @@
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Start Cycle 6 (live dogfood tuning) or cut v1.2.1 / v1.3.0 release after CI is green.",
+  "next_action": "Merge v1.3.0 release PR after CI passes, publish v1.3.0 GitHub Release/PyPI/VSIX, upgrade local CLI, and start Cycle 6 (live dogfood tuning).",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "fix/ui-polish-and-pr-guardrail",
-  "head_sha": "b3c9bda36e8da99ef87c20c3f56f7900d2f9e857",
+  "branch": "release/v1.3.0",
+  "head_sha": "a11c89f906748d73e96adee896756759abc4ccd3",
   "recent_commits": [
+    {
+      "sha": "a11c89f",
+      "subject": "fix(ui): hide custom cooldown row, polish compression table, collapse inactive preset, and add PR guardrail (#1)",
+      "date": "2026-12-12"
+    },
     {
       "sha": "b3c9bda",
       "subject": "chore: refresh handoff after Cycle 5",
@@ -273,17 +278,36 @@
       "sha": "d0d93f3",
       "subject": "chore: release v1.2.0 — worktree-shared telemetry/cache, durable Q&A cache, repomap & warm-context fixes",
       "date": "2026-12-12"
-    },
-    {
-      "sha": "9c64b8b",
-      "subject": "feat(cycle4): durable file-scoped Q&A cache, anti-starvation repomap, and clean-HEAD warm context",
-      "date": "2026-12-12"
     }
   ],
   "working_tree_changes": [
     {
       "status": " M",
-      "path": "extensions/vscode/src/dashboard.ts"
+      "path": ".ai-context/ARCHITECTURE.md"
+    },
+    {
+      "status": " M",
+      "path": "CHANGELOG.md"
+    },
+    {
+      "status": " M",
+      "path": "docs/ROADMAP.md"
+    },
+    {
+      "status": " M",
+      "path": "extensions/vscode/package.json"
+    },
+    {
+      "status": " M",
+      "path": "plugins/antigravity/plugin.json"
+    },
+    {
+      "status": " M",
+      "path": "pyproject.toml"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/__init__.py"
     },
     {
       "status": " M",
@@ -291,7 +315,15 @@
     },
     {
       "status": " M",
-      "path": "src/aiorch/proxy/dashboard.py"
+      "path": "src/aiorch/plugins/antigravity/plugin.json"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_packaging.py"
+    },
+    {
+      "status": " M",
+      "path": "ui/mcp-app/package.json"
     },
     {
       "status": " M",
@@ -299,8 +331,8 @@
     },
     {
       "status": " M",
-      "path": "ui/mcp-app/src/template.html"
+      "path": "uv.lock"
     }
   ],
-  "updated_at": "2026-12-12T15:03:58.287068Z"
+  "updated_at": "2026-12-12T15:26:53.570416Z"
 }

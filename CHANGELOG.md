@@ -2,6 +2,18 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [1.3.0] — 2026-12-12
+
+### Added
+- **Cycle 5 additive observability projections (`status.py`, `state/warm_context.py`, `telemetry/db.py`, `state/context_budget.py`, `docs/CONTRACTS.md`, `tests/test_contracts.py`):** Added 0-network / 0-GPU-subprocess projections to `status_report()`: top-level `setup.shell_guard`; `handoff.warm_context` freshness metadata (`exists`, `stale`, `head_match`, `generated_at`, `hot_symbols_count`, `hot_symbols_chars`, `cached_qa_topics_count`, `dirty_files_count`); `offload.repo.compression_by_kind` across `shell`, `tier0`, `diff`, and `log`; `offload.repo.cache` durable counts (`entries`, `fresh_entries`, `scoped_entries`, `stale_entries`); and `context_budget` `warnings`, structured `warning_details`, `largest_items`, plus `shim_large` (`> 2000` tokens) checks.
+- **Three-surface Cycle 5 UI polish (`ui/mcp-app`, `extensions/vscode`, `proxy/dashboard.py`):** Surfaced `Warm` freshness, `Shell guard: on|off`, per-kind compression chips, Q&A cache counts, and collapsible `Context warnings` / `largest_items` details across the Antigravity MCP App (`ui://ai-wrap/status.html`), VS Code webview & status-bar tooltip, and local proxy `/dashboard` while preserving zero `<select>`/`<datalist>` in `status_app.html`, zero `innerHTML` in `dashboard.ts`, and per-request nonced CSP on `/dashboard`.
+
+### Fixed
+- **UI layout & table readability (`PR #1`, `ui/mcp-app`, `extensions/vscode/src/dashboard.ts`, `proxy/dashboard.py`):** Moved `.hidden { display: none !important; }` after layout rules so custom cooldown inputs stay hidden until `Custom` is selected; suppressed internal `not_applicable` fidelity labels, added `formatDurationMs()` (`ms` / `s` / `m s`), compacted `raw→emittedt (-nett)` spans with `.nowrap` in Recent Compressions, and collapsed inactive `#preset-details` by default.
+
+### Changed
+- **`1.3.0` release lockstep & PR-only merge guardrail:** Bumped all 7 manifests + `uv.lock` and rebuilt `src/aiorch/mcp/assets/status_app.html` to `1.3.0`, and recorded the PR-only merge guardrail in `.ai-context/`.
+
 ## [1.2.0] — 2026-12-12
 
 ### Added
