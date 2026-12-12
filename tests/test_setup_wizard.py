@@ -673,3 +673,79 @@ def test_setup_shell_guard_standalone_and_upgrade_preservation(git_repo: Path, t
     sync_ide_shims(git_repo, targets=["claude"])
     shim_text = (git_repo / ".claude" / "CLAUDE.local.md").read_text(encoding="utf-8")
     assert "ai-wrap check <name>" in shim_text and "ai-wrap run -- <cmd>" in shim_text
+
+
+def test_setup_refresh_ide_preserves_custom_models_and_shell_guard(tmp_path: Path, git_repo: Path, monkeypatch) -> None:
+    from aiorch import __version__
+    from aiorch.config import load_global_config, save_profile_selection, set_shell_guard, write_global_config
+    from aiorch.system.probe import DetectedIde
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("AI_WRAP_HOME", str(home / ".ai-wrap"))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+
+    write_global_config()
+    save_profile_selection(
+        "6gb",
+        router="qwen2.5-coder:3b",
+        coder="qwen2.5-coder:3b",
+        embed_model="mxbai-embed-large",
+    )
+    set_shell_guard(True)
+
+    agy_cfg = home / ".gemini" / "config" / "mcp_config.json"
+    agy_plugin = home / ".gemini" / "config" / "plugins" / "ai-wrap" / "plugin.json"
+    agy_plugin.parent.mkdir(parents=True)
+    agy_plugin.write_text(json.dumps({"version": "1.3.0"}), encoding="utf-8")
+
+    fake_report = MachineReport(
+        os_name="Windows",
+        arch="AMD64",
+        python_version="3.12.0",
+        total_ram_gb=16.0,
+        gpus=[],
+        recommended_profile="6gb",
+        tools={"git": True, "uv": True, "llmfit": False, "ollama": True},
+        git_version="git version 2.44.0",
+        package_manager="winget",
+        proxy_installed=False,
+        cloud_keys_present={"ANTHROPIC_API_KEY": False, "GEMINI_API_KEY": False},
+        ollama=OllamaStatus(
+            binary_found=True,
+            base_url="http://localhost:11434",
+            reachable=True,
+            models=["llama3.2:latest", "nomic-embed-text:latest", "qwen2.5-coder:3b", "mxbai-embed-large"],
+        ),
+        ides=[
+            DetectedIde(id="antigravity", name="Antigravity", config_path=str(agy_cfg), detected=True, reason="test")
+        ],
+        install_commands={"ollama": "winget", "llmfit": "winget", "uv": "ps"},
+    )
+    monkeypatch.setattr("aiorch.cli.probe_machine", lambda root, **kw: fake_report)
+    monkeypatch.setattr("aiorch.system.wizard.probe_machine", lambda root, **kw: fake_report)
+    monkeypatch.setattr(
+        "aiorch.system.wizard.recommend_models",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should not re-recommend models")),
+    )
+
+    drift = dict((c["name"], c) for c in build_doctor_checks(git_repo, fake_report, load_global_config())[0])
+    assert drift["Antigravity Plugin"]["status"] == "WARN"
+    assert "ai-wrap setup --refresh-ide" in drift["Antigravity Plugin"]["fix"]
+
+    runner = CliRunner()
+    dry = runner.invoke(app, ["setup", "--path", str(git_repo), "--refresh-ide", "--dry-run"])
+    assert dry.exit_code == 0, dry.output
+    assert json.loads(agy_plugin.read_text(encoding="utf-8"))["version"] == "1.3.0"
+
+    refreshed = runner.invoke(app, ["setup", "--path", str(git_repo), "--refresh-ide"])
+    assert refreshed.exit_code == 0, refreshed.output
+    after_cfg = load_global_config()
+    assert after_cfg.profiles["6gb"].router == "qwen2.5-coder:3b"
+    assert after_cfg.profiles["6gb"].embed_model == "mxbai-embed-large"
+    assert after_cfg.setup.shell_guard is True
+    assert json.loads(agy_plugin.read_text(encoding="utf-8"))["version"] == __version__
+    agy_hooks = json.loads((agy_plugin.parent / "hooks.json").read_text(encoding="utf-8"))["ai-wrap-handoff"]
+    assert "PreToolUse" in agy_hooks

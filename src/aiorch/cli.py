@@ -173,20 +173,36 @@ def _parse_working_set_entry(raw: str) -> WorkingSetEntry:
     return WorkingSetEntry(path=raw[:idx].strip(), purpose=raw[idx + 1 :].strip())
 
 
+def _append_unique_items(existing: list[str], additions: list[str] | None) -> list[str]:
+    if not additions:
+        return existing
+    result = list(existing)
+    seen = set(result)
+    for item in additions:
+        val = item.strip()
+        if val and val not in seen:
+            result.append(val)
+            seen.add(val)
+    return result
+
+
 def _apply_handoff_list_flags(
     state: SessionState,
     *,
     guardrails: list[str] | None,
+    add_guardrails: list[str] | None,
     clear_guardrails: bool,
     working_set: list[str] | None,
     clear_working_set: bool,
     issues: list[str] | None,
+    add_issues: list[str] | None,
     clear_issues: bool,
 ) -> None:
     if clear_guardrails:
         state.guardrails = []
     elif guardrails is not None:
         state.guardrails = [g.strip() for g in guardrails if g.strip()]
+    state.guardrails = _append_unique_items(state.guardrails, add_guardrails)
     if clear_working_set:
         state.active_working_set = []
     elif working_set is not None:
@@ -196,6 +212,7 @@ def _apply_handoff_list_flags(
         state.known_issues = []
     elif issues is not None:
         state.known_issues = [i.strip() for i in issues if i.strip()]
+    state.known_issues = _append_unique_items(state.known_issues, add_issues)
 
 
 @handoff_app.command("update")
@@ -206,6 +223,9 @@ def handoff_update(
     guardrail: list[str] | None = typer.Option(
         None, "--guardrail", "-g", help="Set architectural guardrails (repeatable; replaces existing)."
     ),
+    add_guardrail: list[str] | None = typer.Option(
+        None, "--add-guardrail", help="Append architectural guardrail(s) without replacing existing ones (repeatable)."
+    ),
     clear_guardrails: bool = typer.Option(False, "--clear-guardrails", help="Clear all architectural guardrails."),
     working_set: list[str] | None = typer.Option(
         None,
@@ -215,6 +235,9 @@ def handoff_update(
     ),
     clear_working_set: bool = typer.Option(False, "--clear-working-set", help="Clear the active working set."),
     issue: list[str] | None = typer.Option(None, "--issue", help="Set known issues (repeatable; replaces existing)."),
+    add_issue: list[str] | None = typer.Option(
+        None, "--add-issue", help="Append known issue(s) without replacing existing ones (repeatable)."
+    ),
     clear_issues: bool = typer.Option(False, "--clear-issues", help="Clear all known issues."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Non-interactive: accept auto updates."),
     no_commits: bool = typer.Option(False, "--no-commits", help="Do not append new commits to completed steps."),
@@ -230,10 +253,12 @@ def handoff_update(
     _apply_handoff_list_flags(
         state,
         guardrails=guardrail,
+        add_guardrails=add_guardrail,
         clear_guardrails=clear_guardrails,
         working_set=working_set,
         clear_working_set=clear_working_set,
         issues=issue,
+        add_issues=add_issue,
         clear_issues=clear_issues,
     )
     if interactive:
@@ -362,6 +387,11 @@ def setup(
     skip_ide: bool = typer.Option(False, "--skip-ide", help="Skip IDE MCP configuration prompts."),
     pull_models: bool | None = typer.Option(None, "--pull-models/--no-pull-models", help="Pull missing Ollama models."),
     remove_hooks: bool = typer.Option(False, "--remove-hooks", help="Remove installed IDE lifecycle hooks."),
+    refresh_ide: bool = typer.Option(
+        False,
+        "--refresh-ide",
+        help="Refresh detected IDE MCP configs, hooks, and Antigravity plugin without changing models.",
+    ),
     shell_guard: bool | None = typer.Option(
         None,
         "--shell-guard/--no-shell-guard",
@@ -380,6 +410,7 @@ def setup(
         skip_ide=skip_ide,
         pull_models=pull_models,
         remove_hooks=remove_hooks,
+        refresh_ide=refresh_ide,
         shell_guard=shell_guard,
     )
     if not result["healthy"] and not dry_run:

@@ -237,7 +237,7 @@ def _check_antigravity_plugin_item(report: MachineReport) -> dict | None:
             "name": "Antigravity Plugin",
             "status": "WARN",
             "detail": f"Not installed at {plugin_json.parent}",
-            "fix": "Run `ai-wrap setup` to install packaged Antigravity hooks, rules, and skill.",
+            "fix": "Run `ai-wrap setup --refresh-ide` to install packaged Antigravity hooks, rules, and skill.",
         }
     try:
         data = json.loads(plugin_json.read_text(encoding="utf-8"))
@@ -246,7 +246,10 @@ def _check_antigravity_plugin_item(report: MachineReport) -> dict | None:
             "name": "Antigravity Plugin",
             "status": "WARN",
             "detail": f"Unreadable {plugin_json}: {exc}",
-            "fix": "Run `ai-wrap setup` to refresh Antigravity plugin files (hooks, rules, skill, plugin.json).",
+            "fix": (
+                "Run `ai-wrap setup --refresh-ide` to refresh Antigravity plugin files "
+                "(hooks, rules, skill, plugin.json)."
+            ),
         }
     installed_ver = str(data.get("version") or "").strip() if isinstance(data, dict) else ""
     if installed_ver == __version__:
@@ -260,7 +263,7 @@ def _check_antigravity_plugin_item(report: MachineReport) -> dict | None:
         "name": "Antigravity Plugin",
         "status": "WARN",
         "detail": f"Installed v{installed_ver or 'unknown'} differs from CLI v{__version__}",
-        "fix": "Run `ai-wrap setup` to refresh Antigravity plugin files (hooks, rules, skill, plugin.json).",
+        "fix": "Run `ai-wrap setup --refresh-ide` to refresh Antigravity plugin files.",
     }
 
 
@@ -678,6 +681,34 @@ def _apply_shell_guard_toggle(console: Console, *, enabled: bool, dry_run: bool)
     return {"shell_guard": enabled, "wired_hooks": wired_hooks, "healthy": True, "dry_run": dry_run}
 
 
+def _refresh_ide_integrations(
+    console: Console,
+    resolved: Path,
+    *,
+    dry_run: bool,
+    shell_guard: bool | None,
+) -> dict:
+    report = probe_machine(resolved, check_ollama=False)
+    effective_guard = _resolve_effective_shell_guard(shell_guard, dry_run=dry_run)
+    wired_ides = _wire_detected_ides(
+        console,
+        resolved,
+        report,
+        interactive=False,
+        write_ide=True,
+        dry_run=dry_run,
+        shell_guard=effective_guard,
+    )
+    try:
+        final_cfg = load_global_config()
+    except ConfigError:
+        final_cfg = None
+    checks, healthy = build_doctor_checks(resolved, report, final_cfg)
+    console.print("")
+    render_doctor_report(console, report, checks)
+    return {"refreshed_ide": True, "wired_ides": wired_ides, "healthy": healthy, "dry_run": dry_run}
+
+
 def run_setup_wizard(
     root: Path,
     *,
@@ -690,6 +721,7 @@ def run_setup_wizard(
     skip_ide: bool = False,
     pull_models: bool | None = None,
     remove_hooks: bool = False,
+    refresh_ide: bool = False,
     shell_guard: bool | None = None,
 ) -> dict:
     """Guided machine scan, model selection (llmfit/builtin), config write, and per-IDE wiring."""
@@ -708,6 +740,8 @@ def run_setup_wizard(
         if not removed:
             console.print("[dim]No installed ai-wrap IDE hooks found.[/dim]")
         return {"removed_hooks": removed, "healthy": True, "dry_run": dry_run}
+    if refresh_ide:
+        return _refresh_ide_integrations(console, resolved, dry_run=dry_run, shell_guard=shell_guard)
     if shell_guard is not None and not write_ide and pull_models is None and not no_ollama:
         return _apply_shell_guard_toggle(console, enabled=shell_guard, dry_run=dry_run)
     interactive = sys.stdin.isatty() and not yes and not dry_run

@@ -307,3 +307,66 @@ def test_cli_version_flags_and_handoff_list_flags(git_repo: Path) -> None:
     assert cleared.guardrails == []
     assert cleared.active_working_set == []
     assert cleared.known_issues == []
+
+
+def test_handoff_update_add_guardrail_and_add_issue_preserve_and_dedupe(git_repo: Path) -> None:
+    runner = CliRunner()
+    assert runner.invoke(app, ["init", "--path", str(git_repo)]).exit_code == 0
+
+    seed = runner.invoke(
+        app,
+        [
+            "handoff",
+            "update",
+            "--path",
+            str(git_repo),
+            "--yes",
+            "--no-commits",
+            "--guardrail",
+            "Rule A",
+            "--issue",
+            "Issue 1",
+        ],
+    )
+    assert seed.exit_code == 0, seed.output
+
+    appended = runner.invoke(
+        app,
+        [
+            "handoff",
+            "update",
+            "--path",
+            str(git_repo),
+            "--yes",
+            "--no-commits",
+            "--add-guardrail",
+            "Rule A",
+            "--add-guardrail",
+            "Rule B",
+            "--add-issue",
+            "Issue 1",
+            "--add-issue",
+            "Issue 2",
+        ],
+    )
+    assert appended.exit_code == 0, appended.output
+    state = load_state(git_repo)
+    assert state.guardrails == ["Rule A", "Rule B"]
+    assert state.known_issues == ["Issue 1", "Issue 2"]
+
+    reseeded = runner.invoke(
+        app,
+        [
+            "handoff",
+            "update",
+            "--path",
+            str(git_repo),
+            "--yes",
+            "--no-commits",
+            "--clear-guardrails",
+            "--add-guardrail",
+            "Only Fresh Rule",
+        ],
+    )
+    assert reseeded.exit_code == 0, reseeded.output
+    assert load_state(git_repo).guardrails == ["Only Fresh Rule"]
