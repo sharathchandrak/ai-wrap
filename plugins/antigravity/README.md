@@ -17,4 +17,4 @@ Copy-Item -Recurse -Force ".\plugins\antigravity" "$env:USERPROFILE\.gemini\conf
 
 ## Lifecycle hooks
 
-`ai-wrap setup` wires the session-start and stop hooks automatically. Run it once per machine (or `ai-wrap hook install` per repository) instead of editing hook files by hand.
+`ai-wrap setup` wires the Antigravity `SessionStart` and `Stop` hooks automatically (pass `--shell-guard` to also enable opt-in `PreToolUse` auto-compression hooks). Run `ai-wrap setup` once per machine instead of editing hook files by hand; `ai-wrap doctor` checks whether this plugin's version matches the installed CLI and flags drift after upgrades.

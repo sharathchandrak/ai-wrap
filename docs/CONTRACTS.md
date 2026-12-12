@@ -91,8 +91,8 @@ Sources: [`src/aiorch/mcp/server.py`](../src/aiorch/mcp/server.py), [`src/aiorch
 | `compress_log` | `log_text` | `true` | Deterministic log skeleton + optional verified overlay. |
 | `get_status` | `—` | `true` | Full `status_report()` JSON. |
 | `run_tier0` | `—` | `true` | Runs allowlisted Tier 0 check or lists checks. |
-| `cache_lookup` | `question` | `true` | Semantic/exact repo Q&A lookup. |
-| `cache_store` | `question`, `answer` | `false` | Stores verified Q&A entry for current `HEAD`. |
+| `cache_lookup` | `question` | `true` | Semantic/exact repo Q&A lookup (optional `include_stale`; returns soft-stale hints `stale`, `stale_reason`, `changed_files`, `stale_hint`). |
+| `cache_store` | `question`, `answer` | `false` | Stores verified Q&A entry (optional `related_files` for schema v3 SHA-256 content scoping across commits/worktrees). |
 | `open_dashboard` | `—` | `true` | Binds `ui://ai-wrap/status.html` (`aux_pane` + `global` titled `ai-wrap`). |
 | `get_repo_map` | `—` | `true` | Token-budgeted AST/regex structural symbol map. |
 | `sync_ide` | `—` | `false` | Writes/cleans gitignored IDE shims (`claude`, `cursor`, `cline`, `copilot`, `agents`). |
@@ -133,7 +133,7 @@ All 7 tools set `_meta = {"ui": {"visibility": ["app"]}}`:
 Source: [`src/aiorch/hooks.py`](../src/aiorch/hooks.py).
 
 - **Formats (`--format`):** `auto | antigravity | claude | cursor | codex`.
-- **Fail-open guarantee:** `ai-wrap hook-event <event>` always emits valid JSON on stdout, exits `0`, performs zero SQLite writes, and imports only Python stdlib modules (plus `aiorch.compress.filtering.scrub_secrets`).
+- **Fail-open guarantee:** `ai-wrap hook-event <event>` always emits valid JSON on stdout, exits `0`, performs zero SQLite writes, and imports only Python stdlib modules (plus pure-stdlib `aiorch.compress.filtering` helpers: `scrub_secrets`, `shared_context_root`, `read_git_head_sha`). `pre-tool` writes no slot in `last_hook.json`.
 - **Receipt file (`.ai-context/local/last_hook.json`):**
   - Top-level keys: `schema_version` (`1`), `ts` (`str`), `event` (`"session_start" | "stop"`), plus non-clobbering slots `session_start` and `stop`.
   - `session_start` slot keys: `ts`, `format`, `injected_chars`, `truncated`.

@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Release v1.3.1: Cycle 6 live dogfood tuning (PowerShell/PreToolUse, noisy-pass parsers, cross-IDE resume & warning polish).",
+  "current_objective": "v1.3.1 released & docs/diagrams synced (SECURITY, README, CONTRIBUTING, CONTRACTS, ROADMAP, ARCHITECTURE, DECISIONS, plugin/extension docs).",
   "guardrails": [
     "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
@@ -248,12 +248,17 @@
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Merge v1.3.1 release PR after CI passes, publish v1.3.1 GitHub Release/PyPI/VSIX, upgrade local CLI & refresh Antigravity plugin, and evaluate Track 1 (Homebrew/Winget) or next dogfood priorities.",
+  "next_action": "Merge docs/sync-v1.3.1 PR after CI passes, then evaluate Track 1 (Homebrew/Winget) or next dogfood priorities.",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "release/v1.3.1",
-  "head_sha": "e0c0f2a7baa64029336e8407183355498f7abd24",
+  "branch": "docs/sync-v1.3.1",
+  "head_sha": "3b52e9a6dfdea3ee487ad2c08c7c602b01518a88",
   "recent_commits": [
+    {
+      "sha": "3b52e9a",
+      "subject": "chore: release v1.3.1 — Cycle 6 live dogfood tuning (#4)",
+      "date": "2026-12-12"
+    },
     {
       "sha": "e0c0f2a",
       "subject": "feat(cycle6): tune PowerShell/PreToolUse guard, noisy-pass parsers, and cross-IDE resume polish (#3)",
@@ -273,11 +278,6 @@
       "sha": "b3c9bda",
       "subject": "chore: refresh handoff after Cycle 5",
       "date": "2026-12-12"
-    },
-    {
-      "sha": "3094d3c",
-      "subject": "feat(cycle5): add observability status projections and 3-surface UI polish",
-      "date": "2026-12-12"
     }
   ],
   "working_tree_changes": [
@@ -287,7 +287,23 @@
     },
     {
       "status": " M",
-      "path": "CHANGELOG.md"
+      "path": ".ai-context/DECISIONS.md"
+    },
+    {
+      "status": " M",
+      "path": "CONTRIBUTING.md"
+    },
+    {
+      "status": " M",
+      "path": "README.md"
+    },
+    {
+      "status": " M",
+      "path": "SECURITY.md"
+    },
+    {
+      "status": " M",
+      "path": "docs/CONTRACTS.md"
     },
     {
       "status": " M",
@@ -295,44 +311,28 @@
     },
     {
       "status": " M",
-      "path": "extensions/vscode/package.json"
+      "path": "docs/adr-001-unified-architecture.md"
     },
     {
       "status": " M",
-      "path": "plugins/antigravity/plugin.json"
+      "path": "docs/designs/v1.1-zero-click-context-engine.md"
     },
     {
       "status": " M",
-      "path": "pyproject.toml"
+      "path": "extensions/vscode/README.md"
     },
     {
       "status": " M",
-      "path": "src/aiorch/__init__.py"
+      "path": "plugins/antigravity/README.md"
     },
     {
       "status": " M",
-      "path": "src/aiorch/mcp/assets/status_app.html"
+      "path": "plugins/antigravity/skills/ai-wrap-workflow/SKILL.md"
     },
     {
       "status": " M",
-      "path": "src/aiorch/plugins/antigravity/plugin.json"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_packaging.py"
-    },
-    {
-      "status": " M",
-      "path": "ui/mcp-app/package.json"
-    },
-    {
-      "status": " M",
-      "path": "ui/mcp-app/src/app.ts"
-    },
-    {
-      "status": " M",
-      "path": "uv.lock"
+      "path": "src/aiorch/plugins/antigravity/skills/ai-wrap-workflow/SKILL.md"
     }
   ],
-  "updated_at": "2026-12-12T16:33:37.532894Z"
+  "updated_at": "2026-12-12T17:00:49.153467Z"
 }

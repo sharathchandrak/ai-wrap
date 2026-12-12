@@ -1,6 +1,6 @@
 # ADR-001 — Unified Architecture: ai-wrap
 
-**Status:** Accepted (approved by project owner) · **Date:** 2026-12-05
+**Status:** Accepted (approved by project owner; historical Phase 0–5B baseline — see [`docs/CONTRACTS.md`](CONTRACTS.md) and [`.ai-context/ARCHITECTURE.md`](../.ai-context/ARCHITECTURE.md) for `v0.9`–`v1.3.1`) · **Date:** 2026-12-05
 **Supersedes:** overlapping sections of the two source specifications —
 *AI Development Workflow Orchestration — Strategy & MVP Blueprint* (Doc 1) and
 *Hybrid AI Development Workflow & Orchestration Strategy* (Doc 2).

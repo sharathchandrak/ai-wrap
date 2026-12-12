@@ -4,8 +4,8 @@ Companion for [`ai-wrap`](https://github.com/sharathchandrak/ai-wrap): a status-
 
 ## Features
 
-- **Status bar:** shows the active routing preset, `.ai-context/HANDOFF.md` freshness (`fresh` or `stale N`), local offload ratio, and active provider cooldowns.
-- **Proxy-free dashboard (`ai-wrap: Open Dashboard`, `aiWrap.openDashboard`):** an interactive webview with the preset switcher, handoff status, ROI, providers and cooldowns (with Clear), and Switch & Resume. It reads status from `ai-wrap serve` (`GET /api/status`) when the proxy is running and falls back to `ai-wrap status --json` when it is stopped. An **Open Proxy URL** button appears only when the proxy is live.
+- **Status bar:** shows the active routing preset, `.ai-context/HANDOFF.md` freshness (`fresh` or `stale N`), local offload ratio, active provider cooldowns, and a rich tooltip with `Warm` freshness, `Shell guard` status, context budget warnings, and per-kind savings.
+- **Proxy-free dashboard (`ai-wrap: Open Dashboard`, `aiWrap.openDashboard`):** an interactive webview with the preset switcher, handoff status (with `Shell guard: on|off`, `Warm` snapshot freshness, and collapsible guardrails/working-set/issues), ROI & savings (with per-kind chips `shell`/`tier0`/`diff`/`log`, durable Q&A cache counts, and collapsible context warnings/largest items), providers and cooldowns (with Clear), and Switch & Resume. It reads status from `ai-wrap serve` (`GET /api/status`) when the proxy is running and falls back to `ai-wrap status --json` when it is stopped. An **Open Proxy URL** button appears only when the proxy is live.
 - **Local model pickers:** choose the router, coder, and embedding models for the configured runtime (`ollama`, `openai_compat`, or `none`). Pickers only offer what the runtime reports as available; backend, URL, and API-key edits stay in the CLI/`config.toml`.
 - **Switch & Resume (`aiWrap.resume`):** syncs IDE rule shims and copies a compact resume brief for the next IDE.
 - **Cooldown controls:** mark or clear a subscription/provider cooldown.

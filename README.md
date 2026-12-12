@@ -117,10 +117,13 @@ ai-wrap models runtime --embed-backend ollama    # split embeddings: chat and em
 
 ```bash
 # Semantic Q&A cache (needs an embedding model, e.g. `ollama pull nomic-embed-text`)
-ai-wrap cache store "How is auth wired?" "JWT via middleware/auth.py"
-ai-wrap cache lookup "Where is authentication handled?"
+ai-wrap cache store --file middleware/auth.py "How is auth wired?" "JWT via middleware/auth.py"
+ai-wrap cache lookup "Where is authentication handled?"   # returns fresh or soft-stale match
+ai-wrap cache lookup --fresh-only "Where is auth handled?" # skip soft-stale matches
 ai-wrap cache stats
 ```
+
+File-scoped entries (`--file` / MCP `related_files`) use SHA-256 content hashes to stay fresh across unrelated commits and linked git worktrees (since linked worktrees share the main repository's `telemetry.db` and `semantic_cache.db`).
 
 ### 4. Switching IDEs, quota, and history
 
@@ -137,7 +140,7 @@ ai-wrap history --help                # query, diff, restore, and prune local te
 
 - **Default shims** (`claude`, `cursor`, `cline`) are created by `ai-wrap resume`. `copilot` and `agents` are written only when you request them with `--target` or `--all`.
 - Shims carry an `<!-- ai-wrap:managed -->` marker, are added to `.git/info/exclude`, and are refreshed by the stop hook when git state changes. An existing hand-written `AGENTS.md` (or any unmanaged shim file) is never overwritten unless you pass `--force`.
-- **Lifecycle hooks** (`ai-wrap setup`, or `ai-wrap hook install`) inject the handoff at session start across **Antigravity**, **Claude Code**, **Cursor** (`~/.cursor/hooks.json`), and **Codex CLI** (`~/.codex/hooks.json` / `$CODEX_HOME`), and `ai-wrap setup --remove-hooks` removes them cleanly. OpenCode and other `AGENTS.md`-compatible tools use `ai-wrap sync-ide --target agents`. Hook executions are recorded in `.ai-context/local/last_hook.json`.
+- **Lifecycle hooks** (`ai-wrap setup` / `ai-wrap setup --shell-guard`) inject warm handoff context at session start across **Antigravity**, **Claude Code**, **Cursor** (`~/.cursor/hooks.json`), and **Codex CLI** (`~/.codex/hooks.json` / `$CODEX_HOME`), and `ai-wrap setup --remove-hooks` removes them cleanly. `ai-wrap hook install` adds the optional git `post-commit` staleness reminder. OpenCode and other `AGENTS.md`-compatible tools use `ai-wrap sync-ide --target agents`. Hook executions are recorded in `.ai-context/local/last_hook.json`.
 
 ---
 
@@ -161,7 +164,7 @@ An installable plugin bundle (MCP + rules + workflow skill) ships in [`plugins/a
 
 ### VS Code extension
 
-The `ai-wrap` VS Code extension adds a status-bar item, a proxy-free dashboard webview (preset, handoff with collapsible guardrails/working-set/issues, ROI, cooldowns, switch & resume), and capability-gated local model pickers (only the runtimes and models that are actually available are offered). Download `ai-wrap-vscode-<version>.vsix` from the [GitHub Releases](https://github.com/sharathchandrak/ai-wrap/releases) page and install it:
+The `ai-wrap` VS Code extension adds a status-bar item, a proxy-free dashboard webview (preset, handoff with warm snapshot freshness & `Shell guard` badge, collapsible guardrails/working-set/issues, ROI with per-kind savings chips & durable Q&A cache counts, collapsible context budget warnings/largest items, cooldowns, switch & resume), and capability-gated local model pickers (only the runtimes and models that are actually available are offered). Download `ai-wrap-vscode-<version>.vsix` from the [GitHub Releases](https://github.com/sharathchandrak/ai-wrap/releases) page and install it:
 
 ```bash
 code --install-extension ai-wrap-vscode-<version>.vsix
@@ -183,7 +186,7 @@ Point any OpenAI-compatible client (Cline, Continue, CLI agents) at `http://127.
 
 - **Single-repo scope:** `ai-wrap serve` loads `.ai-context/` and logs repo telemetry for the `--path` passed at startup; restart with a different `--path` when switching repositories.
 - **Verify health (PowerShell 5.1):** Use `Invoke-RestMethod http://127.0.0.1:8787/health` or `curl.exe http://127.0.0.1:8787/health` (`curl` in PowerShell 5.1 aliases `Invoke-WebRequest`).
-- **Dashboard:** Open `http://127.0.0.1:8787/dashboard` for routing preset toggles, rolling 60-minute quota bars, cooldown countdowns + manual clear, recent requests/compressions, and offload metrics. The dashboard separates **This Repo** (local work that never reached the cloud) from **All Repos** (tracked cloud usage over the last 24 hours).
+- **Dashboard:** Open `http://127.0.0.1:8787/dashboard` for routing preset toggles, warm snapshot freshness & `Shell guard` status, per-kind compression breakdown (`shell`/`tier0`/`diff`/`log`), durable Q&A cache counts, context budget warnings, rolling 60-minute quota bars, cooldown countdowns + manual clear, recent requests/compressions, and offload metrics. The dashboard separates **This Repo** (local work that never reached the cloud) from **All Repos** (tracked cloud usage over the last 24 hours).
 
 ### Routing, Presets & Failover
 
@@ -200,6 +203,9 @@ Point any OpenAI-compatible client (Cline, Continue, CLI agents) at `http://127.
 
 ```toml
 default_profile = "6gb"
+
+# [setup]
+# shell_guard = false               # opt-in PreToolUse auto-compression hooks (Antigravity + Claude)
 
 [ollama]
 base_url = "http://localhost:11434"
@@ -259,6 +265,22 @@ Repo-level overrides live in `.ai-context/config.toml` (`stack`, optional `profi
 ---
 
 ## Architecture & Guarantees
+
+```text
+  Subscription IDEs (Antigravity, VS Code/Cline, Cursor, Claude, Codex)
+        |                               |
+        | pure-stdlib hooks             | stdio JSON-RPC (25 tools, MCP App)
+        v                               v
+  [entrypoint.py] -----------------> [aiorch core] (4 deps: typer, httpx, pydantic, rich)
+   `hook-event` / `ai-wrap run`       ├── .ai-context/        (git-tracked state + docs)
+                                      ├── .ai-context/local/  (warm_context, captures, last_hook)
+                                      └── main repo local/    (shared telemetry.db & semantic_cache.db
+                                                               across linked git worktrees)
+                                            |
+                                            | optional local runtime (ollama | openai_compat | none)
+                                            v
+                                  [ai-wrap[proxy]] (optional: `ai-wrap serve` + `/dashboard`)
+```
 
 - **4-dependency core:** `typer`, `httpx`, `pydantic`, `rich`. No native extensions.
 - **Module isolation (`D5`):** `state/`, `compress/`, `cache/`, `telemetry/`, `system/`, `hooks.py`, and `mcp/` never import `proxy/` or `router/` and never require cloud API keys.
