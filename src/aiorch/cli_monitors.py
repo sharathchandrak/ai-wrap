@@ -16,6 +16,7 @@ from rich.table import Table
 
 from aiorch.compress.ollama_client import OllamaError
 from aiorch.config import ConfigError, load_global_config, resolve_runtime_url, save_local_runtime
+from aiorch.state.archive import DEFAULT_KEEP_DECISIONS, DEFAULT_KEEP_STEPS, archive_context
 from aiorch.state.brief import build_handoff_prompt
 from aiorch.state.context_budget import DEFAULT_CONTEXT_WINDOW, analyze_context_budget
 from aiorch.state.ide_sync import ensure_default_shims
@@ -36,6 +37,10 @@ from aiorch.telemetry.usage import log_manual_usage, sync_claude_code_usage, usa
 console = Console()
 usage_app = typer.Typer(
     help="Multi-window quota, spend, and runaway-loop monitor.",
+    invoke_without_command=True,
+)
+context_app = typer.Typer(
+    help="Measure .ai-context/, working set, repo map, and IDE shim token footprint.",
     invoke_without_command=True,
 )
 history_app = typer.Typer(
@@ -104,6 +109,26 @@ def _render_context_report(rep: dict) -> None:
     console.print(tbl)
     for warn in rep["warnings"]:
         console.print(f"[yellow]WARN:[/yellow] {rich_escape(warn)}")
+
+
+def _render_context_archive(rep: dict) -> None:
+    prefix = "[DRY RUN] " if rep.get("dry_run") else ""
+    d_res = rep.get("decisions")
+    s_res = rep.get("completed_steps")
+    if d_res is not None:
+        console.print(
+            f"{prefix}[bold]Decisions:[/bold] archived {d_res['archived_count']} (kept {d_res['kept_count']}) | "
+            f"{d_res['before_tokens']:,} -> {d_res['after_tokens']:,} tok "
+            f"(saved {d_res['tokens_saved']:,} tok) -> {rich_escape(d_res['archive_path'])}"
+        )
+    if s_res is not None:
+        console.print(
+            f"{prefix}[bold]Completed Steps:[/bold] archived {s_res['archived_count']} (kept {s_res['kept_count']}) | "
+            f"HANDOFF {s_res['before_handoff_tokens']:,} -> {s_res['after_handoff_tokens']:,} tok, "
+            f"STATE {s_res['before_state_tokens']:,} -> {s_res['after_state_tokens']:,} tok "
+            f"(saved {s_res['tokens_saved']:,} tok) -> {rich_escape(s_res['archive_path'])}"
+        )
+    console.print(f"{prefix}[green]Total estimated context tokens saved:[/green] {rep['total_tokens_saved']:,}")
 
 
 def _render_history_table(rows: list[dict], kind: str, since: str) -> None:
@@ -185,12 +210,16 @@ def usage_log_cmd(
     console.print(f"[green]Logged[/green] usage entry #{row_id} for {subscription}.")
 
 
+@context_app.callback()
 def context_cmd(
+    ctx: typer.Context,
     path: Path = typer.Option(Path("."), help="Repository root."),
     window: int = typer.Option(DEFAULT_CONTEXT_WINDOW, "--window", "-w", help="Target context window size."),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON context footprint report."),
 ) -> None:
     """Measure .ai-context/, working set, repo map, and IDE shim token footprint."""
+    if ctx.invoked_subcommand is not None:
+        return
     try:
         rep = analyze_context_budget(path.resolve(), window_tokens=window)
     except ValueError as exc:
@@ -200,6 +229,40 @@ def context_cmd(
         print(json.dumps(rep, indent=2))
         return
     _render_context_report(rep)
+
+
+@context_app.command("archive")
+def context_archive_cmd(
+    path: Path = typer.Option(Path("."), help="Repository root."),
+    keep_decisions: int = typer.Option(
+        DEFAULT_KEEP_DECISIONS, "--keep-decisions", help="Active D-NNNN entries to retain."
+    ),
+    keep_steps: int = typer.Option(DEFAULT_KEEP_STEPS, "--keep-steps", help="Recent completed steps to retain."),
+    decisions_only: bool = typer.Option(False, "--decisions-only", help="Only archive DECISIONS.md entries."),
+    steps_only: bool = typer.Option(False, "--steps-only", help="Only archive completed steps."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview archive counts and savings without writing."),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON archive summary."),
+) -> None:
+    """Archive old DECISIONS.md entries and completed steps into `.ai-context/archive/`."""
+    if decisions_only and steps_only:
+        console.print("[red]Choose either --decisions-only or --steps-only, not both.[/red]")
+        raise typer.Exit(1)
+    try:
+        rep = archive_context(
+            path.resolve(),
+            keep_decisions=keep_decisions,
+            keep_steps=keep_steps,
+            include_decisions=not steps_only,
+            include_steps=not decisions_only,
+            dry_run=dry_run,
+        )
+    except (StateError, ValueError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    if as_json:
+        print(json.dumps(rep, indent=2))
+        return
+    _render_context_archive(rep)
 
 
 @history_app.callback()
@@ -570,7 +633,7 @@ def models_runtime_cmd(
 def register_monitor_commands(app: typer.Typer, _console: Console) -> None:
     """Attach `usage`, `context`, `history`, `resume`, and `models` commands to the root Typer app."""
     del _console
-    app.command("context")(context_cmd)
+    app.add_typer(context_app, name="context")
     app.command("resume")(resume_cmd)
     app.add_typer(usage_app, name="usage")
     app.add_typer(history_app, name="history")

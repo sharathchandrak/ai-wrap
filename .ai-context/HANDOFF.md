@@ -1,6 +1,6 @@
 # Handoff — ai-wrap
 
-> Updated 2026-12-12 17:00 UTC · Branch `docs/sync-v1.3.1` · HEAD `3b52e9a` · Provider: local
+> Updated 2026-12-12 17:57 UTC · Branch `feat/cycle7-context-archive` · HEAD `3e7f2f3` · Provider: local
 > Maintained by ai-wrap. `(auto)` sections refresh via `ai-wrap handoff update`; other sections are human-owned.
 
 ## Project Identity & Stack
@@ -18,52 +18,9 @@
 Full records: `.ai-context/ARCHITECTURE.md`, `.ai-context/DECISIONS.md`.
 
 ## Current Objective
-v1.3.1 released & docs/diagrams synced (SECURITY, README, CONTRIBUTING, CONTRACTS, ROADMAP, ARCHITECTURE, DECISIONS, plugin/extension docs).
+Cycle 7: deterministic context-budget archival (ai-wrap context archive) and dogfooded .ai-context/ cleanup.
 
 ## Completed Steps
-- [x] feat: phase 3 — OpenAI-compatible proxy, tiered routing, failover (`e9b07a9`)
-- [x] feat: clean 400 on malformed JSON + phase 3 docs/closeout (`d1794fb`)
-- [x] feat: phase 4 — MCP stdio server + zero-build status dashboard (MVP complete) (`5ea7e79`)
-- [x] feat: phase 5a — harden storage, proxy security, Windows stdio/hooks, 6GB VRAM routing, and MCP pull-forward (`de1ab99`)
-- [x] feat: phase 5b — OSS v0.2 packaging, optional [proxy] extra, docs, CI, and dogfooded .ai-context (`ee96a47`)
-- [x] feat: phase 5c — savings_daily, status --json, run_tier0, local semantic cache, and Antigravity plugin (`587a22b`)
-- [x] feat: phase 5c.4 — interactive MCP App (ui://) and VS Code status-bar extension (`cb74d5b`)
-- [x] feat: phase 5d — repo map, gitignored IDE shims, and Anthropic /v1/messages ingress (`0327b2c`)
-- [x] chore: release readiness — wheel verification, CI Node/package checks, and version lockstep (`2a1c895`)
-- [x] chore: add GitHub repository metadata URLs (`04fe6ac`)
-- [x] ci: exclude macos-latest Python 3.13 to avoid runner queue timeouts (`4c3b877`)
-- [x] feat: v0.6.0 — universal machine probe, llmfit model recommender, doctor/setup wizard, and 1-line installers (`bc87d14`)
-- [x] feat: v0.7.0 — live bugfixes, D-0007 guardrail, and usage/context/history monitors (`6b40798`)
-- [x] fix: target ~/.gemini/config/mcp_config.json and scope global IDE MCP configs without hardcoded --path (`74e563b`)
-- [x] docs: add v0.7.0 changelog and refresh release handoff (`e148732`)
-- [x] feat: v0.8.0 — deterministic lifecycle hooks, Cline shim, resume CLI, and hardening (`d3177b5`)
-- [x] fix: v0.8.1 — replace native MCP App dropdowns with in-DOM controls and polish side-pane UX (`bc603da`)
-- [x] feat: v0.8.2 — VS Code extension cross-IDE Switch & Resume parity and MCP App polish (`c7d7a00`)
-- [x] fix: use dynamic UTC timestamp in Claude Code usage sync test (`d638699`)
-- [x] fix: v0.8.3 — exclude auto-state from working tree, expire stale ai_brief, and ensure default shims on resume (`89453fa`)
-- [x] chore: rename MCP App aux pane title to ai-wrap (`9fea123`)
-- [x] chore: release v0.8.4 — rename MCP App aux pane title to ai-wrap (`cc02e51`)
-- [x] feat: v0.8.5 — compact cross-IDE resume brief, native VS Code webview dashboard, and E2E lifecycle harness (`372fac7`)
-- [x] feat: implement Phase A1 deterministic-first verifiable offload (`87540cd`)
-- [x] feat(phase-a2): scope-separated telemetry, partitioned cache v2, locked config, model controls, and UI updates (`2dffa6f`)
-- [x] feat: Phase A3 - OpenAI-compatible local runtime, split embeddings & capability-gated UIs (`5ffee21`)
-- [x] feat(spine-b): v0.9.0 — opt-in AGENTS.md shim, .vsix CI/release automation, and docs refresh (`00aa34d`)
-- [x] test: make _replace_with_budget retry test deterministic with fake clock (`a216dc3`)
-- [x] feat(ui): surface handoff guardrails, working set, and known issues across dashboards (`ffddacb`)
-- [x] feat: v0.9.1 — CLI/doctor polish, Node 24 CI + format gate, and docs/roadmap refresh (`7dd9602`)
-- [x] docs(roadmap): queue v0.9.2 setup and recommender UX guards (`d7673f9`)
-- [x] fix(setup): guard non-repo workspace prompts and filter base completion models (`2ea19df`)
-- [x] chore: release v0.9.2 — setup/recommender UX guards and Marketplace/Open VSX auto-publish (`cb290c8`)
-- [x] feat(track-2): add Cursor/Codex lifecycle hooks and OpenAI-compat E2E harness (`2757613`)
-- [x] feat(track-3): tune multi-ecosystem compression and freeze 1.x contracts (`d6435bb`)
-- [x] chore: release v1.0.0 — editable handoff staging, multi-IDE hooks, openai_compat E2E, and frozen 1.x contracts (`aa4d937`)
-- [x] chore: release v1.0.1 — Tier 0 savings credit, actionable offload rules, and Switch & Cooldown UX (`acdc738`)
-- [x] feat(telemetry): add AI_WRAP_NO_TELEMETRY opt-out and history prune --metrics-only (`e6ef26f`)
-- [x] docs: add v1.1 zero-click context engine spec and Cycle 1 plan (`b28a426`)
-- [x] feat(repomap): add hotness ranking, untracked files, and Lstart-Lend anchors (`63fc9c3`)
-- [x] feat(state): add lock-guarded warm mid-feature context builder (`81aa2e2`)
-- [x] feat(hooks,brief): inject warm mid-feature context in SessionStart, Stop, and Cline shim (`f01a77a`)
-- [x] feat(tier0): collapse captured noisy passing runs and record capture excerpts (`684b0e2`)
 - [x] fix(cycle-1): force warm refresh in save_state, re-check inside lock, and fail-open on ValueError paths (`ef0cb09`)
 - [x] docs: add v1.1 Cycle 2 shell-offload and benchmark plan (`fee4a59`)
 - [x] feat(compress): add pure-stdlib shell_runner and decouple captures (`17c655b`)
@@ -86,22 +43,18 @@ _None recorded._
 ### Working tree changes (auto)
 - `M` `.ai-context/ARCHITECTURE.md`
 - `M` `.ai-context/DECISIONS.md`
-- `M` `CONTRIBUTING.md`
 - `M` `README.md`
-- `M` `SECURITY.md`
-- `M` `docs/CONTRACTS.md`
-- `M` `docs/ROADMAP.md`
-- `M` `docs/adr-001-unified-architecture.md`
-- `M` `docs/designs/v1.1-zero-click-context-engine.md`
-- `M` `extensions/vscode/README.md`
-- `M` `plugins/antigravity/README.md`
-- `M` `plugins/antigravity/skills/ai-wrap-workflow/SKILL.md`
-- `M` `src/aiorch/plugins/antigravity/skills/ai-wrap-workflow/SKILL.md`
+- `M` `src/aiorch/cli_monitors.py`
+- `M` `src/aiorch/mcp/tools.py`
+- `M` `src/aiorch/state/context_budget.py`
+- `??` `.ai-context/archive/`
+- `??` `src/aiorch/state/archive.py`
+- `??` `tests/test_context_archive.py`
 
 ## Known Issues & Open Decisions
 _None recorded._
 
 ## Immediate Next Action
-Merge docs/sync-v1.3.1 PR after CI passes, then evaluate Track 1 (Homebrew/Winget) or next dogfood priorities.
+Merge Cycle 7 PR after CI passes, then start Track 1 (Homebrew & Winget manifests).
 
-<sub>Generated by ai-wrap · state updated 2026-12-12T17:00:49.153467+00:00 · HEAD 3b52e9a6dfdea3ee487ad2c08c7c602b01518a88</sub>
+<sub>Generated by ai-wrap · state updated 2026-12-12T17:57:48.155127+00:00 · HEAD 3e7f2f33194f8d35962d3b1eda8d0ea06e248684</sub>

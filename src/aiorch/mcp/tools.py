@@ -18,6 +18,7 @@ from aiorch.compress.service import render_compression_output
 from aiorch.config import VALID_PRESETS, atomic_write_text, set_global_preset
 from aiorch.mcp.server import McpServer, PromptDef, ResourceDef, ToolDef, ToolResult
 from aiorch.state import gitinfo
+from aiorch.state.archive import next_decision_id
 from aiorch.state.brief import build_handoff_prompt
 from aiorch.state.context_budget import DEFAULT_CONTEXT_WINDOW, analyze_context_budget
 from aiorch.state.ide_sync import SHIM_TARGETS, clean_ide_shims, ensure_default_shims, sync_ide_shims
@@ -172,8 +173,7 @@ def _record_decision(root: Path, args: dict) -> str:
     path = ctx / DECISIONS_FILE
     with _DECISION_LOCK:
         text = path.read_text(encoding="utf-8") if path.exists() else f"# Decisions — {root.name}\n"
-        existing = [int(m.group(1)) for m in re.finditer(r"^## D-(\d{4})\b", text, flags=re.MULTILINE)]
-        next_id = max(existing, default=0) + 1
+        next_id = next_decision_id(ctx)
         lines = [
             f"## D-{next_id:04d} — {title}",
             "",

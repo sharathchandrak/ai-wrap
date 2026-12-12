@@ -92,7 +92,8 @@ def _collect_ai_context(resolved: Path, warnings: list[str], warning_details: li
                 target=rel,
                 category="ai_context",
                 message=(
-                    f".ai-context/HANDOFF.md is {measured['tokens']} tokens (>2500); trim completed steps or brief."
+                    f".ai-context/HANDOFF.md is {measured['tokens']} tokens (>2500); "
+                    "trim completed steps (`ai-wrap context archive`) or brief."
                 ),
             )
         if fname == DECISIONS_FILE and measured["tokens"] > 4000:
@@ -102,7 +103,10 @@ def _collect_ai_context(resolved: Path, warnings: list[str], warning_details: li
                 code="decisions_large",
                 target=rel,
                 category="ai_context",
-                message=f".ai-context/DECISIONS.md is {measured['tokens']} tokens (>4000); keep entries concise.",
+                message=(
+                    f".ai-context/DECISIONS.md is {measured['tokens']} tokens (>4000); "
+                    "keep entries concise or run `ai-wrap context archive`."
+                ),
             )
     return items
 
