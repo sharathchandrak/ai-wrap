@@ -2,10 +2,18 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
-## [Unreleased]
+## [1.2.0] — 2026-12-12
 
 ### Added
 - **Worktree-shared telemetry & Q&A cache (`Cycle 3`, `compress/filtering.py`, `telemetry/db.py`, `cache/semantic.py`, `compress/shell_runner.py`, `hooks.py`, `state/warm_context.py`):** Added pure-stdlib zero-subprocess `shared_context_root()` so linked git worktrees automatically share the main repository's `telemetry.db` and `semantic_cache.db` (crediting Tier 0, `ai-wrap run`, compression savings, and cached Q&A to the main repo dashboard across worktree cleanup) while keeping `warm_context.json`, `logs/captures/`, and `last_hook.json` scoped per worktree and bailing out safely on submodules, bare repos, and uninitialized main repos.
+- **Durable file-scoped Q&A cache & soft-stale hints (`Cycle 4`, `cache/semantic.py`, `compress/filtering.py`, `state/gitinfo.py`, `mcp/tools.py`, `cli.py`):** Upgraded `semantic_cache.db` to schema v3 (`related_files`, `file_hashes`) with pure-stdlib SHA-256 content checks (`hash_repo_file`, `normalize_related_files`) and `changed_files_between()` fallback so file-scoped answers stay fresh across unrelated commits and linked worktrees; changed files or unscoped old-HEAD entries return soft-stale matches (`stale`, `stale_reason`, `changed_files`, `stale_hint`, `--fresh-only` / `include_stale=False`, `cache store --file` / MCP `related_files`) with fresh-first priority and stale-only pruning.
+
+### Fixed
+- **`get_repo_map` starvation (`Cycle 4`, `state/repomap.py`):** Prioritized public symbols (`export` for JS/TS, capitalized `func`/`type` for Go, `pub`/`impl` for Rust, non-`_` for Python, with private fallback when no public symbols exist) and capped per-file symbol lines in overview mode (`4` lines for up to 4 non-test hot/working-set files, `2` lines otherwise), expanding `ai-wrap` coverage from `2/92` to `34/92` files in 1,200 tokens.
+- **Clean-HEAD `warm_context.json` fallback & D9 false-stale banner (`Cycle 4`, `state/warm_context.py`, `hooks.py`, `state/brief.py`, `compress/filtering.py`):** Falls back to `recent_touched_files(root, n=5)` (production files ranked before tests) when working-set/dirty files yield no eligible source symbols, evaluates durable Q&A topics via read-only SQLite, suppresses empty stale banners, and checks `read_git_head_sha()` in `hooks.py`/`brief.py` so D9 `.ai-context/`-only commits do not trigger false stale warnings.
+
+### Changed
+- **`1.2.0` release lockstep:** Bumped all 7 manifests and rebuilt `src/aiorch/mcp/assets/status_app.html` to `1.2.0`.
 
 ## [1.1.1] — 2026-12-12
 
