@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Cycle 3 complete: worktree-shared telemetry.db & semantic_cache.db merged on main.",
+  "current_objective": "v1.2.0 released: Cycle 3 (worktree-shared telemetry/cache) & Cycle 4 (durable file-scoped Q&A cache, anti-starvation repomap, clean-HEAD warm context) shipped.",
   "guardrails": [
     "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
@@ -232,16 +232,39 @@
     {
       "description": "feat(state): share telemetry.db and semantic_cache.db across linked git worktrees",
       "commit": "ea355a8"
+    },
+    {
+      "description": "feat(cycle4): durable file-scoped Q&A cache, anti-starvation repomap, and clean-HEAD warm context",
+      "commit": "9c64b8b"
+    },
+    {
+      "description": "chore: release v1.2.0 — worktree-shared telemetry/cache, durable Q&A cache, repomap & warm-context fixes",
+      "commit": "d0d93f3"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Start Cycle 4 (durable file-scoped Q&A cache) or upgrade local CLI to test worktree sharing live.",
+  "next_action": "Start Cycle 5 (v1.1/v1.2 observability & context-budget UI polish) or upgrade local CLI to v1.2.0.",
   "active_provider": "local",
   "ai_brief": "",
   "branch": "main",
-  "head_sha": "ea355a8a8a2b68b8e7c8d1dba1a978c3d676e2fe",
+  "head_sha": "d0d93f31c52c57884c2bc51d90e0ce2cf39178bd",
   "recent_commits": [
+    {
+      "sha": "d0d93f3",
+      "subject": "chore: release v1.2.0 — worktree-shared telemetry/cache, durable Q&A cache, repomap & warm-context fixes",
+      "date": "2026-12-12"
+    },
+    {
+      "sha": "9c64b8b",
+      "subject": "feat(cycle4): durable file-scoped Q&A cache, anti-starvation repomap, and clean-HEAD warm context",
+      "date": "2026-12-12"
+    },
+    {
+      "sha": "08b5372",
+      "subject": "chore: refresh handoff after Cycle 3",
+      "date": "2026-12-12"
+    },
     {
       "sha": "ea355a8",
       "subject": "feat(state): share telemetry.db and semantic_cache.db across linked git worktrees",
@@ -251,23 +274,8 @@
       "sha": "c108b5e",
       "subject": "chore: refresh handoff after v1.1.1 release",
       "date": "2026-12-12"
-    },
-    {
-      "sha": "53b7586",
-      "subject": "chore: release v1.1.1 — fix Antigravity PreToolUse bailout passthrough",
-      "date": "2026-12-12"
-    },
-    {
-      "sha": "8930997",
-      "subject": "fix(hooks): emit decision=allow passthrough on Antigravity PreToolUse bailout and error",
-      "date": "2026-12-12"
-    },
-    {
-      "sha": "dba779c",
-      "subject": "chore: refresh handoff after v1.1.0 release",
-      "date": "2026-12-12"
     }
   ],
   "working_tree_changes": [],
-  "updated_at": "2026-12-12T08:15:50.734050Z"
+  "updated_at": "2026-12-12T12:33:05.809357Z"
 }
