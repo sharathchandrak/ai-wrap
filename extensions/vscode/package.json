@@ -2,7 +2,7 @@
   "name": "ai-wrap-vscode",
   "displayName": "ai-wrap",
   "description": "Status bar, proxy-free dashboard webview, routing presets, rate-limit cooldown controls, capability-gated local model pickers, and handoff/resume actions for ai-wrap.",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "publisher": "ai-wrap",
   "license": "MIT",
   "homepage": "https://github.com/sharathchandrak/ai-wrap#readme",

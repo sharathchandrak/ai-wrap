@@ -2,6 +2,14 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [1.1.1] — 2026-12-12
+
+### Fixed
+- **Antigravity `PreToolUse` bailout & error passthrough (`hooks.py`):** Emit `{"decision": "allow"}` (without `overwrite`) on non-allowlisted, chained, malformed-JSON, or fail-open exception paths for `--format antigravity` so Antigravity delegates cleanly to its normal permission policy instead of rejecting unhandled `run_command` calls (`claude` format continues emitting `{}`).
+
+### Changed
+- **`1.1.1` release lockstep:** Bumped all 7 manifests and rebuilt `src/aiorch/mcp/assets/status_app.html` to `1.1.1`.
+
 ## [1.1.0] — 2026-12-12
 
 ### Added
