@@ -92,6 +92,13 @@ function countdown(iso) {
   const s = Math.max(0, Math.round((new Date(iso) - Date.now()) / 1000));
   return s ? `${Math.floor(s / 60)}m ${s % 60}s` : "expired";
 }
+function formatDurationMs(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "0ms";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
+  const secs = Math.round(ms / 1000);
+  return `${Math.floor(secs / 60)}m ${secs % 60}s`;
+}
 async function refresh() {
   if (document.hidden) return;
   const banner = el("err-banner");
@@ -252,9 +259,10 @@ async function refresh() {
       const tokCell = rawEst > 0
         ? `${rawEst} -> ${Number(c.emitted_est_tokens || 0)}t (saved ${Number(c.net_tokens_saved || 0)}t)`
         : `${Number(c.prompt_tokens || 0) + Number(c.eval_tokens || 0)} tok`;
+      const fid = c.fidelity_status && c.fidelity_status !== "not_applicable" ? ` · ${esc(c.fidelity_status)}` : "";
       const detailCell = rawEst > 0 && c.mode
-        ? `${esc(c.mode)} · ${esc(c.fidelity_status || "")} | ${(Number(c.total_ms || 0) / 1000).toFixed(1)}s`
-        : `ttft ${(Number(c.ttft_ms || 0) / 1000).toFixed(1)}s | ${(Number(c.total_ms || 0) / 1000).toFixed(1)}s | ${esc(c.status)}`;
+        ? `${esc(c.mode)}${fid} | ${formatDurationMs(Number(c.total_ms || 0))}`
+        : `ttft ${formatDurationMs(Number(c.ttft_ms || 0))} | ${formatDurationMs(Number(c.total_ms || 0))} | ${esc(c.status)}`;
       return `<tr><td class="mono">${esc(c.kind)}</td><td class="mono">${esc(tokCell)}</td><td class="muted">${detailCell}</td></tr>`;
     }).join("") || "<tr><td class='muted'>none yet</td></tr>") + "</tbody>";
   } catch (err) {

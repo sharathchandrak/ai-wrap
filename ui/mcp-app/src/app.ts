@@ -1111,19 +1111,27 @@ function renderDaily(rows: DailyRow[]): void {
   }
 }
 
+function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "0ms";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const secs = Math.round(ms / 1000);
+  return `${Math.floor(secs / 60)}m ${secs % 60}s`;
+}
+
 function formatCompressionTokens(c: RecentCompression): string {
   const raw = c.raw_est_tokens ?? 0;
   if (raw > 0) {
     const emitted = c.emitted_est_tokens ?? 0;
     const net = c.net_tokens_saved ?? 0;
-    return `${raw} -> ${emitted}t (saved ${net}t)`;
+    return `${raw}→${emitted}t (-${net}t)`;
   }
   return `${(c.prompt_tokens ?? 0) + (c.eval_tokens ?? 0)}t`;
 }
 
 function formatCompressionStatus(c: RecentCompression): string {
   if ((c.raw_est_tokens ?? 0) > 0 && c.mode) {
-    const fid = c.fidelity_status ? ` · ${c.fidelity_status}` : "";
+    const fid = c.fidelity_status && c.fidelity_status !== "not_applicable" ? ` · ${c.fidelity_status}` : "";
     return `${c.mode}${fid}`;
   }
   return c.status;
@@ -1145,8 +1153,8 @@ function renderRecent(recent: StatusReport["recent"]): void {
           el("tr", {}, [
             el("td", { className: "mono", text: r.provider }),
             el("td", { className: "mono", text: String(r.status) }),
-            el("td", { className: "right mono", text: `${r.prompt_tokens + r.completion_tokens}t` }),
-            el("td", { className: "right mono", text: `${r.latency_ms}ms` }),
+            el("td", { className: "right mono nowrap", text: `${r.prompt_tokens + r.completion_tokens}t` }),
+            el("td", { className: "right mono nowrap", text: formatDurationMs(r.latency_ms) }),
           ]),
         );
       }
@@ -1170,8 +1178,8 @@ function renderRecent(recent: StatusReport["recent"]): void {
           el("tr", {}, [
             el("td", { className: "mono", text: c.kind }),
             el("td", { className: "mono", text: formatCompressionStatus(c) }),
-            el("td", { className: "right mono", text: formatCompressionTokens(c) }),
-            el("td", { className: "right mono", text: `${c.total_ms}ms` }),
+            el("td", { className: "right mono nowrap", text: formatCompressionTokens(c) }),
+            el("td", { className: "right mono nowrap", text: formatDurationMs(c.total_ms) }),
           ]),
         );
       }

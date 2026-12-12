@@ -118,6 +118,8 @@ def test_dashboard_and_status_expose_cycle5_observability_fields(tmp_path: Path)
         "warm_context",
         "shell_guard",
         "warning_details",
+        "formatDurationMs",
+        "not_applicable",
     ):
         assert marker in page, marker
 
