@@ -28,10 +28,12 @@ def supports_mcp_wiring(ide_id: str) -> bool:
 def resolve_mcp_command(root: Path, *, include_path: bool = True) -> tuple[str, list[str]]:
     """Return (command, args) for invoking `ai-wrap mcp` (optionally pinned to `--path <root>`)."""
     path_args = ["--path", str(root.resolve())] if include_path else []
-    candidate_root = Path(aiorch.__file__).resolve().parents[2]
-    if (candidate_root / "pyproject.toml").exists():
+    if getattr(sys, "frozen", False):
+        return str(Path(sys.executable).resolve()), ["mcp", *path_args]
+    parents = Path(aiorch.__file__).resolve().parents
+    if len(parents) > 2 and (parents[2] / "pyproject.toml").exists():
         uv_bin = shutil.which("uv") or "uv"
-        return uv_bin, ["--project", str(candidate_root), "run", "ai-wrap", "mcp", *path_args]
+        return uv_bin, ["--project", str(parents[2]), "run", "ai-wrap", "mcp", *path_args]
     if installed_bin := shutil.which("ai-wrap"):
         return installed_bin, ["mcp", *path_args]
     return shutil.which("uvx") or "uvx", ["ai-wrap", "mcp", *path_args]
@@ -104,6 +106,8 @@ def resolve_hook_command(event: str, *, fmt: str | None = None) -> str:
         return f"ai-wrap hook-event {event}{suffix}"
     exe = sys.executable
     quoted = f'"{exe}"' if " " in exe else exe
+    if getattr(sys, "frozen", False):
+        return f"{quoted} hook-event {event}{suffix}"
     return f"{quoted} -m aiorch.hooks {event}{suffix}"
 
 

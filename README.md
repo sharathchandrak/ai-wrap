@@ -48,6 +48,22 @@ uv tool install ai-wrap
 uv tool install "ai-wrap[proxy]"
 ```
 
+**Or via Homebrew / WinGet (standalone core binaries, zero Python/uv required; bundles publish starting with `v1.4.0`):**
+
+```bash
+# macOS (Apple Silicon) & Linux (x64) via Homebrew
+brew install sharathchandrak/tap/ai-wrap
+# Or directly from this repository's Formula/ai-wrap.rb:
+# brew tap sharathchandrak/ai-wrap https://github.com/sharathchandrak/ai-wrap && brew install ai-wrap
+```
+
+```powershell
+# Windows (x64) via WinGet (or download ai-wrap-<version>-windows-x64.zip from GitHub Releases)
+winget install --exact --id sharathchandrak.ai-wrap
+```
+
+> **Note:** Homebrew & WinGet install the standalone core binary (`state`, `compress`, `mcp`). Add `ai-wrap[proxy]` via `uv tool install "ai-wrap[proxy]"` if you want `ai-wrap serve`.
+
 **From a local source checkout (dev):**
 
 ```bash
@@ -273,14 +289,14 @@ Repo-level overrides live in `.ai-context/config.toml` (`stack`, optional `profi
         | pure-stdlib hooks             | stdio JSON-RPC (25 tools, MCP App)
         v                               v
   [entrypoint.py] -----------------> [aiorch core] (4 deps: typer, httpx, pydantic, rich)
-   `hook-event` / `ai-wrap run`       ├── .ai-context/        (git-tracked state + docs)
-                                      ├── .ai-context/local/  (warm_context, captures, last_hook)
-                                      └── main repo local/    (shared telemetry.db & semantic_cache.db
+   `hook-event` / `ai-wrap run`       ├── .ai-context/        (git-tracked state + docs + archive/)
+   or standalone binary               ├── .ai-context/local/  (warm_context, captures, last_hook)
+   (PyInstaller: Homebrew / WinGet)   └── main repo local/    (shared telemetry.db & semantic_cache.db
                                                                across linked git worktrees)
                                             |
                                             | optional local runtime (ollama | openai_compat | none)
                                             v
-                                  [ai-wrap[proxy]] (optional: `ai-wrap serve` + `/dashboard`)
+                                  [ai-wrap[proxy]] (optional PyPI extra: `ai-wrap serve` + `/dashboard`)
 ```
 
 - **4-dependency core:** `typer`, `httpx`, `pydantic`, `rich`. No native extensions.

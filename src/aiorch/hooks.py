@@ -864,11 +864,13 @@ def _classify_shell_command(tokens: list[str], raw_tokens: list[str]) -> Literal
 
 
 def _resolve_run_prefix() -> str:
-    """Resolve `ai-wrap` on PATH (quoted if path has spaces) or fallback to `python -m aiorch.entrypoint`."""
+    """Resolve `ai-wrap` on PATH or fallback to frozen exe / `python -m aiorch.entrypoint`."""
     if exe := shutil.which("ai-wrap"):
         if not any(ch.isspace() for ch in exe):
             return "ai-wrap"
         return f'"{exe}"' if os.name == "nt" else shlex.quote(exe)
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}"' if os.name == "nt" else shlex.quote(sys.executable)
     return f'"{sys.executable}" -m aiorch.entrypoint'
 
 

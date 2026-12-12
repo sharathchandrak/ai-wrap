@@ -43,7 +43,9 @@ ai-wrap/
 │   ├── system/                    # Hardware probe, recommender, doctor, setup, IDE wiring, on-demand 2s models registry (models.py)
 │   ├── router/                    # Heuristic + @tag + resident-aware 6 GB VRAM triage (for [proxy])
 │   └── proxy/                     # Optional FastAPI localhost proxy, OpenAI + Anthropic /v1/messages ingress, dashboard
-├── scripts/                       # OS bootstrap installers (install.sh, install.ps1) + e2e_lifecycle.py + bench_v1_1.py (Cycle 1/2 verification)
+├── scripts/                       # Bootstrap installers (install.sh, install.ps1), build_binary.py, gen_manifests.py, e2e_lifecycle.py, bench_v1_1.py
+├── Formula/                       # Homebrew formula (Formula/ai-wrap.rb) updated on release tags
+├── packaging/winget/              # WinGet 1.10.0 portable zip packaging guide & manifest automation docs
 ├── ui/mcp-app/                    # TypeScript/esbuild source for pre-bundled ui://ai-wrap/status.html
 ├── extensions/vscode/             # VS Code dashboard/status-bar extension + Marketplace assets & .vsix packaging
 ├── plugins/antigravity/           # Antigravity plugin bundle (MCP, rules, workflow skill)
@@ -132,8 +134,10 @@ Implementation status: **Phase A3 (Spine A complete)** (`docs/designs/phase-a3-o
 - **Durable file-scoped Q&A cache, anti-starvation repomap & clean-HEAD warm context (`Cycle 4`):** `cache/semantic.py` bumps `semantic_cache.db` to schema v3 (`related_files`, `file_hashes`) with pure-stdlib SHA-256 content checks (`filtering.hash_repo_file`, `normalize_related_files`) and `gitinfo.changed_files_between` fallback so file-scoped answers stay fresh across unrelated commits/worktrees and surface soft-stale hints (`stale`, `stale_reason`, `changed_files`, `stale_hint`, `include_stale=False` / `--fresh-only`, `cache store --file` / MCP `related_files`) instead of hard HEAD expiry; `state/repomap.py` prioritizes public symbols (`export`, Go capitalized, Rust `pub`/`impl`, non-`_` Python) and caps per-file symbol lines (expanding `ai-wrap` from `2/92` to `25+/92` files in 1,200 tokens); `state/warm_context.py` falls back to recent 5 commits' touched files (prod before tests) when working tree & working set have no eligible source symbols, evaluates durable Q&A topics, suppresses empty stale banners, and `hooks.py`/`brief.py` use pure-stdlib `filtering.read_git_head_sha()` so D9 `.ai-context/`-only commits never trigger false stale warnings.
 - **Observability projections & 3-surface UI polish (`Cycle 5`):** `status_report()` (`status.py`, `telemetry/db.py`, `state/warm_context.py`, `state/context_budget.py`) adds 0-network `setup.shell_guard`, `handoff.warm_context`, `offload.repo.compression_by_kind` (`shell`/`tier0`/`diff`/`log`), `offload.repo.cache`, and `context_budget.{warnings, warning_details, largest_items}` (with `shim_large` checks) across MCP App (`status_app.html`), VS Code webview/status bar, and `/dashboard`, plus PR #1 UI fixes (`.hidden` specificity, `formatDurationMs()`, `not_applicable` filtering, collapsed inactive presets).
 - **Live dogfood tuning (`Cycle 6`, `v1.3.1`):** Pure-stdlib `hooks.py` adds `.ps1`/`.bat` stripping (`_strip_win_ext`) and multi-ecosystem `PreToolUse` classification (`npm`/`pnpm`/`cargo`/`go`/`tsc`/`jest`/`mypy`/`pyright`/`python -m`/`uv run mypy|pyright`); `compress/shell_runner.py` expands test/lint runner labels and noisy-pass summary matching; `state/brief.py` surfaces live branch divergence (`Live branch: ...`); `state/ide_sync.py` refreshes `warm_context.json` before rendering `.clinerules/ai-wrap.md`; and all three UIs suppress duplicate `[target]` prefixes in context warning items.
+- **Deterministic context archival (`Cycle 7`):** `state/archive.py` + `ai-wrap context archive` (`cli_monitors.py`) move older `DECISIONS.md` entries (`keep=8`) and `completed_steps` (`keep=15`) into `.ai-context/archive/` while scanning active + archived IDs in `next_decision_id()` (`mcp/tools.py`).
+- **Homebrew & Winget standalone bundles (`Track 1`):** `scripts/build_binary.py` builds/smoke-tests PyInstaller `--onedir` core archives (`windows-x64`, `macos-arm64`, `linux-x64`); `scripts/gen_manifests.py` emits `Formula/ai-wrap.rb` and WinGet `1.10.0` manifests; `ide_wire.py` and `hooks.py` guard `getattr(sys, "frozen", False)` so frozen executables self-wire without `uv`/`python -m`.
 
-## Fast-Path & Worktree Storage Topology (`v1.1`–`v1.3.1`)
+## Fast-Path & Worktree Storage Topology (`v1.1`–`v1.4`)
 
 ```text
   IDE hook / CLI fast-path (zero typer/pydantic/httpx/rich imports)
@@ -148,6 +152,20 @@ Implementation status: **Phase A3 (Spine A complete)** (`docs/designs/phase-a3-o
           ├── warm_context.json  (diff_skeleton, hot_symbols, dirty_files, cached_qa_topics)
           ├── logs/captures/     (<=500 KB scrubbed captures)
           └── last_hook.json     (schema_version: 1, session_start/stop slots)
+```
+
+## Release & Distribution Pipeline (`v1.4+`)
+
+```text
+  GitHub Release vX.Y.Z (`release.yml`)
+    └── build (tag parity across 7 manifests + status_app.html, uv build)
+          ├── pypi-publish  ──> PyPI Trusted Publishing (`ai-wrap`, `ai-wrap[proxy]`)
+          ├── vsix-release  ──> `.vsix` -> GitHub Release + VS Code Marketplace + Open VSX
+          └── binaries (matrix: windows-x64, macos-arm64, linux-x64) [`build_binary.py`]
+                └── package-managers
+                      ├── GitHub Release: archives + `.sha256` + `package-manifests.zip`
+                      ├── `gen_manifests.py` -> WinGet 1.10.0 (`sharathchandrak.ai-wrap`)
+                      └── `gen_manifests.py` -> `Formula/ai-wrap.rb` (+ optional `HOMEBREW_TAP_TOKEN` push)
 ```
 
 ## Conventions

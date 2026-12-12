@@ -95,3 +95,11 @@ Full history: `.ai-context/archive/DECISIONS-archive.md`.
 - Decision: Route all changes (features, docs, releases) through isolated worktrees and GitHub PRs targeting protected `main` (`enforce_admins: true`, linear history, all 7 CI checks required) instead of committing or pushing directly to `main`.
 - Rationale: Guarantees cross-OS (`ubuntu`, `macos`, `windows`) CI, contract locks, and user review gate every change before landing on `main`.
 - Consequences: Post-release handoff refreshes on local `main` must either fold into the next branch or land via PR.
+
+## D-0018 — Deterministic context archival (Cycle 7) and all-OS Homebrew / Winget standalone bundles (Track 1)
+
+- Date: 2026-12-12
+- Status: accepted
+- Decision: Archive older `DECISIONS.md` entries and `completed_steps` via `ai-wrap context archive` (`state/archive.py`) into `.ai-context/archive/` while scanning both active and archived decisions in `next_decision_id()`. Package Homebrew (`Formula/ai-wrap.rb`) and WinGet `1.10.0` (`sharathchandrak.ai-wrap`) from PyInstaller `--onedir` standalone core bundles (`windows-x64`, `macos-arm64`, `linux-x64`) built in `release.yml` via `scripts/build_binary.py` and `scripts/gen_manifests.py`, with frozen-binary guards in `ide_wire.py`/`hooks.py` and optional `HOMEBREW_TAP_TOKEN` tap sync.
+- Rationale: Keeps long-lived `.ai-context/` green without losing history and lets Homebrew/WinGet users install zero-dependency standalone binaries without bundling FastAPI/uvicorn into core.
+- Consequences: Every PR must update relevant docs, architecture/design diagrams, and `.ai-context/` handoff state alongside code changes; standalone bundles carry core (`state`, `compress`, `mcp`) while `[proxy]` stays on `uv tool install "ai-wrap[proxy]"`.
