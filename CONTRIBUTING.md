@@ -39,4 +39,5 @@ When modifying `ui/mcp-app/` or `extensions/vscode/`, also rebuild and type-chec
 - [ ] `uv run ai-wrap validate` passes and D5 / pure-stdlib import boundaries are preserved.
 - [ ] UI assets rebuilt (`src/aiorch/mcp/assets/status_app.html` / `extensions/vscode`) if frontend files changed.
 - [ ] User-facing docs (`README.md`, `CHANGELOG.md`) and version manifests (7-manifest lockstep on releases) updated when applicable.
+- [ ] Architecture/design docs & diagrams (`.ai-context/ARCHITECTURE.md`, `docs/ROADMAP.md`, `.ai-context/DECISIONS.md`) and `.ai-context/HANDOFF.md` + `SESSION_STATE.json` updated to reflect every PR's changes.
 - [ ] All changes land via PRs against `main` (`main` branch protection enforces linear history and all 7 CI checks).

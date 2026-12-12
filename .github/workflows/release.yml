@@ -127,3 +127,110 @@ jobs:
           else
             echo "OVSX_PAT not configured; skipping Open VSX publish."
           fi
+
+  binaries:
+    name: Build standalone (${{ matrix.target }})
+    needs: [build]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x64
+          - os: macos-latest
+            target: macos-arm64
+          - os: ubuntu-latest
+            target: linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Build & smoke-test standalone binary
+        run: uv run --python 3.12 --with pyinstaller python scripts/build_binary.py --target "${{ matrix.target }}" --output-dir dist/binaries
+
+      - name: Upload standalone binary artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: standalone-binary-${{ matrix.target }}
+          path: dist/binaries/
+
+  package-managers:
+    name: Publish binaries, Homebrew & Winget manifests
+    needs: [build, binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download standalone binaries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: standalone-binary-*
+          merge-multiple: true
+          path: dist/binaries
+
+      - name: Upload standalone archives to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/binaries/* --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Generate Homebrew & Winget manifests
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          python3 scripts/gen_manifests.py \
+            --version "$VER" \
+            --checksums-dir dist/binaries \
+            --out-formula dist/manifests/Formula/ai-wrap.rb \
+            --out-winget dist/manifests/winget
+          VER="$VER" python3 - <<'PY'
+          import os, zipfile
+          from pathlib import Path
+
+          ver = os.environ["VER"]
+          out_zip = Path(f"dist/ai-wrap-{ver}-package-manifests.zip")
+          base = Path("dist/manifests")
+          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for path in sorted(base.rglob("*")):
+                  if path.is_file():
+                      zf.write(path, path.relative_to(base).as_posix())
+          print("Packaged", out_zip)
+          PY
+
+      - name: Attach package manifests zip to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "dist/ai-wrap-${GITHUB_REF_NAME#v}-package-manifests.zip" --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Sync Homebrew tap formula (if HOMEBREW_TAP_TOKEN is set)
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO }}
+        run: |
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "HOMEBREW_TAP_TOKEN not configured; skipping Homebrew tap sync."
+            exit 0
+          fi
+          TARGET_REPO="${TAP_REPO:-sharathchandrak/homebrew-tap}"
+          TAP_DIR="$(mktemp -d)"
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${TARGET_REPO}.git" "$TAP_DIR"
+          mkdir -p "$TAP_DIR/Formula"
+          cp dist/manifests/Formula/ai-wrap.rb "$TAP_DIR/Formula/ai-wrap.rb"
+          cd "$TAP_DIR"
+          if [ -n "$(git status --porcelain)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add Formula/ai-wrap.rb
+            git commit -m "chore: update ai-wrap formula to ${GITHUB_REF_NAME}"
+            git push origin HEAD
+          else
+            echo "Homebrew tap already up to date."
+          fi

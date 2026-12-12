@@ -4,13 +4,9 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Cycle 7: deterministic context-budget archival (ai-wrap context archive) and dogfooded .ai-context/ cleanup.",
+  "current_objective": "Track 1: all-OS standalone core bundles (scripts/build_binary.py), Homebrew formula + WinGet 1.10.0 manifest generator (scripts/gen_manifests.py), release.yml automation, and docs/handoff sync.",
   "guardrails": [
-    "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
-    "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
-    "Honor D-0007: passive zero-token observability only; never scrape private IDE databases; offline tests only.",
-    "Keep src/aiorch/hooks.py 100% pure-stdlib, fail-open (exit 0), and zero-SQLite-write.",
-    "Keep main clean; develop all feature work in a separate git worktree, open a GitHub PR, and merge only after CI checks and review pass (never force-merge or push feature work directly to main)."
+    "Every PR must update relevant docs, architecture/design diagrams, and .ai-context/HANDOFF.md + SESSION_STATE.json alongside code changes."
   ],
   "completed_steps": [
     {
@@ -76,12 +72,17 @@
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Merge Cycle 7 PR after CI passes, then start Track 1 (Homebrew & Winget manifests).",
+  "next_action": "Merge Track 1 PR after CI passes, cut v1.4.0 release (Cycle 7 + Track 1 standalone binaries/Homebrew/Winget), then daily-drive on a non-Python repo.",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "feat/cycle7-context-archive",
-  "head_sha": "3e7f2f33194f8d35962d3b1eda8d0ea06e248684",
+  "branch": "feat/track1-homebrew-winget",
+  "head_sha": "350283ced6c5ea92664994e549dfb85cf57cadb5",
   "recent_commits": [
+    {
+      "sha": "350283c",
+      "subject": "feat(cycle7): add deterministic context archival and dogfood .ai-context cleanup (#6)",
+      "date": "2026-12-12"
+    },
     {
       "sha": "3e7f2f3",
       "subject": "docs: sync architecture diagrams, docs, security, and handoff to v1.3.1 (#5)",
@@ -101,11 +102,6 @@
       "sha": "a5f6e33",
       "subject": "chore: release v1.3.0 — Cycle 5 observability projections and 3-surface UI polish (#2)",
       "date": "2026-12-12"
-    },
-    {
-      "sha": "a11c89f",
-      "subject": "fix(ui): hide custom cooldown row, polish compression table, collapse inactive preset, and add PR guardrail (#1)",
-      "date": "2026-12-12"
     }
   ],
   "working_tree_changes": [
@@ -119,32 +115,44 @@
     },
     {
       "status": " M",
+      "path": ".github/workflows/release.yml"
+    },
+    {
+      "status": " M",
+      "path": "CONTRIBUTING.md"
+    },
+    {
+      "status": " M",
       "path": "README.md"
     },
     {
       "status": " M",
-      "path": "src/aiorch/cli_monitors.py"
+      "path": "docs/ROADMAP.md"
     },
     {
       "status": " M",
-      "path": "src/aiorch/mcp/tools.py"
+      "path": "src/aiorch/hooks.py"
     },
     {
       "status": " M",
-      "path": "src/aiorch/state/context_budget.py"
+      "path": "src/aiorch/system/ide_wire.py"
     },
     {
       "status": "??",
-      "path": ".ai-context/archive/"
+      "path": "Formula/"
     },
     {
       "status": "??",
-      "path": "src/aiorch/state/archive.py"
+      "path": "packaging/"
     },
     {
       "status": "??",
-      "path": "tests/test_context_archive.py"
+      "path": "scripts/build_binary.py"
+    },
+    {
+      "status": "??",
+      "path": "scripts/gen_manifests.py"
     }
   ],
-  "updated_at": "2026-12-12T17:57:48.155127Z"
+  "updated_at": "2026-12-12T18:24:42.488189Z"
 }
