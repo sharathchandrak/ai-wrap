@@ -70,8 +70,8 @@ export function renderDashboardHtml(nonce: string): string {
     border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); border-radius: 4px; padding: 3px 8px;
     width: 200px; }
   input.dur-num { width: 58px; }
-  .hidden { display: none; }
   .custom-dur-row { display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .hidden { display: none !important; }
 </style>
 </head>
 <body>
@@ -85,7 +85,7 @@ export function renderDashboardHtml(nonce: string): string {
   <button id="refresh-btn" type="button">Refresh</button>
 </header>
 <div id="presets" class="card">
-  <details id="preset-details" class="preset-details" open>
+  <details id="preset-details" class="preset-details">
     <summary id="preset-summary">Proxy Routing Preset</summary>
     <div id="preset-buttons"></div>
   </details>

@@ -190,7 +190,7 @@
       font-weight: 600;
     }
     .right { text-align: right; }
-    .hidden { display: none; }
+    .nowrap { white-space: nowrap; }
     .chip-row { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
     .chip { padding: 3px 8px; font-size: 11px; border-radius: 999px; }
     .resume-controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
@@ -271,6 +271,7 @@
     .model-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
     .model-chip { padding: 3px 8px; font-size: 11px; border-radius: 999px; font-family: var(--font-code); }
     .pull-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 4px; }
+    .hidden { display: none !important; }
   </style>
 </head>
 <body>
@@ -288,7 +289,7 @@
   <div id="banner" class="banner" role="status"></div>
 
   <div class="card">
-    <details id="preset-details" class="preset-details" open>
+    <details id="preset-details" class="preset-details">
       <summary id="preset-summary">Proxy Routing Preset</summary>
       <div class="segmented" id="preset-buttons"></div>
     </details>

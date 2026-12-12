@@ -71,3 +71,7 @@ def test_vscode_extension_manifest_and_source() -> None:
     ):
         assert marker in dashboard, marker
         assert marker in src or marker == "context-budget-details", marker
+    assert ".hidden { display: none !important; }" in dashboard
+    assert dashboard.index(".hidden { display: none !important; }") > dashboard.index(".custom-dur-row")
+    assert '<details id="preset-details" class="preset-details">' in dashboard
+    assert '<details id="preset-details" class="preset-details" open>' not in dashboard

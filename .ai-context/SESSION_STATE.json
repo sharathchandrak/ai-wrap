@@ -10,7 +10,7 @@
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
     "Honor D-0007: passive zero-token observability only; never scrape private IDE databases; offline tests only.",
     "Keep src/aiorch/hooks.py 100% pure-stdlib, fail-open (exit 0), and zero-SQLite-write.",
-    "Keep main clean; develop all feature work in a separate git worktree until final review is done and approved."
+    "Keep main clean; develop all feature work in a separate git worktree, open a GitHub PR, and merge only after CI checks and review pass (never force-merge or push feature work directly to main)."
   ],
   "completed_steps": [
     {
@@ -251,9 +251,14 @@
   "next_action": "Start Cycle 6 (live dogfood tuning) or cut v1.2.1 / v1.3.0 release after CI is green.",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "main",
-  "head_sha": "3094d3ca39441728bc060300d1b09ec4d89d794a",
+  "branch": "fix/ui-polish-and-pr-guardrail",
+  "head_sha": "b3c9bda36e8da99ef87c20c3f56f7900d2f9e857",
   "recent_commits": [
+    {
+      "sha": "b3c9bda",
+      "subject": "chore: refresh handoff after Cycle 5",
+      "date": "2026-12-12"
+    },
     {
       "sha": "3094d3c",
       "subject": "feat(cycle5): add observability status projections and 3-surface UI polish",
@@ -273,13 +278,29 @@
       "sha": "9c64b8b",
       "subject": "feat(cycle4): durable file-scoped Q&A cache, anti-starvation repomap, and clean-HEAD warm context",
       "date": "2026-12-12"
-    },
-    {
-      "sha": "08b5372",
-      "subject": "chore: refresh handoff after Cycle 3",
-      "date": "2026-12-12"
     }
   ],
-  "working_tree_changes": [],
-  "updated_at": "2026-12-12T14:55:40.367985Z"
+  "working_tree_changes": [
+    {
+      "status": " M",
+      "path": "extensions/vscode/src/dashboard.ts"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/mcp/assets/status_app.html"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/proxy/dashboard.py"
+    },
+    {
+      "status": " M",
+      "path": "ui/mcp-app/src/app.ts"
+    },
+    {
+      "status": " M",
+      "path": "ui/mcp-app/src/template.html"
+    }
+  ],
+  "updated_at": "2026-12-12T15:03:58.287068Z"
 }

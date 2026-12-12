@@ -314,8 +314,12 @@ def test_mcp_app_dashboard_and_app_only_tools(tmp_path: Path, monkeypatch: pytes
         "compression_by_kind",
         "warning_details",
         "context-budget-details",
+        ".hidden { display: none !important; }",
+        '<details id="preset-details" class="preset-details">',
+        "not_applicable",
     ):
         assert marker in html, marker
+    assert '<details id="preset-details" class="preset-details" open>' not in html
 
     custom_html = tmp_path / "custom.html"
     custom_html.write_text("<html><body>dev-override</body></html>", encoding="utf-8")
