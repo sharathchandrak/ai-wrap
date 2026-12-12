@@ -1,0 +1,152 @@
+# Archived Decisions — feat-cycle7-context-archive
+
+> Historical architectural decisions archived from `.ai-context/DECISIONS.md`.
+> Decision IDs remain globally unique (`next_decision_id` scans both files).
+
+## D-0001 — Adopt the ai-wrap state & handoff protocol
+
+- Date: 2026-12-05
+- Status: accepted
+- Decision: Project state lives in `.ai-context/` (tracked markdown + JSON) with
+  machine-local telemetry in `.ai-context/local/` (gitignored). Handoffs between
+  IDEs/providers use `HANDOFF.md` + `SESSION_STATE.json`, refreshed via
+  `ai-wrap handoff update` at every checkpoint.
+- Rationale: eliminates manual context reconstruction when switching between
+  Antigravity, VS Code and CLI agents; keeps project memory provider-agnostic
+  and diff-able in git; zero cloud calls required (subscription-friendly).
+- Consequences: all agents must read `HANDOFF.md` before acting and must not
+  edit auto-generated sections by hand.
+
+## D-0002 — Split optional [proxy] extra, move quotas global, and harden MCP stdio
+
+- Date: 2026-12-07
+- Status: accepted
+- Decision: Keep core `ai-wrap` at 4 dependencies (`typer`, `httpx`, `pydantic`, `rich`),
+  move `fastapi`/`uvicorn` into `ai-wrap[proxy]`, move rolling 60-minute `quota_events`
+  and `cooldowns` to machine-global `~/.ai-wrap/telemetry.db`, track `active_provider`
+  in repo `runtime_state` instead of git-tracked `SESSION_STATE.json`, and keep the
+  hand-rolled MCP stdio server for Core v0.2 with `ToolAnnotations`, `prompts/list`,
+  and `compress_log`.
+- Rationale: Lean `uvx ai-wrap` installs for subscription-IDE users (preserving D5),
+  accurate cross-repo API-key rate-limit protection without dirtying git state, and
+  zero-dependency startup speed over stdio while keeping `aiorch/mcp/` swappable.
+- Consequences: `ai-wrap serve` fails with install instructions when `[proxy]` is
+  absent; proxy tests run against `dev` dependencies; future MCP Apps (`ui://`) will
+  reside in an optional extra rather than bloating core.
+
+## D-0003 — Zero-dep SQLite semantic cache, allowlisted Tier 0 runner, and Antigravity plugin
+
+- Date: 2026-12-07
+- Status: accepted
+- Decision: Implement the repo-scoped semantic Q&A cache (`aiorch.cache.semantic`)
+  using Python stdlib `array('f')` + `math.fsum` cosine over SQLite and Ollama
+  `/api/embed` (`nomic-embed-text` with `search_document:` / `search_query:` prefixes,
+  `embed_num_gpu=0` on `6gb` profiles, invalidated by `head_sha`), add an allowlisted
+  argv-only Tier 0 runner (`aiorch.state.tier0`, zero `shell=True`), roll up daily ROI
+  in `savings_daily`, expose `status --json`, and ship `plugins/antigravity/`.
+- Rationale: Preserves the 4-dependency core install (no `sqlite-vec`/`numpy` wheel
+  or C-extension loading assumptions), prevents 6 GB VRAM eviction of the coder model,
+  and lets subscription IDEs offload deterministic checks and recurring repo Q&A via MCP.
+- Consequences: `run_tier0` only executes stack defaults or explicit `.ai-context/config.toml`
+  `[checks]` argv lists; semantic cache entries miss automatically after new commits.
+
+## D-0004 — Pre-bundled single-file MCP App (ui://) and dual-mode VS Code extension
+
+- Date: 2026-12-07
+- Status: accepted
+- Decision: Keep `aiorch.mcp.server` zero-dependency (extending `ToolDef`/`ResourceDef` with
+  `_meta` and `ToolResult.structuredContent`), compile the `@modelcontextprotocol/ext-apps` UI
+  in `ui/mcp-app/` with `esbuild` into a committed single-file HTML asset
+  (`src/aiorch/mcp/assets/status_app.html`, overridable via `AI_WRAP_APP_HTML`), and ship a
+  TypeScript VS Code status-bar extension (`extensions/vscode/`) that reads `/api/status` when
+  `ai-wrap serve` is up and falls back to `ai-wrap status --json` / `ai-wrap preset` via `execFile`.
+- Rationale: Python users running `uvx ai-wrap mcp` get an interactive SEP-1865 MCP App
+  (with Antigravity `aux_pane` + `global` entrypoints and app-only mutation tools) with zero
+  Node.js runtime or network dependency, strict iframe CSP compliance, and no D5 proxy import;
+  VS Code users get live status/preset/handoff controls even without running `ai-wrap serve`.
+- Consequences: Edits to `ui/mcp-app/src/` must run `npm run build` to refresh `status_app.html`;
+  `app_set_preset` and `app_clear_cooldown` execute mutations directly via `config` and
+  `telemetry.db` while keeping `mcp/` isolated from `proxy/` and `router/`.
+
+## D-0005 — Zero-dep AST/regex repo map, .git/info/exclude IDE shims, and Anthropic /v1/messages ingress
+
+- Date: 2026-12-07
+- Status: accepted
+- Decision: Implement structural repo mapping (`aiorch.state.repomap`) using Python stdlib
+  `ast` + regex signatures (no `tree-sitter` native wheels), write opt-in IDE rule shims
+  (`aiorch.state.ide_sync`) guarded by `<!-- ai-wrap:managed -->` and registered in
+  `.git/info/exclude`, and add `POST /v1/messages` + `POST /v1/messages/count_tokens`
+  ingress (`aiorch.proxy.anthropic_ingress`) delegating to `handle_chat`.
+- Rationale: Preserves the 4-dependency core install while cutting repo discovery tokens and
+  eliminating manual IDE rule duplication without dirtying `git status`; lets Claude Code
+  CLI (`ANTHROPIC_BASE_URL`) share `ai-wrap serve`'s routing, failover, and ROI metering.
+- Consequences: JS/TS/Go/Rust repo maps capture top-level declarations via regex rather than
+  full type resolution; existing unmanaged `.claude`/`.cursor`/`.github` rule files are never
+  overwritten unless `--force` is passed.
+
+## D-0006 — Zero-dep machine probe, llmfit-backed recommender, and ask-per-IDE setup wizard
+
+- Date: 2026-12-08
+- Status: accepted
+- Decision: Implement `aiorch.system` (`probe.py`, `recommender.py`, `ide_wire.py`, `wizard.py`)
+  using Python stdlib OS/GPU telemetry (Apple Silicon Unified Memory `hw.memsize`, Linux
+  sysfs/`nvidia-smi`/`rocm-smi`, Windows `nvidia-smi`/64-bit registry `qwMemorySize`),
+  four built-in profiles (`cpu`, `6gb`, `12gb`, `24gb`), optional `llmfit --json` integration
+  with a curated built-in hardware fallback, toolchain-aware Tier 0 detection, and thin
+  `scripts/install.{sh,ps1}` bootstrappers.
+- Rationale: Eliminates manual hardware config and hardcoded `uv`/`npx` assumptions for new
+  users on any OS without adding native Python dependencies (`psutil`/`pynvml`), while
+  consent-first ask-per-IDE merging (`.ai-wrap.bak`) protects existing IDE MCP setups.
+- Consequences: `aiorch.system` stays under the D5 subscription boundary (zero `proxy`/`router`
+  imports; cloud keys checked by boolean presence only); `--yes` non-interactive `setup`
+  never mutates global IDE configs unless `--write-ide` is explicitly passed.
+
+## D-0007 — Practical real-world viability and anti-over-engineering guardrail
+
+- Date: 2026-12-08
+- Status: accepted
+- Decision: Every proposed feature in `ai-wrap` must pass a practical, no-nonsense daily-driver
+  viability check before being built: (1) passive, zero-token observability only (never scrape
+  fragile undocumented IDE internals and never ask agents to burn cloud tokens on bookkeeping
+  MCP calls); (2) zero double-entry busywork that duplicates IDE checklists or issue trackers;
+  and (3) lean, high-ROI workflows that stay useful after week 3.
+- Rationale: Lightweight local developer tools fail when they bloat into mini-PM trackers or
+  fragile APM clones. Keeping `ai-wrap` focused on measurable token/quota/context savings and
+  provider-agnostic git handoffs preserves both the 4-dependency core and real-world adoption.
+- Consequences: Full agent/subagent tree tracing, nested task/subtask managers, and file-read
+  tracking are explicitly out of scope; future telemetry additions (usage windows, context
+  budgeting, lean history) must rely strictly on passive proxy/CLI/git/local metadata.
+
+## D-0008 — Multi-window usage monitor, context budget monitor, and lean history manager
+
+- Date: 2026-12-08
+- Status: accepted
+- Decision: Add passive multi-window quota/spend tracking (`aiorch.telemetry.usage` +
+  `ai-wrap usage`), deterministic context-footprint auditing (`aiorch.state.context_budget` +
+  `ai-wrap context`), and a lean history/checkpoint manager (`aiorch.telemetry.history` +
+  `ai-wrap history`), plus passive upstream rate-limit header capture and `X-AI-Wrap-Agent` /
+  `User-Agent` client tagging in the optional proxy.
+- Rationale: Gives daily-driver visibility into 1h/5h/24h/7d/monthly budgets, per-project
+  attribution, runaway retry loops, and context bloat using existing stdlib SQLite + zero
+  extra dependencies and zero extra cloud tokens (honoring D5 and D-0007).
+- Consequences: Closed subscription balances (Antigravity/Cursor/Copilot) remain opt-in via
+  `ai-wrap usage log`; Claude Code JSONL sync (`usage sync`) reads token counts only and
+  never stores prompt/response content.
+
+## D-0009 — Deterministic cross-IDE lifecycle hooks, Cline shim, and resume workflow
+
+- Date: 2026-12-08
+- Status: accepted
+- Decision: Add a pure-stdlib fast lifecycle hook dispatcher (`aiorch.hooks` +
+  `aiorch.entrypoint:main`), bundle `src/aiorch/plugins/antigravity/` (including `hooks.json`),
+  add idempotent hook wiring for Antigravity and Claude Code in `aiorch.system.ide_wire`, add
+  `"cline": ".clinerules/ai-wrap.md"` with `refresh_existing_shims()` in `save_state()`, keep
+  `last_verification` in machine-local `runtime_state`, and add `ai-wrap resume` + app-only MCP
+  Switch/Resume controls (`app_set_cooldown`, `app_prepare_resume`).
+- Rationale: Eliminates manual copy-paste context loss across IDEs and rate-limit switches on
+  subscription-only workflows without burning cloud tokens, firing Ollama on every turn, scraping
+  private IDE transcripts, or dirtying git-tracked `SESSION_STATE.json`.
+- Consequences: Lifecycle hooks remain 100% deterministic (0 LLM calls, always exit `0`); local
+  Ollama diff distillation (`--distill`) stays explicit on `ai-wrap resume` / `handoff generate`;
+  `.env*`/private keys are excluded and common credential patterns are scrubbed before compression
+  or handoff injection.

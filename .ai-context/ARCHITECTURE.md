@@ -28,7 +28,7 @@ ai-wrap/
 │   ├── hooks.py                   # Pure-stdlib SessionStart/Stop/PreToolUse hooks (Antigravity, Claude, Cursor, Codex; no pydantic/httpx/typer/rich)
 │   ├── config.py                  # Global/repo TOML loading, validation, atomic writes, preset & `[setup].shell_guard` patching
 │   ├── status.py                  # Shared status/ROI aggregation for MCP get_status & /api/status
-│   ├── state/                     # .ai-context/ schema, gitinfo (D9), store, brief, tier0, repomap, warm_context, context_budget, ide_sync
+│   ├── state/                     # .ai-context/ schema, gitinfo (D9), store, brief, tier0, repomap, warm_context, context_budget, archive, ide_sync
 │   ├── compress/                  # Deterministic-first offload (see pipeline below)
 │   │   ├── filtering.py           #   pure-stdlib: noise/secret filter, scrub_secrets, strip_ansi, normalize_path, truncate_log, shared_context_root, read_git_head_sha, hash_repo_file
 │   │   ├── captures.py            #   pure-stdlib bounded (500KB) scrubbed raw-capture store under .ai-context/local/logs/captures/

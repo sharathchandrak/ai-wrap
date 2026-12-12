@@ -135,6 +135,7 @@ ai-wrap sync-ide --target copilot     # opt-in: .github/copilot-instructions.md
 ai-wrap sync-ide --target agents      # opt-in: AGENTS.md (Codex CLI, OpenCode, Zed, Amp, ...)
 ai-wrap usage                         # multi-window quota, spend, and runaway-loop monitor
 ai-wrap context                       # token footprint of .ai-context/, repo map, and IDE shims
+ai-wrap context archive [--dry-run]   # archive older DECISIONS.md & completed_steps into .ai-context/archive/
 ai-wrap history --help                # query, diff, restore, and prune local telemetry & handoffs
 ```
 
