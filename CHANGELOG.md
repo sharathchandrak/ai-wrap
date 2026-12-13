@@ -2,6 +2,22 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [1.4.2] — 2026-12-13
+
+### Added
+- **Clean-tree warm-context file staleness tracking (`PR #15`, `src/aiorch/state/warm_context.py`, `src/aiorch/hooks.py`):** Persist `watched_files` stat fingerprints (`path`, `mtime_ns`, `size`) for clean tracked hot files in `warm_context.json` so post-`stop` edits trigger zero-subprocess stale detection in `SessionStart` and `warm_context_summary()` (while keeping snapshots without `watched_files` backward-compatible).
+- **Local failover usage visibility (`PR #16`, `src/aiorch/telemetry/usage.py`, `src/aiorch/cli_monitors.py`):** Add opt-in `--include-local` (`usage_report(..., include_local=True)`) to fold repo-local HTTP 200 proxy failover traffic (`request_log`) into `totals`, `breakdown`, and `sources` while leaving cloud quota `windows` and `runaway_alerts` unchanged.
+
+### Fixed
+- **Depth-2 monorepo auto-detection & phantom ESLint avoidance (`PR #14`, `src/aiorch/state/store.py`, `src/aiorch/state/tier0.py`):** Scan bounded depth-2 subdirectories when no root Python/TS manifest exists (preserving root-manifest precedence), extend companion `Cargo.toml`/`go.mod` discovery to depth-2 workspace layouts, make `Stack.MIXED` `ts_lint` optional, and skip fallback `npx eslint .` unless a `lint` script or ESLint config/dependency is present.
+- **`PreToolUse` workspace flag handling (`PR #14`, `src/aiorch/hooks.py`):** Skip leading npm/pnpm workspace/prefix flags (`-w`, `--workspace`, `--workspaces`, `--prefix`, `-C`, `--filter`) before inspecting `test`/`run` subcommands while still passing through `--watch`/`-w` after the subcommand.
+- **Monorepo runner labels & `unittest` pass summaries (`PR #14`, `src/aiorch/compress/shell_runner.py`, `src/aiorch/state/tier0.py`):** Strip leading workspace flags in `_test_runner_label()` so `npm --workspace apps/web test` summarizes as `PASS npm test (...)`, and recognize `Ran N tests in ...` summaries for Python `unittest`.
+- **`@cloud` proxy failover chain (`PR #15`, `src/aiorch/proxy/engine.py`):** Route `@cloud` overrides through `build_chain("cloud", ...)` after validating cloud availability so `@cloud` fails over across cloud providers and `local_fallback`, respects active cooldowns, and leaves explicit provider/model pins single-candidate.
+- **Disabled-embeddings Q&A cache hint (`PR #16`, `src/aiorch/cli.py`):** Annotate `ai-wrap cache store` and `ai-wrap cache lookup` miss output with `(exact-match only; embeddings disabled)` when `resolve_embed_runtime(...)` returns `None`.
+
+### Changed
+- **`1.4.2` release lockstep:** Bumped all 7 manifests + `uv.lock` and rebuilt `src/aiorch/mcp/assets/status_app.html` to `1.4.2`.
+
 ## [1.4.1] — 2026-12-13
 
 ### Added
