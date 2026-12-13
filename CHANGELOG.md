@@ -2,6 +2,15 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [1.4.3] — 2026-12-13
+
+### Fixed
+- **Tier 0 failure compression telemetry attribution (`PR #18`, `src/aiorch/compress/service.py`, `compress/log_compressor.py`, `state/tier0.py`):** Thread `telemetry_kind` (`"log" | "tier0"`) into `run_log_compression()` and pass `telemetry_kind="tier0"` from `tier0._compress_failure()`, so failing checks with `compress_on_fail=True` credit `offload.repo.compression_by_kind.tier0` instead of `log`.
+
+### Changed
+- **Non-Next JS/TS CLI stack aliases (`PR #18`, `src/aiorch/cli.py`):** Accept `--stack ts|js|node|typescript|py` in `ai-wrap init` (mapping cleanly to frozen `1.x` Contract 1 values `ts-next` / `python`) and include `generic` in invalid-stack guidance.
+- **`1.4.3` release lockstep:** Bumped all 7 manifests + `uv.lock`, rebuilt `src/aiorch/mcp/assets/status_app.html` to `1.4.3`, and refreshed `.ai-context/HANDOFF.md`.
+
 ## [1.4.2] — 2026-12-13
 
 ### Added
