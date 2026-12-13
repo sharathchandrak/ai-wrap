@@ -204,3 +204,58 @@ def test_usage_report_empty_db_has_sources_and_excludes_local_ollama(tmp_path: P
     assert all(w["name"] != "remote_ollama" for w in rep["windows"])
     sub_win = [w for w in rep["windows"] if w["name"] == "mixed_sub"]
     assert len(sub_win) == 1 and sub_win[0]["used"] == 1500
+
+
+def test_usage_include_local_surfaces_repo_failover_requests_only_when_opted_in(git_repo: Path) -> None:
+    from aiorch.config import global_config_path
+    from aiorch.state.store import init_context
+
+    init_context(git_repo)
+    record_request(
+        git_repo,
+        provider="local",
+        model="qwen2.5-coder:3b",
+        status=200,
+        failover_from="claude",
+        prompt_tokens=120,
+        completion_tokens=45,
+        is_local=True,
+    )
+    record_request(git_repo, provider="local", model="qwen2.5-coder:3b", status=500, is_local=True)
+
+    # Default report excludes local proxy tokens even when global DB doesn't exist yet.
+    default_rep = usage_report(git_repo)
+    assert default_rep["totals"]["requests"] == 0
+    assert default_rep["totals"]["total_tokens"] == 0
+
+    local_only = usage_report(git_repo, include_local=True)
+    assert local_only["totals"]["requests"] == 1
+    assert local_only["totals"]["total_tokens"] == 165
+    assert local_only["totals"]["est_cost_usd"] == 0.0
+    assert local_only["sources"] == ["local_proxy"]
+    assert local_only["breakdown"][0]["key"] == "local"
+
+    # Also verify merging with cloud usage and CLI --include-local --json.
+    cfg_path = global_config_path()
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(
+        '[providers.claude]\nadapter = "anthropic"\nmodel = "claude-sonnet-4-5"\nhourly_request_cap = 5\n',
+        encoding="utf-8",
+    )
+    record_request(
+        git_repo,
+        provider="claude",
+        model="claude-sonnet-4-5",
+        status=200,
+        prompt_tokens=200,
+        completion_tokens=50,
+    )
+    cli_res = CliRunner().invoke(app, ["usage", "--path", str(git_repo), "--include-local", "--json"])
+    assert cli_res.exit_code == 0, cli_res.output
+    cli_data = json.loads(cli_res.output)
+    assert cli_data["totals"]["requests"] == 2
+    assert cli_data["totals"]["total_tokens"] == 415
+    assert cli_data["sources"] == ["local_proxy", "proxy"]
+    assert {b["key"] for b in cli_data["breakdown"]} == {"claude", "local"}
+    assert len(cli_data["windows"]) >= 1
+    assert all(w["name"] != "local" for w in cli_data["windows"])

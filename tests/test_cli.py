@@ -370,3 +370,23 @@ def test_handoff_update_add_guardrail_and_add_issue_preserve_and_dedupe(git_repo
     )
     assert reseeded.exit_code == 0, reseeded.output
     assert load_state(git_repo).guardrails == ["Only Fresh Rule"]
+
+
+def test_cache_store_and_lookup_hint_when_embeddings_disabled(git_repo: Path) -> None:
+    from aiorch.config import save_local_runtime
+
+    runner = CliRunner()
+    assert runner.invoke(app, ["init", "--path", str(git_repo)]).exit_code == 0
+    save_local_runtime(backend="none", embed_backend="disabled")
+
+    stored = runner.invoke(app, ["cache", "store", "What mode is active?", "Deterministic.", "--path", str(git_repo)])
+    assert stored.exit_code == 0, stored.output
+    assert "exact-match only; embeddings disabled" in stored.output
+
+    miss = runner.invoke(app, ["cache", "lookup", "unrelated query", "--path", str(git_repo)])
+    assert miss.exit_code == 1
+    assert "exact-match only; embeddings disabled" in miss.output
+
+    hit = runner.invoke(app, ["cache", "lookup", "What mode is active?", "--path", str(git_repo)])
+    assert hit.exit_code == 0, hit.output
+    assert "Deterministic." in hit.output

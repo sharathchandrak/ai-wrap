@@ -162,12 +162,15 @@ def usage_main(
     path: Path = typer.Option(Path("."), help="Repository root."),
     by: str = typer.Option("provider", "--by", help="Group by: provider | project | subscription | model | client."),
     since: str = typer.Option("24h", "--since", help="Lookback window: 15m | 1h | 5h | 24h | 7d | 30d | all."),
+    include_local: bool = typer.Option(
+        False, "--include-local", help="Include repo-local proxy failover requests alongside cloud usage."
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON usage report."),
 ) -> None:
     if ctx.invoked_subcommand is not None:
         return
     try:
-        rep = usage_report(path.resolve(), group_by=by, since=since)
+        rep = usage_report(path.resolve(), group_by=by, since=since, include_local=include_local)
     except ValueError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None
