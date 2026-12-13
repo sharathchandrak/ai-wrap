@@ -97,16 +97,25 @@
     {
       "description": "fix(monorepo,hooks,shell): support depth-2 monorepo detection, workspace PreToolUse flags, and unittest pass summaries (#14)",
       "commit": "2f3670a"
+    },
+    {
+      "description": "fix(warm-context,proxy): track clean-tree watched_files staleness and enable @cloud failover (#15)",
+      "commit": "3f8b3bb"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Implement Batch 3 (M6/M7) after Batch 2 PR merges.",
+  "next_action": "Prepare release/v1.4.2 PR and re-dogfood on temp/monopulse.",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "fix/cycle9-warm-staleness-and-cloud-failover",
-  "head_sha": "2f3670af40305a7009a161ef2b96610491ec51d1",
+  "branch": "feat/cycle9-cache-hint-and-usage-local",
+  "head_sha": "3f8b3bb419316d95b3ca9a428885e78195ac0ebb",
   "recent_commits": [
+    {
+      "sha": "3f8b3bb",
+      "subject": "fix(warm-context,proxy): track clean-tree watched_files staleness and enable @cloud failover (#15)",
+      "date": "2026-12-13"
+    },
     {
       "sha": "2f3670a",
       "subject": "fix(monorepo,hooks,shell): support depth-2 monorepo detection, workspace PreToolUse flags, and unittest pass summaries (#14)",
@@ -126,34 +135,29 @@
       "sha": "b23cf76",
       "subject": "fix(skeleton,warm-context): fold intra-cluster volatile errors and preserve D9 warm freshness (#11)",
       "date": "2026-12-13"
-    },
-    {
-      "sha": "2a8c125",
-      "subject": "fix(tier0,hooks,shell): resolve Windows .cmd shims and add npx/watch/Cargo pass support (#10)",
-      "date": "2026-12-13"
     }
   ],
   "working_tree_changes": [
     {
       "status": " M",
-      "path": "src/aiorch/hooks.py"
+      "path": "src/aiorch/cli.py"
     },
     {
       "status": " M",
-      "path": "src/aiorch/proxy/engine.py"
+      "path": "src/aiorch/cli_monitors.py"
     },
     {
       "status": " M",
-      "path": "src/aiorch/state/warm_context.py"
+      "path": "src/aiorch/telemetry/usage.py"
     },
     {
       "status": " M",
-      "path": "tests/test_proxy_app.py"
+      "path": "tests/test_cli.py"
     },
     {
       "status": " M",
-      "path": "tests/test_warm_context.py"
+      "path": "tests/test_usage_monitor.py"
     }
   ],
-  "updated_at": "2026-12-13T08:38:21.381324Z"
+  "updated_at": "2026-12-13T08:53:17.591685Z"
 }

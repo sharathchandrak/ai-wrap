@@ -22,7 +22,7 @@ from aiorch.compress.service import (
     render_compression_output,
     render_handoff_brief,
 )
-from aiorch.config import ConfigError, load_global_config, set_global_preset, write_global_config
+from aiorch.config import ConfigError, load_global_config, resolve_embed_runtime, set_global_preset, write_global_config
 from aiorch.state import gitinfo
 from aiorch.state.gitinfo import GitError
 from aiorch.state.ide_sync import SHIM_TARGETS, IdeSyncError, clean_ide_shims, sync_ide_shims
@@ -688,6 +688,13 @@ def cache_clear_cmd(
     console.print(f"[green]Cleared[/green] {removed} cache entr(ies).")
 
 
+def _embeddings_disabled() -> bool:
+    try:
+        return resolve_embed_runtime(load_global_config()) is None
+    except ConfigError:
+        return False
+
+
 @cache_app.command("lookup")
 def cache_lookup_cmd(
     question: str = typer.Argument(..., help="Question to look up in the semantic cache."),
@@ -707,7 +714,8 @@ def cache_lookup_cmd(
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None
     if match is None:
-        console.print("[dim]Cache miss.[/dim]")
+        msg = "Cache miss (exact-match only; embeddings disabled)." if _embeddings_disabled() else "Cache miss."
+        console.print(f"[dim]{msg}[/dim]")
         raise typer.Exit(1)
     console.print(f"[green]HIT[/green] (score={match.score:.4f}, hits={match.hits}):")
     if match.stale and match.stale_hint:
@@ -732,7 +740,8 @@ def cache_store_cmd(
     except (OllamaError, ConfigError, ValueError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None
-    console.print(f"[green]Stored[/green] cache entry #{row_id}.")
+    suffix = " [dim](exact-match only; embeddings disabled)[/dim]" if _embeddings_disabled() else ""
+    console.print(f"[green]Stored[/green] cache entry #{row_id}{suffix}.")
 
 
 mcp_app = typer.Typer(help="MCP stdio server for IDE agents.", invoke_without_command=True)

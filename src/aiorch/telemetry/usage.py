@@ -16,7 +16,17 @@ from aiorch.config import (
     load_global_config,
     local_provider_names,
 )
-from aiorch.telemetry.db import connect_global, get_rate_limit_snapshots, global_db_path
+from aiorch.telemetry.db import (
+    connect as connect_repo_db,
+)
+from aiorch.telemetry.db import (
+    connect_global,
+    get_rate_limit_snapshots,
+    global_db_path,
+)
+from aiorch.telemetry.db import (
+    db_path as repo_db_path,
+)
 
 # Approximate USD per 1M tokens (input, output). Local/Ollama models price at $0.
 MODEL_PRICING_PER_MTOK: dict[str, tuple[float, float]] = {
@@ -396,71 +406,49 @@ def _provider_1h_windows(gconn, cfg: GlobalConfig, now: datetime) -> list[dict]:
     return out
 
 
-def usage_report(
+def _repo_local_usage(
     root: Path,
-    *,
-    cfg: GlobalConfig | None = None,
-    group_by: str = "provider",
-    since: str = "24h",
-) -> dict:
-    """Aggregate multi-window usage, per-project/model/subscription spend, rate limits, and runaway alerts."""
-    del root
-    if group_by not in _GROUP_COLUMNS:
-        valid = ", ".join(sorted(_GROUP_COLUMNS))
-        raise ValueError(f"Unknown group_by '{group_by}'. Choose from: {valid}")
-    cutoff = parse_since(since).isoformat()
-    active_cfg = cfg or load_global_config()
-    now = datetime.now(UTC)
-
+    cutoff: str,
+    group_by: str,
+    cfg: GlobalConfig,
+) -> tuple[dict, list[dict]]:
     empty_totals = {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "est_cost_usd": 0.0}
-    if not global_db_path().exists():
-        return {
-            "since": since,
-            "group_by": group_by,
-            "totals": empty_totals,
-            "breakdown": [],
-            "sources": [],
-            "windows": [],
-            "rate_limits": {},
-            "runaway_alerts": [],
-        }
-
-    group_expr = _GROUP_COLUMNS[group_by]
-    filt_sql, filt_params = _local_provider_filter(active_cfg)
-    with connect_global() as gconn:
-        tot_row = gconn.execute(
+    local_names = sorted(local_provider_names(cfg))
+    if not local_names or not repo_db_path(root).is_file():
+        return empty_totals, []
+    placeholders = ",".join("?" for _ in local_names)
+    grp_map = {
+        "provider": "provider",
+        "model": "CASE WHEN model = '' THEN '(unknown)' ELSE model END",
+        "project": "?",
+        "subscription": "provider",
+        "client": "'(default)'",
+    }
+    grp_expr = grp_map[group_by]
+    extra_param: tuple[object, ...] = (root.name,) if group_by == "project" else ()
+    params = (cutoff, *local_names)
+    with connect_repo_db(root) as conn:
+        tot_row = conn.execute(
             "SELECT COUNT(*) AS reqs,"
             " COALESCE(SUM(prompt_tokens), 0) AS p,"
-            " COALESCE(SUM(completion_tokens), 0) AS c,"
-            " COALESCE(SUM(est_cost_usd), 0.0) AS usd"
-            f" FROM quota_events WHERE ts >= ? AND {filt_sql}",
-            (cutoff, *filt_params),
+            " COALESCE(SUM(completion_tokens), 0) AS c"
+            f" FROM request_log WHERE ts >= ? AND status = 200 AND provider IN ({placeholders})",
+            params,
         ).fetchone()
-        rows = gconn.execute(
-            f"SELECT {group_expr} AS grp, COUNT(*) AS reqs,"
+        rows = conn.execute(
+            f"SELECT {grp_expr} AS grp, COUNT(*) AS reqs,"
             " COALESCE(SUM(prompt_tokens), 0) AS p,"
-            " COALESCE(SUM(completion_tokens), 0) AS c,"
-            " COALESCE(SUM(est_cost_usd), 0.0) AS usd"
-            f" FROM quota_events WHERE ts >= ? AND {filt_sql} GROUP BY {group_expr}"
-            " ORDER BY (p + c) DESC, reqs DESC",
-            (cutoff, *filt_params),
+            " COALESCE(SUM(completion_tokens), 0) AS c"
+            f" FROM request_log WHERE ts >= ? AND status = 200 AND provider IN ({placeholders})"
+            f" GROUP BY {grp_expr}",
+            (*extra_param, *params),
         ).fetchall()
-        source_rows = gconn.execute(
-            "SELECT DISTINCT COALESCE(NULLIF(source, ''), 'proxy') AS src"
-            f" FROM quota_events WHERE ts >= ? AND {filt_sql} ORDER BY src",
-            (cutoff, *filt_params),
-        ).fetchall()
-
-        windows = _provider_1h_windows(gconn, active_cfg, now)
-        for sub_name, sub in active_cfg.subscriptions.items():
-            windows.extend(_subscription_windows(gconn, sub_name, sub, now, active_cfg))
-
     totals = {
         "requests": int(tot_row["reqs"]),
         "prompt_tokens": int(tot_row["p"]),
         "completion_tokens": int(tot_row["c"]),
         "total_tokens": int(tot_row["p"]) + int(tot_row["c"]),
-        "est_cost_usd": round(float(tot_row["usd"]), 4),
+        "est_cost_usd": 0.0,
     }
     breakdown = [
         {
@@ -469,16 +457,124 @@ def usage_report(
             "prompt_tokens": int(r["p"]),
             "completion_tokens": int(r["c"]),
             "total_tokens": int(r["p"]) + int(r["c"]),
-            "est_cost_usd": round(float(r["usd"]), 4),
+            "est_cost_usd": 0.0,
         }
         for r in rows
     ]
+    return totals, breakdown
+
+
+def _merge_usage(
+    totals: dict,
+    breakdown: list[dict],
+    local_totals: dict,
+    local_breakdown: list[dict],
+) -> tuple[dict, list[dict]]:
+    merged_totals = {
+        "requests": totals["requests"] + local_totals["requests"],
+        "prompt_tokens": totals["prompt_tokens"] + local_totals["prompt_tokens"],
+        "completion_tokens": totals["completion_tokens"] + local_totals["completion_tokens"],
+        "total_tokens": totals["total_tokens"] + local_totals["total_tokens"],
+        "est_cost_usd": totals["est_cost_usd"],
+    }
+    by_key: dict[str, dict] = {row["key"]: dict(row) for row in breakdown}
+    for row in local_breakdown:
+        existing = by_key.get(row["key"])
+        if existing is None:
+            by_key[row["key"]] = dict(row)
+        else:
+            existing["requests"] += row["requests"]
+            existing["prompt_tokens"] += row["prompt_tokens"]
+            existing["completion_tokens"] += row["completion_tokens"]
+            existing["total_tokens"] += row["total_tokens"]
+    merged_breakdown = sorted(by_key.values(), key=lambda r: (r["total_tokens"], r["requests"]), reverse=True)
+    return merged_totals, merged_breakdown
+
+
+def usage_report(
+    root: Path,
+    *,
+    cfg: GlobalConfig | None = None,
+    group_by: str = "provider",
+    since: str = "24h",
+    include_local: bool = False,
+) -> dict:
+    """Aggregate multi-window usage, per-project/model/subscription spend, rate limits, and runaway alerts."""
+    if group_by not in _GROUP_COLUMNS:
+        valid = ", ".join(sorted(_GROUP_COLUMNS))
+        raise ValueError(f"Unknown group_by '{group_by}'. Choose from: {valid}")
+    cutoff = parse_since(since).isoformat()
+    active_cfg = cfg or load_global_config()
+    now = datetime.now(UTC)
+
+    totals = {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "est_cost_usd": 0.0}
+    breakdown: list[dict] = []
+    sources: list[str] = []
+    windows: list[dict] = []
+
+    if global_db_path().exists():
+        group_expr = _GROUP_COLUMNS[group_by]
+        filt_sql, filt_params = _local_provider_filter(active_cfg)
+        with connect_global() as gconn:
+            tot_row = gconn.execute(
+                "SELECT COUNT(*) AS reqs,"
+                " COALESCE(SUM(prompt_tokens), 0) AS p,"
+                " COALESCE(SUM(completion_tokens), 0) AS c,"
+                " COALESCE(SUM(est_cost_usd), 0.0) AS usd"
+                f" FROM quota_events WHERE ts >= ? AND {filt_sql}",
+                (cutoff, *filt_params),
+            ).fetchone()
+            rows = gconn.execute(
+                f"SELECT {group_expr} AS grp, COUNT(*) AS reqs,"
+                " COALESCE(SUM(prompt_tokens), 0) AS p,"
+                " COALESCE(SUM(completion_tokens), 0) AS c,"
+                " COALESCE(SUM(est_cost_usd), 0.0) AS usd"
+                f" FROM quota_events WHERE ts >= ? AND {filt_sql} GROUP BY {group_expr}"
+                " ORDER BY (p + c) DESC, reqs DESC",
+                (cutoff, *filt_params),
+            ).fetchall()
+            source_rows = gconn.execute(
+                "SELECT DISTINCT COALESCE(NULLIF(source, ''), 'proxy') AS src"
+                f" FROM quota_events WHERE ts >= ? AND {filt_sql} ORDER BY src",
+                (cutoff, *filt_params),
+            ).fetchall()
+
+            windows = _provider_1h_windows(gconn, active_cfg, now)
+            for sub_name, sub in active_cfg.subscriptions.items():
+                windows.extend(_subscription_windows(gconn, sub_name, sub, now, active_cfg))
+
+        totals = {
+            "requests": int(tot_row["reqs"]),
+            "prompt_tokens": int(tot_row["p"]),
+            "completion_tokens": int(tot_row["c"]),
+            "total_tokens": int(tot_row["p"]) + int(tot_row["c"]),
+            "est_cost_usd": round(float(tot_row["usd"]), 4),
+        }
+        breakdown = [
+            {
+                "key": str(r["grp"]),
+                "requests": int(r["reqs"]),
+                "prompt_tokens": int(r["p"]),
+                "completion_tokens": int(r["c"]),
+                "total_tokens": int(r["p"]) + int(r["c"]),
+                "est_cost_usd": round(float(r["usd"]), 4),
+            }
+            for r in rows
+        ]
+        sources = [str(r["src"]) for r in source_rows]
+
+    if include_local:
+        local_totals, local_breakdown = _repo_local_usage(root, cutoff, group_by, active_cfg)
+        totals, breakdown = _merge_usage(totals, breakdown, local_totals, local_breakdown)
+        if local_totals["requests"] > 0 and "local_proxy" not in sources:
+            sources = sorted([*sources, "local_proxy"])
+
     return {
         "since": since,
         "group_by": group_by,
         "totals": totals,
         "breakdown": breakdown,
-        "sources": [str(r["src"]) for r in source_rows],
+        "sources": sources,
         "windows": windows,
         "rate_limits": get_rate_limit_snapshots(),
         "runaway_alerts": detect_runaway_loops(cfg=active_cfg),
