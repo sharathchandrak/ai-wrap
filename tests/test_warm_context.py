@@ -250,3 +250,49 @@ def test_warm_context_summary_reports_missing_corrupt_fresh_and_drifted_states(g
     assert head_drift["exists"] is True
     assert head_drift["head_match"] is False
     assert head_drift["stale"] is True
+
+
+def test_warm_context_d9_context_only_commit_stays_fresh_without_stop(git_repo: Path) -> None:
+    from aiorch.hooks import handle_session_start
+    from aiorch.state.brief import build_handoff_prompt
+
+    (git_repo / "app.py").write_text("def greet() -> str:\n    return 'hi'\n", encoding="utf-8")
+    run_git(git_repo, "add", "app.py")
+    run_git(git_repo, "commit", "-m", "add app.py")
+
+    init_context(git_repo)
+    run_git(git_repo, "add", ".ai-context", ".gitignore")
+    run_git(git_repo, "commit", "-m", "init ai-context")
+
+    # Save handoff (refreshes warm_context.json at pre-commit SHA), then commit ONLY .ai-context/ without calling stop
+    state = load_state(git_repo)
+    state.current_objective = "D9 context-only check"
+    save_state(git_repo, state, trigger="update")
+    run_git(git_repo, "add", ".ai-context")
+    run_git(git_repo, "commit", "-m", "chore: refresh handoff checkpoint")
+
+    summary = warm_context_summary(git_repo)
+    assert summary["exists"] is True
+    assert summary["head_match"] is True
+    assert summary["stale"] is False
+
+    hook_out = handle_session_start({"cwd": str(git_repo)}, fmt="antigravity")
+    msg = hook_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "stale warm snapshot" not in msg.lower()
+    assert "def greet() -> str [L1-2]" in msg
+
+    brief = build_handoff_prompt(git_repo, include_warm=True)
+    assert "stale warm snapshot" not in brief.lower()
+
+    # Subsequent non-.ai-context/ code commit MUST mark warm_context stale
+    (git_repo / "app.py").write_text("def greet() -> str:\n    return 'bye'\n", encoding="utf-8")
+    run_git(git_repo, "add", "app.py")
+    run_git(git_repo, "commit", "-m", "feat: update greet")
+
+    drifted = warm_context_summary(git_repo)
+    assert drifted["head_match"] is False
+    assert drifted["stale"] is True
+    stale_msg = handle_session_start({"cwd": str(git_repo)}, fmt="antigravity")["injectSteps"][0]["systemMessage"][
+        "systemMessage"
+    ]
+    assert "stale warm snapshot" in stale_msg.lower()

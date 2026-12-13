@@ -15,6 +15,7 @@ import hashlib
 import math
 import os
 import re
+import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -492,3 +493,42 @@ def hash_repo_file(root: Path, rel: str, *, max_bytes: int = 2_097_152) -> str:
         return f"sha256:{hashlib.sha256(full.read_bytes()).hexdigest()}"
     except (OSError, ValueError):
         return "<missing>"
+
+
+_GIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+
+
+def is_context_only_head_drift(root: Path, from_sha: str, to_sha: str) -> bool:
+    """Return True when every file changed between ``from_sha`` and ``to_sha`` lives under ``.ai-context/``."""
+    if not from_sha or not to_sha:
+        return False
+    if from_sha == to_sha:
+        return True
+    if not _GIT_SHA_RE.fullmatch(from_sha) or not _GIT_SHA_RE.fullmatch(to_sha):
+        return False
+    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+    try:
+        proc = subprocess.run(
+            ["git", "--no-optional-locks", "diff", "--name-only", from_sha, to_sha],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=1.5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if proc.returncode != 0:
+        return False
+    paths = [ln.strip().replace("\\", "/") for ln in proc.stdout.splitlines() if ln.strip()]
+    return all(p == ".ai-context" or p.startswith(".ai-context/") for p in paths)
+
+
+def warm_head_matches(root: Path, warm_head: str, expected_sha: str) -> bool:
+    """True when ``warm_head`` matches ``expected_sha`` or drifted only via ``.ai-context/`` commits (D9)."""
+    if warm_head == expected_sha:
+        return True
+    return is_context_only_head_drift(root, warm_head, expected_sha)

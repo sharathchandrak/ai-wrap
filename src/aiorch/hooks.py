@@ -24,7 +24,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from aiorch.compress.filtering import normalize_path, read_git_head_sha, scrub_secrets, shared_context_root
+from aiorch.compress.filtering import (
+    normalize_path,
+    read_git_head_sha,
+    scrub_secrets,
+    shared_context_root,
+    warm_head_matches,
+)
 
 _BRIEF_CHAR_CAP = 3200
 _WARM_CHAR_CAP = 2800
@@ -171,7 +177,7 @@ def _dirty_entry_drifted(root: Path, item: object) -> bool:
 
 def _warm_is_stale(root: Path, state: dict, warm: dict) -> bool:
     expected_sha = read_git_head_sha(root) or str(state.get("head_sha") or "")
-    if str(warm.get("head_sha") or "") != expected_sha:
+    if not warm_head_matches(root, str(warm.get("head_sha") or ""), expected_sha):
         return True
     dirty_files = warm.get("dirty_files")
     if not isinstance(dirty_files, list):

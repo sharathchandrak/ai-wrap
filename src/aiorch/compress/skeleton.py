@@ -199,6 +199,37 @@ def _dedupe(lines: list[str], spans: list[tuple[int, int]]) -> list[_Cluster]:
     return [(lo, hi, count, tuple(extra)) for (lo, hi), count, extra in zip(first_spans, counts, extras, strict=True)]
 
 
+def _line_template_key(line: str) -> str:
+    body = line.rstrip()
+    for rx, repl in _VOLATILE_PATTERNS:
+        body = rx.sub(repl, body)
+    return body
+
+
+def _fold_consecutive_lines(block_lines: list[str]) -> list[str]:
+    """Collapse runs of >= 3 consecutive failure lines sharing the same volatile-normalized template."""
+    out: list[str] = []
+    idx = 0
+    total = len(block_lines)
+    while idx < total:
+        line = block_lines[idx]
+        if not is_failure_line(line):
+            out.append(line)
+            idx += 1
+            continue
+        key = _line_template_key(line)
+        end = idx + 1
+        while end < total and is_failure_line(block_lines[end]) and _line_template_key(block_lines[end]) == key:
+            end += 1
+        if end - idx >= 3:
+            out.append(line)
+            out.append(f"... (previous line repeated {end - idx - 1} more times)")
+        else:
+            out.extend(block_lines[idx:end])
+        idx = end
+    return out
+
+
 def _render_cluster(lines: list[str], cluster: _Cluster, capture_path: str | None, cap: CaptureSlice | None) -> str:
     lo, hi, repeat, extra_spans = cluster
     header = _label(lo + 1, hi + 1, capture_path, cap)
@@ -210,15 +241,13 @@ def _render_cluster(lines: list[str], cluster: _Cluster, capture_path: str | Non
             extra_omitted = (repeat - 1) - len(extra_spans)
             if extra_omitted > 0:
                 header += f"; +{extra_omitted} more"
-    return "\n".join([header, *lines[lo : hi + 1]])
+    folded = _fold_consecutive_lines(lines[lo : hi + 1])
+    return "\n".join([header, *folded])
 
 
-def _clip_block(block: str, cap_chars: int) -> str:
-    if len(block) <= cap_chars:
-        return block
+def _clip_top_down(rows: list[str], cap_chars: int) -> str:
     kept: list[str] = []
     used = 0
-    rows = block.split("\n")
     for i, row in enumerate(rows):  # pragma: no branch - len(block) > cap_chars guarantees a break
         if used + len(row) + 1 > cap_chars:
             kept.append(f"... (+{len(rows) - i} lines omitted)")
@@ -226,6 +255,35 @@ def _clip_block(block: str, cap_chars: int) -> str:
         kept.append(row)
         used += len(row) + 1
     return "\n".join(kept)
+
+
+def _take_lines_within(rows: list[str], budget: int) -> list[str]:
+    kept: list[str] = []
+    used = 0
+    for row in rows:
+        cost = len(row) + 1
+        if used + cost > budget:
+            break
+        kept.append(row)
+        used += cost
+    return kept
+
+
+def _clip_block(block: str, cap_chars: int) -> str:
+    if len(block) <= cap_chars:
+        return block
+    rows = block.split("\n")
+    header, body = rows[0], rows[1:]
+    if len(body) <= 2 or cap_chars <= len(header) + 40:
+        return _clip_top_down(rows, cap_chars)
+    avail = max(0, cap_chars - len(header) - 33)
+    head_budget = avail * 3 // 10
+    head = _take_lines_within(body, head_budget)
+    tail = list(reversed(_take_lines_within(list(reversed(body[len(head) :])), avail - head_budget)))
+    omitted = len(body) - len(head) - len(tail)
+    if omitted <= 0 or (not head and not tail):
+        return _clip_top_down(rows, cap_chars)
+    return "\n".join([header, *head, f"... (+{omitted} lines omitted)", *tail])
 
 
 def _fit_blocks(blocks: list[str], budget_tokens: int) -> tuple[list[str], int]:
