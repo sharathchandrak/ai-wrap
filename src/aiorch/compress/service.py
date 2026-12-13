@@ -184,7 +184,7 @@ def render_handoff_brief(outcome: CompressionOutcome, *, max_chars: int = 2400) 
 
 @dataclass
 class HybridRequest:
-    kind: Literal["diff", "log"]
+    kind: Literal["diff", "log", "tier0"]
     cfg: CompressionConfig
     model: str
     keep_alive: str

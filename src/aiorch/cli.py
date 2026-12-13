@@ -86,11 +86,34 @@ def _load_or_exit(root: Path) -> SessionState:
         raise typer.Exit(1) from exc
 
 
+_STACK_ALIASES: dict[str, Stack] = {
+    "ts": Stack.TS_NEXT,
+    "js": Stack.TS_NEXT,
+    "node": Stack.TS_NEXT,
+    "typescript": Stack.TS_NEXT,
+    "py": Stack.PYTHON,
+}
+
+
+def _resolve_stack_option(raw: str | None) -> Stack | None:
+    if not raw:
+        return None
+    norm = raw.strip().lower()
+    if norm in _STACK_ALIASES:
+        return _STACK_ALIASES[norm]
+    try:
+        return Stack(norm)
+    except ValueError:
+        raise typer.BadParameter(
+            f"Unknown stack '{raw}'. Choose ts-next (or ts/js/node), python, mixed, or generic."
+        ) from None
+
+
 @app.command()
 def init(
     path: Path = typer.Option(Path("."), help="Repository root."),
     stack: str | None = typer.Option(
-        None, help="Stack preset: ts-next | python | mixed | generic (default: auto-detect)."
+        None, help="Stack preset: ts-next (aliases: ts, js, node) | python | mixed | generic (default: auto-detect)."
     ),
     name: str | None = typer.Option(None, help="Project name (default: directory name)."),
     global_config: bool = typer.Option(False, "--global", help="Write machine-global config only."),
@@ -101,10 +124,7 @@ def init(
         verb = "Wrote" if created else "Kept existing"
         console.print(f"[green]{verb}[/green] {config_path}")
         return
-    try:
-        stack_enum = Stack(stack) if stack else None
-    except ValueError:
-        raise typer.BadParameter(f"Unknown stack '{stack}'. Choose ts-next, python or mixed.") from None
+    stack_enum = _resolve_stack_option(stack)
     root = path.resolve()
     result = init_context(root, name=name, stack=stack_enum)
     for item in result["created"]:

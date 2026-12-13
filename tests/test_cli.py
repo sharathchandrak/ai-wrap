@@ -390,3 +390,24 @@ def test_cache_store_and_lookup_hint_when_embeddings_disabled(git_repo: Path) ->
     hit = runner.invoke(app, ["cache", "lookup", "What mode is active?", "--path", str(git_repo)])
     assert hit.exit_code == 0, hit.output
     assert "Deterministic." in hit.output
+
+
+def test_init_stack_aliases_resolve_to_frozen_stack_values(tmp_path: Path) -> None:
+    from aiorch.state.schema import Stack
+
+    runner = CliRunner()
+    for alias, expected in (
+        ("ts", Stack.TS_NEXT),
+        ("node", Stack.TS_NEXT),
+        ("js", Stack.TS_NEXT),
+        ("py", Stack.PYTHON),
+    ):
+        repo = tmp_path / f"proj_{alias}"
+        repo.mkdir()
+        res = runner.invoke(app, ["init", "--path", str(repo), "--stack", alias])
+        assert res.exit_code == 0, res.output
+        assert load_state(repo).project.stack == expected
+
+    bad = runner.invoke(app, ["init", "--path", str(tmp_path / "proj_bad"), "--stack", "cobol"])
+    assert bad.exit_code != 0
+    assert "generic" in bad.output
