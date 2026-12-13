@@ -277,6 +277,9 @@ def test_bench_v1_1_script_passes_strict_offline(monkeypatch: pytest.MonkeyPatch
     ("cmd", "expected_label", "summary_line"),
     [
         (["npm", "run", "typecheck"], "npm run typecheck", "Found 0 errors. Watching for file changes."),
+        (["npx", "vitest", "run"], "npx vitest", "Test Files  4 passed (4)"),
+        (["npx", "--no-install", "tsc", "--noEmit"], "npx tsc", "Found 0 errors."),
+        (["pnpx", "jest"], "pnpx jest", "Test Suites: 4 passed, 4 total"),
         (["jest"], "jest", "Test Suites: 4 passed, 4 total"),
         (["mypy", "src/"], "mypy", "Success: no issues found in 12 source files"),
         (["pyright"], "pyright", "0 errors, 0 warnings, 0 informations"),
@@ -297,3 +300,25 @@ def test_shell_runner_parses_multi_ecosystem_pass_summaries(
     assert f"PASS {expected_label}" in summary
     assert estimate_tokens(summary) <= 55
     assert ";" in summary
+
+
+def test_shell_runner_cargo_test_prefers_nonzero_test_result_over_finished_and_zero_doctests() -> None:
+    from aiorch.compress.shell_runner import _summarize_noisy_pass
+
+    cargo_log = "\n".join(
+        [f"test scoring::tests::case_{i} ... ok" for i in range(70)]
+        + [
+            "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+            "running 0 tests",
+            "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+            "Doc-tests taskpulse_core",
+            "running 0 tests",
+            "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+            "Finished `test` profile [unoptimized + debuginfo] target(s) in 1.18s",
+        ]
+    )
+    summary = _summarize_noisy_pass("cargo test", cargo_log, 420, ".ai-context/local/logs/captures/cap.log")
+    assert "PASS cargo test" in summary
+    assert "6 passed" in summary
+    assert "Finished `test` profile" not in summary
+    assert estimate_tokens(summary) <= 55

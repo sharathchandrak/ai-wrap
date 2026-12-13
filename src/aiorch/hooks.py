@@ -608,6 +608,8 @@ _GIT_SAFE_PRE_FLAGS = frozenset(
     }
 )
 _UV_SAFE_RUN_FLAGS = frozenset({"--offline", "--frozen", "--no-sync", "--locked", "-q", "--quiet"})
+_NPX_SAFE_PRE_FLAGS = frozenset({"--no", "--no-install"})
+_ESLINT_UNSAFE_FLAGS = frozenset({"--init", "--fix-type", "--stdin", "--print-config"})
 
 
 def _extract_shell_command(payload: dict, resolved_fmt: str) -> str | None:
@@ -733,11 +735,15 @@ def _classify_ruff(args: list[str], raw_args: list[str]) -> Literal["readonly"] 
     return None
 
 
-def _has_vitest_unsafe_flag(args: list[str], raw_args: list[str]) -> bool:
+def _has_ui_flag(args: list[str], raw_args: list[str]) -> bool:
     for tok in (*args, *(t.strip("\"'") for t in raw_args)):
-        if tok in {"--watch", "-w", "--ui"} or tok.startswith(("--watch=", "--ui=")):
+        if tok == "--ui" or tok.startswith("--ui="):
             return True
     return False
+
+
+def _has_vitest_unsafe_flag(args: list[str], raw_args: list[str]) -> bool:
+    return _has_watch_flag(args, raw_args) or _has_ui_flag(args, raw_args)
 
 
 def _classify_vitest(args: list[str], raw_args: list[str]) -> Literal["test"] | None:
@@ -783,6 +789,8 @@ def _classify_python(args: list[str], raw_args: list[str]) -> Literal["readonly"
 def _classify_js_pkg_runner(args: list[str], raw_args: list[str]) -> Literal["test"] | None:
     if not args or not raw_args or not _is_clean_word(raw_args[0]):
         return None
+    if _has_watch_flag(args, raw_args, include_watch_all=True) or _has_ui_flag(args, raw_args):
+        return None
     if args[0] == "test":
         return "test"
     if args[0] == "run" and len(args) >= 2 and len(raw_args) >= 2:
@@ -819,6 +827,34 @@ def _classify_pyright(args: list[str], raw_args: list[str]) -> Literal["test"] |
     return None if _has_watch_flag(args, raw_args) else "test"
 
 
+def _classify_eslint(args: list[str], raw_args: list[str]) -> Literal["test"] | None:
+    if _has_watch_flag(args, raw_args):
+        return None
+    for tok in (*args, *(t.strip("\"'") for t in raw_args)):
+        if tok in _ESLINT_UNSAFE_FLAGS or tok.startswith("--fix-type="):
+            return None
+    return "test"
+
+
+def _classify_npx(args: list[str], raw_args: list[str]) -> Literal["test"] | None:
+    idx = 0
+    limit = min(len(args), len(raw_args))
+    while idx < limit and args[idx] in _NPX_SAFE_PRE_FLAGS and _is_clean_word(raw_args[idx]):
+        idx += 1
+    if idx >= len(args) or idx >= len(raw_args) or not _is_clean_bare_token(raw_args[idx]):
+        return None
+    runner = _strip_win_ext(args[idx].lower())
+    sub_handlers = {
+        "tsc": _classify_tsc,
+        "vitest": _classify_vitest,
+        "jest": _classify_jest,
+        "eslint": _classify_eslint,
+        "pyright": _classify_pyright,
+    }
+    handler = sub_handlers.get(runner)
+    return handler(args[idx + 1 :], raw_args[idx + 1 :]) if handler is not None else None
+
+
 def _classify_uv(args: list[str], raw_args: list[str]) -> Literal["readonly", "test"] | None:
     idx = _skip_uv_safe_flags(args, raw_args, 0)
     if idx >= len(args) or idx >= len(raw_args) or args[idx] != "run" or not _is_clean_word(raw_args[idx]):
@@ -853,6 +889,9 @@ def _classify_shell_command(tokens: list[str], raw_tokens: list[str]) -> Literal
         "vitest": _classify_vitest,
         "npm": _classify_js_pkg_runner,
         "pnpm": _classify_js_pkg_runner,
+        "npx": _classify_npx,
+        "pnpx": _classify_npx,
+        "eslint": _classify_eslint,
         "cargo": _classify_cargo,
         "go": _classify_go,
         "tsc": _classify_tsc,

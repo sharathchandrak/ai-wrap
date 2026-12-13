@@ -62,9 +62,10 @@ _DIRECT_TEST_RUNNERS = frozenset(
 _COMPOUND_LABEL_RUNNERS = frozenset({"npm", "pnpm", "yarn", "bun", "cargo", "go"})
 _SCRIPT_RUN_TOOLS = frozenset({"npm", "pnpm", "yarn", "bun"})
 _UV_TEST_RUNNERS = frozenset({"pytest", "ruff", "mypy", "pyright", "unittest"})
+_NPX_TEST_RUNNERS = frozenset({"vitest", "jest", "tsc", "eslint", "biome", "pyright"})
 _GIT_ARG_FLAGS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"})
 
-_PASS_SUMMARY_RE = re.compile(
+_PASS_RESULT_SUMMARY_RE = re.compile(
     r"(?:"
     r"\b\d+\s+(?:passed|skipped|warnings?|xfailed|xpassed|deselected|files?\s+(?:already\s+formatted|left\s+unchanged))\b"
     r"|All checks passed"
@@ -75,12 +76,13 @@ _PASS_SUMMARY_RE = re.compile(
     r"|Success:\s+no issues found in \d+ source files?"
     r"|\b0 errors,\s+\d+\s+warnings?"
     r"|Found 0 errors"
-    r"|Finished\s+`?[\w-]+`?\s+profile"
     r"|Checked \d+ files? in"
     r"|^ok\s+\S+\s+(?:\d|\(cached\))"
     r")",
     re.IGNORECASE,
 )
+_PASS_BUILD_SUMMARY_RE = re.compile(r"Finished\s+`?[\w-]+`?\s+profile", re.IGNORECASE)
+_ZERO_CARGO_RESULT_RE = re.compile(r"test result:\s*ok\.\s*0\s+passed\b", re.IGNORECASE)
 
 # Must stay identical to src/aiorch/telemetry/db.py::_LOCAL_DDL_STATEMENTS (schema v3).
 _LOCAL_DDL_STATEMENTS: tuple[str, ...] = (
@@ -238,6 +240,22 @@ def _python_runner_label(cmd: list[str]) -> str | None:
     return None
 
 
+def _npx_runner_label(cmd: list[str]) -> str | None:
+    exe = _exe_stem(cmd[0])
+    idx = 1
+    while idx < len(cmd):
+        tok = cmd[idx]
+        if tok in {"-p", "--package"}:
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        stem = _exe_stem(tok)
+        return f"{exe} {stem}" if stem in _NPX_TEST_RUNNERS else None
+    return None
+
+
 def _test_runner_label(cmd: list[str]) -> str | None:
     exe = _exe_stem(cmd[0])
     if exe in _DIRECT_TEST_RUNNERS:
@@ -246,6 +264,8 @@ def _test_runner_label(cmd: list[str]) -> str | None:
         if exe in _COMPOUND_LABEL_RUNNERS and len(cmd) >= 2 and not cmd[1].startswith("-"):
             return f"{exe} {cmd[1]}"
         return exe
+    if exe in {"npx", "pnpx"}:
+        return _npx_runner_label(cmd)
     if exe == "uv":
         return _uv_runner_label(cmd)
     if exe.startswith("python"):
@@ -254,12 +274,18 @@ def _test_runner_label(cmd: list[str]) -> str | None:
 
 
 def _extract_pass_summary_line(combined: str) -> str:
-    lines = [line.strip() for line in combined.splitlines() if line.strip()]
-    for line in reversed(lines[-20:]):
-        cleaned = line.strip("=").strip()
-        if _PASS_SUMMARY_RE.search(cleaned):
-            return cleaned
-    return ""
+    tail = [line.strip().strip("=").strip() for line in combined.splitlines() if line.strip()][-30:]
+    fallback_result = ""
+    fallback_build = ""
+    for cleaned in reversed(tail):
+        if _PASS_RESULT_SUMMARY_RE.search(cleaned):
+            if not _ZERO_CARGO_RESULT_RE.search(cleaned):
+                return cleaned
+            if not fallback_result:
+                fallback_result = cleaned
+        elif not fallback_build and _PASS_BUILD_SUMMARY_RE.search(cleaned):
+            fallback_build = cleaned
+    return fallback_result or fallback_build
 
 
 def _summarize_noisy_pass(label: str, combined: str, duration_ms: int, capture_path: str) -> str:
