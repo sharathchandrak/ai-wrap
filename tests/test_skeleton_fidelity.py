@@ -382,6 +382,36 @@ def test_log_skeleton_clips_oversized_single_cluster() -> None:
     assert "lines omitted)" in out
 
 
+def test_log_skeleton_folds_consecutive_volatile_lines_and_keeps_trailing_assertion() -> None:
+    volatile_lines = [
+        f"2026-12-13T01:55:{i % 60:02d}.123Z ERROR [worker-0x{0x7FFEE4B2A100 + i:x}] "
+        f"request=550e8400-e29b-41d4-a716-44665544{i:04d} failed to parse rule payload at src/scoring.ts:62"
+        for i in range(65)
+    ]
+    log = "\n".join(
+        [
+            "stderr | tests/volatileFail.test.ts",
+            *volatile_lines,
+            "FAIL tests/volatileFail.test.ts > volatileFail",
+            "AssertionError: expected 42 to be 99",
+            "tests/volatileFail.test.ts:13:16",
+        ]
+    )
+    out, _ = build_log_skeleton(log, budget_tokens=1500, capture_path=None)
+    assert "previous line repeated 64 more times" in out
+    assert out.count("failed to parse rule payload") == 1
+    assert "AssertionError: expected 42 to be 99" in out
+    assert "tests/volatileFail.test.ts:13:16" in out
+
+
+def test_log_skeleton_oversized_distinct_cluster_preserves_head_and_tail() -> None:
+    log = "\n".join([f"ERROR distinct item {i}" for i in range(200)] + ["AssertionError: final root cause"])
+    out, _ = build_log_skeleton(log, budget_tokens=80, capture_path=None)
+    assert "lines omitted)" in out
+    assert "ERROR distinct item 0" in out
+    assert "AssertionError: final root cause" in out
+
+
 def test_log_skeleton_handles_empty_and_cr_only_logs() -> None:
     assert build_log_skeleton("  \n ", budget_tokens=100, capture_path=None) == ("", [])
     out, _ = build_log_skeleton("ok\rERROR bad\rok", budget_tokens=100, capture_path=None)

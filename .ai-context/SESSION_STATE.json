@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Land v1.4.1 Batch 1: Windows Tier 0 .cmd resolution, npx/eslint/watch PreToolUse guards, and shell_runner npx/Cargo pass summaries.",
+  "current_objective": "Land v1.4.1 Batch 2: intra-cluster volatile failure folding, head/tail block clipping, and D9 context-only warm freshness.",
   "guardrails": [
     "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
@@ -77,16 +77,25 @@
     {
       "description": "fix(cli,setup): add setup --refresh-ide, non-destructive --add-guardrail/--add-issue, and restore 6 guardrails (#9)",
       "commit": "c8fbc57"
+    },
+    {
+      "description": "fix(tier0,hooks,shell): resolve Windows .cmd shims and add npx/watch/Cargo pass support (#10)",
+      "commit": "2a8c125"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Open and merge Batch 1 PR, then implement Batch 2 (skeleton volatile folding + D9 warm-context freshness).",
+  "next_action": "Open and merge Batch 2 PR, then implement Batch 3 (ide_sync exclude ordering, polyglot Tier 0 detection, repomap/log polish).",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "fix/windows-tier0-npx-guard",
-  "head_sha": "c8fbc570279fcaef1c5c38b1b69734623bd9c13b",
+  "branch": "fix/skeleton-volatile-folding-and-d9-warm",
+  "head_sha": "2a8c1259828b3f89012092608bce902b0f824857",
   "recent_commits": [
+    {
+      "sha": "2a8c125",
+      "subject": "fix(tier0,hooks,shell): resolve Windows .cmd shims and add npx/watch/Cargo pass support (#10)",
+      "date": "2026-12-13"
+    },
     {
       "sha": "c8fbc57",
       "subject": "fix(cli,setup): add setup --refresh-ide, non-destructive --add-guardrail/--add-issue, and restore 6 guardrails (#9)",
@@ -106,11 +115,6 @@
       "sha": "350283c",
       "subject": "feat(cycle7): add deterministic context archival and dogfood .ai-context cleanup (#6)",
       "date": "2026-12-12"
-    },
-    {
-      "sha": "3e7f2f3",
-      "subject": "docs: sync architecture diagrams, docs, security, and handoff to v1.3.1 (#5)",
-      "date": "2026-12-12"
     }
   ],
   "working_tree_changes": [
@@ -124,7 +128,11 @@
     },
     {
       "status": " M",
-      "path": "src/aiorch/compress/shell_runner.py"
+      "path": "src/aiorch/compress/filtering.py"
+    },
+    {
+      "status": " M",
+      "path": "src/aiorch/compress/skeleton.py"
     },
     {
       "status": " M",
@@ -132,20 +140,20 @@
     },
     {
       "status": " M",
-      "path": "src/aiorch/state/tier0.py"
+      "path": "src/aiorch/state/brief.py"
     },
     {
       "status": " M",
-      "path": "tests/test_hooks.py"
+      "path": "src/aiorch/state/warm_context.py"
     },
     {
       "status": " M",
-      "path": "tests/test_shell_runner.py"
+      "path": "tests/test_skeleton_fidelity.py"
     },
     {
       "status": " M",
-      "path": "tests/test_tier0.py"
+      "path": "tests/test_warm_context.py"
     }
   ],
-  "updated_at": "2026-12-12T20:48:15.135783Z"
+  "updated_at": "2026-12-13T04:05:57.806641Z"
 }

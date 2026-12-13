@@ -25,6 +25,7 @@ from aiorch.compress.filtering import (
     scrub_secrets,
     shared_context_root,
     split_diff,
+    warm_head_matches,
 )
 from aiorch.compress.service import CompressorInputError
 from aiorch.compress.skeleton import build_diff_skeleton
@@ -88,7 +89,7 @@ def warm_context_summary(root: Path, *, fallback_head_sha: str = "") -> dict[str
 
     expected_sha = read_git_head_sha(root) or fallback_head_sha
     warm_head = str(data.get("head_sha") or "")
-    head_match = warm_head == expected_sha
+    head_match = warm_head_matches(root, warm_head, expected_sha)
     dirty_files = data.get("dirty_files")
     dirty_drifted = (not isinstance(dirty_files, list)) or any(_dirty_entry_drifted(root, item) for item in dirty_files)
     stale = (not head_match) or dirty_drifted
