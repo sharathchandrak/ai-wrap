@@ -296,3 +296,42 @@ def test_warm_context_d9_context_only_commit_stays_fresh_without_stop(git_repo: 
         "systemMessage"
     ]
     assert "stale warm snapshot" in stale_msg.lower()
+
+
+def test_clean_tree_watched_files_detect_post_stop_edit_without_git(git_repo: Path) -> None:
+    from aiorch.hooks import handle_session_start, handle_stop
+
+    (git_repo / "app.py").write_text("def greet() -> str:\n    return 'hi'\n", encoding="utf-8")
+    run_git(git_repo, "add", "app.py")
+    run_git(git_repo, "commit", "-m", "add app")
+    init_context(git_repo)
+    run_git(git_repo, "add", ".ai-context", ".gitignore")
+    run_git(git_repo, "commit", "-m", "init ai-context")
+
+    assert handle_stop({"cwd": str(git_repo)}, fmt="antigravity") == {}
+    data = json.loads(warm_context_path(git_repo).read_text(encoding="utf-8"))
+    assert data["dirty_files"] == []
+    assert "app.py" in [entry["path"] for entry in data["watched_files"]]
+
+    assert warm_context_summary(git_repo)["stale"] is False
+    fresh_msg = handle_session_start({"cwd": str(git_repo)}, fmt="antigravity")["injectSteps"][0]["systemMessage"][
+        "systemMessage"
+    ]
+    assert "stale warm snapshot" not in fresh_msg.lower()
+
+    # Modifying a tracked clean file after stop immediately trips zero-subprocess staleness.
+    (git_repo / "app.py").write_text("def greet() -> str:\n    return 'modified'\n", encoding="utf-8")
+    assert warm_context_summary(git_repo)["stale"] is True
+    stale_msg = handle_session_start({"cwd": str(git_repo)}, fmt="antigravity")["injectSteps"][0]["systemMessage"][
+        "systemMessage"
+    ]
+    assert "stale warm snapshot" in stale_msg.lower()
+
+    # Legacy warm_context.json without watched_files remains backward-compatible.
+    data.pop("watched_files")
+    warm_context_path(git_repo).write_text(json.dumps(data, indent=2), encoding="utf-8")
+    assert warm_context_summary(git_repo)["stale"] is False
+    compat_msg = handle_session_start({"cwd": str(git_repo)}, fmt="antigravity")["injectSteps"][0]["systemMessage"][
+        "systemMessage"
+    ]
+    assert "stale warm snapshot" not in compat_msg.lower()

@@ -175,14 +175,21 @@ def _dirty_entry_drifted(root: Path, item: object) -> bool:
     return not stat.S_ISREG(st.st_mode) or st.st_mtime_ns != item.get("mtime_ns") or st.st_size != item.get("size")
 
 
+def _warm_entries_drifted(root: Path, raw_entries: object, *, allow_missing: bool) -> bool:
+    if raw_entries is None:
+        return not allow_missing
+    if not isinstance(raw_entries, list):
+        return True
+    return any(_dirty_entry_drifted(root, item) for item in raw_entries)
+
+
 def _warm_is_stale(root: Path, state: dict, warm: dict) -> bool:
     expected_sha = read_git_head_sha(root) or str(state.get("head_sha") or "")
     if not warm_head_matches(root, str(warm.get("head_sha") or ""), expected_sha):
         return True
-    dirty_files = warm.get("dirty_files")
-    if not isinstance(dirty_files, list):
+    if _warm_entries_drifted(root, warm.get("dirty_files"), allow_missing=False):
         return True
-    return any(_dirty_entry_drifted(root, item) for item in dirty_files)
+    return _warm_entries_drifted(root, warm.get("watched_files"), allow_missing=True)
 
 
 def _clip_warm_text(text: str, max_chars: int) -> str:

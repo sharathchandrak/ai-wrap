@@ -92,7 +92,13 @@ def warm_context_summary(root: Path, *, fallback_head_sha: str = "") -> dict[str
     head_match = warm_head_matches(root, warm_head, expected_sha)
     dirty_files = data.get("dirty_files")
     dirty_drifted = (not isinstance(dirty_files, list)) or any(_dirty_entry_drifted(root, item) for item in dirty_files)
-    stale = (not head_match) or dirty_drifted
+    watched_files = data.get("watched_files")
+    watched_drifted = (
+        False
+        if watched_files is None
+        else ((not isinstance(watched_files, list)) or any(_dirty_entry_drifted(root, item) for item in watched_files))
+    )
+    stale = (not head_match) or dirty_drifted or watched_drifted
     hot_symbols = str(data.get("hot_symbols") or "").strip()
     hot_symbols_count = sum(1 for line in hot_symbols.splitlines() if line.startswith("  ") and line.strip())
     return {
@@ -283,6 +289,29 @@ def _recent_source_paths(root: Path) -> list[str]:
     return sorted(deduped, key=lambda p: 1 if is_test_path(p) else 0)
 
 
+def _collect_watched_stats(
+    root: Path, paths: list[str], *, exclude: set[str], limit: int = 20
+) -> list[dict[str, object]]:
+    stats: list[dict[str, object]] = []
+    seen: set[str] = set()
+    for raw_path in paths:
+        rel = normalize_path(raw_path, case_fold=False)
+        if not rel or "\x00" in rel or rel in exclude or rel in seen:
+            continue
+        seen.add(rel)
+        full = root / rel
+        try:
+            if not full.is_file():
+                continue
+            st = full.stat()
+        except (OSError, ValueError):
+            continue
+        stats.append({"path": rel, "mtime_ns": st.st_mtime_ns, "size": st.st_size})
+        if len(stats) >= limit:
+            break
+    return stats
+
+
 def _ordered_hot_paths(root: Path, stats: list[dict[str, object]]) -> list[str]:
     try:
         state = load_state(root)
@@ -313,9 +342,14 @@ def refresh_warm_context(root: Path, *, force: bool = False) -> Path | None:
         except gitinfo.GitError:
             changes = []
         hot_paths = _ordered_hot_paths(root, stats)
+        watched_candidates = hot_paths
         hot_symbols = scrub_secrets(build_hot_symbols_snippet(root, hot_paths, max_chars=1200))
         if not hot_symbols:
-            hot_symbols = scrub_secrets(build_hot_symbols_snippet(root, _recent_source_paths(root), max_chars=1200))
+            recent_paths = _recent_source_paths(root)
+            hot_symbols = scrub_secrets(build_hot_symbols_snippet(root, recent_paths, max_chars=1200))
+            watched_candidates = recent_paths
+        dirty_set = {str(s["path"]) for s in stats if s.get("path")}
+        watched_files = _collect_watched_stats(root, watched_candidates, exclude=dirty_set)
         diff_skeleton = _build_dirty_diff_skeleton(root, changes)
         cached_topics = _read_cached_qa_topics(root, head_sha, limit=5)
         payload = {
@@ -324,6 +358,7 @@ def refresh_warm_context(root: Path, *, force: bool = False) -> Path | None:
             "head_sha": head_sha,
             "dirty_hash": dirty_hash,
             "dirty_files": stats,
+            "watched_files": watched_files,
             "diff_skeleton": diff_skeleton,
             "hot_symbols": hot_symbols,
             "cached_qa_topics": cached_topics,
