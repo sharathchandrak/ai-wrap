@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Release v1.4.1 (Cycle 8 non-Python polyglot dogfooding fixes + PR #9 setup/guardrail polish).",
+  "current_objective": "Cycle 9 (v1.4.2): fix monorepo detection, workspace PreToolUse guards, clean-tree warm staleness, and @cloud failover.",
   "guardrails": [
     "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
@@ -89,16 +89,25 @@
     {
       "description": "feat(tier0,repomap,ide-sync,compress): add polyglot Tier 0 detection, repomap priority, exclude ordering, and tiny-log skip (#12)",
       "commit": "2ec4644"
+    },
+    {
+      "description": "chore: release v1.4.1 — Cycle 8 non-Python polyglot dogfooding fixes (#13)",
+      "commit": "5e5a1d2"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Publish v1.4.1 GitHub Release, reinstall global CLI, refresh Antigravity plugin, and re-dogfood on taskpulse.",
+  "next_action": "Implement Batch 2 (M3/M4) after Batch 1 PR merges.",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "release/v1.4.1",
-  "head_sha": "2ec4644cd5c7ec6cc105e4a59640209651886a09",
+  "branch": "fix/cycle9-monorepo-detection-and-guards",
+  "head_sha": "5e5a1d29b5860d991b8a4bbc7d3a58ab04bcdff1",
   "recent_commits": [
+    {
+      "sha": "5e5a1d2",
+      "subject": "chore: release v1.4.1 — Cycle 8 non-Python polyglot dogfooding fixes (#13)",
+      "date": "2026-12-13"
+    },
     {
       "sha": "2ec4644",
       "subject": "feat(tier0,repomap,ide-sync,compress): add polyglot Tier 0 detection, repomap priority, exclude ordering, and tiny-log skip (#12)",
@@ -118,66 +127,37 @@
       "sha": "c8fbc57",
       "subject": "fix(cli,setup): add setup --refresh-ide, non-destructive --add-guardrail/--add-issue, and restore 6 guardrails (#9)",
       "date": "2026-12-13"
-    },
-    {
-      "sha": "f73a0f7",
-      "subject": "chore: release v1.4.0 — Cycle 7 context archival & Track 1 Homebrew/WinGet bundles (#8)",
-      "date": "2026-12-13"
     }
   ],
   "working_tree_changes": [
     {
       "status": " M",
-      "path": ".ai-context/ARCHITECTURE.md"
+      "path": "src/aiorch/compress/shell_runner.py"
     },
     {
       "status": " M",
-      "path": "CHANGELOG.md"
+      "path": "src/aiorch/hooks.py"
     },
     {
       "status": " M",
-      "path": "docs/ROADMAP.md"
+      "path": "src/aiorch/state/store.py"
     },
     {
       "status": " M",
-      "path": "extensions/vscode/package.json"
+      "path": "src/aiorch/state/tier0.py"
     },
     {
       "status": " M",
-      "path": "plugins/antigravity/plugin.json"
+      "path": "tests/test_hooks.py"
     },
     {
       "status": " M",
-      "path": "pyproject.toml"
+      "path": "tests/test_shell_runner.py"
     },
     {
       "status": " M",
-      "path": "src/aiorch/__init__.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/mcp/assets/status_app.html"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/plugins/antigravity/plugin.json"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_packaging.py"
-    },
-    {
-      "status": " M",
-      "path": "ui/mcp-app/package.json"
-    },
-    {
-      "status": " M",
-      "path": "ui/mcp-app/src/app.ts"
-    },
-    {
-      "status": " M",
-      "path": "uv.lock"
+      "path": "tests/test_tier0.py"
     }
   ],
-  "updated_at": "2026-12-13T05:25:07.219873Z"
+  "updated_at": "2026-12-13T08:24:42.620340Z"
 }

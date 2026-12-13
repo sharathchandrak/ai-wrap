@@ -314,3 +314,49 @@ def test_tier0_detects_companion_nested_rust_checks_in_polyglot_ts_repo(tmp_path
     assert checks["tests"] == ["npm", "run", "test"]
     assert checks["rust_check"] == ["cargo", "check", "--manifest-path", "rust-core/Cargo.toml"]
     assert checks["rust_test"] == ["cargo", "test", "--manifest-path", "rust-core/Cargo.toml"]
+
+
+def test_detect_stack_and_tier0_support_depth2_monorepo_without_root_manifest(tmp_path: Path) -> None:
+    from aiorch.state.schema import Stack
+    from aiorch.state.store import detect_stack
+
+    mono = tmp_path / "monopulse"
+    (mono / "apps" / "web").mkdir(parents=True)
+    (mono / "apps" / "web" / "package.json").write_text('{"name": "web"}', encoding="utf-8")
+    (mono / "services" / "api").mkdir(parents=True)
+    (mono / "services" / "api" / "pyproject.toml").write_text('[project]\nname = "api"\n', encoding="utf-8")
+    (mono / "crates" / "engine").mkdir(parents=True)
+    (mono / "crates" / "engine" / "Cargo.toml").write_text('[package]\nname = "eng"\n', encoding="utf-8")
+
+    assert detect_stack(mono) == Stack.MIXED
+    checks = available_checks(mono)
+    assert checks["rust_check"] == ["cargo", "check", "--manifest-path", "crates/engine/Cargo.toml"]
+    assert checks["rust_test"] == ["cargo", "test", "--manifest-path", "crates/engine/Cargo.toml"]
+
+    # Root manifest continues to win cleanly (e.g. Python repo containing nested ui/package.json).
+    py_repo = tmp_path / "pyrepo"
+    (py_repo / "ui").mkdir(parents=True)
+    (py_repo / "pyproject.toml").write_text('[project]\nname = "py"\n', encoding="utf-8")
+    (py_repo / "ui" / "package.json").write_text('{"name": "ui"}', encoding="utf-8")
+    assert detect_stack(py_repo) == Stack.PYTHON
+
+
+def test_tier0_js_skips_phantom_eslint_when_unconfigured_and_enables_when_present(tmp_path: Path) -> None:
+    repo = tmp_path / "no_lint"
+    repo.mkdir()
+    (repo / "package.json").write_text(
+        json.dumps({"name": "app", "scripts": {"typecheck": "tsc --noEmit", "test": "vitest run"}}),
+        encoding="utf-8",
+    )
+    assert "lint" not in available_checks(repo)
+
+    (repo / "eslint.config.js").write_text("export default [];\n", encoding="utf-8")
+    assert available_checks(repo)["lint"] == ["npx", "eslint", "."]
+
+    dep_repo = tmp_path / "eslint_dep"
+    dep_repo.mkdir()
+    (dep_repo / "package.json").write_text(
+        json.dumps({"name": "app", "devDependencies": {"eslint": "^9.0.0"}, "scripts": {"test": "vitest run"}}),
+        encoding="utf-8",
+    )
+    assert available_checks(dep_repo)["lint"] == ["npx", "eslint", "."]

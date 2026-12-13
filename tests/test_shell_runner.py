@@ -277,6 +277,10 @@ def test_bench_v1_1_script_passes_strict_offline(monkeypatch: pytest.MonkeyPatch
     ("cmd", "expected_label", "summary_line"),
     [
         (["npm", "run", "typecheck"], "npm run typecheck", "Found 0 errors. Watching for file changes."),
+        (["npm", "--workspace", "apps/web", "test"], "npm test", "Test Files  2 passed (2)"),
+        (["npm", "-w", "apps/web", "run", "typecheck"], "npm run typecheck", "Found 0 errors."),
+        (["pnpm", "--filter", "@mono/web", "test"], "pnpm test", "Test Files  2 passed (2)"),
+        (["python", "-m", "unittest", "discover", "-s", "services/api/tests"], "unittest", "Ran 4 tests in 0.002s"),
         (["npx", "vitest", "run"], "npx vitest", "Test Files  4 passed (4)"),
         (["npx", "--no-install", "tsc", "--noEmit"], "npx tsc", "Found 0 errors."),
         (["pnpx", "jest"], "pnpx jest", "Test Suites: 4 passed, 4 total"),
