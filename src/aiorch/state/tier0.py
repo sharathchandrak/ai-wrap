@@ -126,30 +126,66 @@ def _detect_js_checks(root: Path) -> dict[str, list[str]]:
     return checks
 
 
+_COMPANION_SKIP_DIRS = frozenset(
+    {".git", ".ai-context", "node_modules", ".venv", "venv", "dist", "build", "target", ".next", ".worktrees"}
+)
+
+
+def _find_manifest(root: Path, filename: str) -> str | None:
+    if (root / filename).is_file():
+        return ""
+    try:
+        children = sorted(root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return None
+    for child in children:
+        if child.name.startswith(".") or child.name in _COMPANION_SKIP_DIRS or not child.is_dir():
+            continue
+        if (child / filename).is_file():
+            return f"{child.name}/{filename}"
+    return None
+
+
+def _detect_companion_checks(root: Path, existing: dict[str, list[str]]) -> dict[str, list[str]]:
+    merged = dict(existing)
+    if (manifest := _find_manifest(root, "Cargo.toml")) is not None:
+        extra = ["--manifest-path", manifest] if manifest else []
+        merged.setdefault("rust_check", ["cargo", "check", *extra])
+        merged.setdefault("rust_test", ["cargo", "test", *extra])
+    if (root / "go.mod").is_file():
+        merged.setdefault("go_vet", ["go", "vet", "./..."])
+        merged.setdefault("go_test", ["go", "test", "./..."])
+    return merged
+
+
 def _detect_generic_checks(root: Path) -> dict[str, list[str]]:
     if (root / "go.mod").is_file():
         return {"vet": ["go", "vet", "./..."], "tests": ["go", "test", "./..."]}
-    if (root / "Cargo.toml").is_file():
-        return {"check": ["cargo", "check"], "tests": ["cargo", "test"]}
+    if (manifest := _find_manifest(root, "Cargo.toml")) is not None:
+        extra = ["--manifest-path", manifest] if manifest else []
+        return {"check": ["cargo", "check", *extra], "tests": ["cargo", "test", *extra]}
     return {}
 
 
 def detect_checks(root: Path, stack: Stack) -> dict[str, list[str]]:
     """Detect toolchain-appropriate default Tier 0 checks for a repository."""
     if stack == Stack.PYTHON:
-        return _detect_python_checks(root)
+        return _detect_companion_checks(root, _detect_python_checks(root))
     if stack == Stack.TS_NEXT:
-        return _detect_js_checks(root)
+        return _detect_companion_checks(root, _detect_js_checks(root))
     if stack == Stack.MIXED:
         py = _detect_python_checks(root)
         js = _detect_js_checks(root)
-        return {
-            "py_lint": py["lint"],
-            "py_tests": py["tests"],
-            "ts_lint": js["lint"],
-            "ts_typecheck": js["typecheck"],
-            "ts_tests": js["tests"],
-        }
+        return _detect_companion_checks(
+            root,
+            {
+                "py_lint": py["lint"],
+                "py_tests": py["tests"],
+                "ts_lint": js["lint"],
+                "ts_typecheck": js["typecheck"],
+                "ts_tests": js["tests"],
+            },
+        )
     return _detect_generic_checks(root)
 
 

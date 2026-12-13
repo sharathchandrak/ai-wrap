@@ -236,6 +236,36 @@ def _is_public_regex_symbol(suffix: str, cleaned: str) -> bool:
     return cleaned.startswith("export ")
 
 
+def _join_rust_signature(raw_lines: list[str], start_idx: int, initial: str) -> str:
+    if initial.count("(") <= initial.count(")"):
+        return initial
+    parts = [initial]
+    balance = initial.count("(") - initial.count(")")
+    for nxt in raw_lines[start_idx + 1 : start_idx + 7]:
+        chunk = nxt.split("{", 1)[0].strip().rstrip(";")
+        if chunk:
+            parts.append(chunk)
+        balance += nxt.count("(") - nxt.count(")")
+        if "{" in nxt or ";" in nxt or balance <= 0:
+            break
+    joined = re.sub(r"\s+", " ", " ".join(parts)).strip()
+    joined = re.sub(r"\(\s+", "(", joined)
+    joined = re.sub(r",\s*\)", ")", joined)
+    return re.sub(r"\s+\)", ")", joined)
+
+
+def _symbol_priority(suffix: str, formatted: str) -> int:
+    if suffix == ".rs":
+        return 0 if re.match(r"^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|impl|trait)\b", formatted) else 1
+    if suffix == ".go":
+        return 0 if formatted.startswith("func ") else 1
+    if suffix in {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}:
+        if re.match(r"^(?:export\s+(?:default\s+)?)?(?:async\s+function|function|class|const|let)\b", formatted):
+            return 0
+        return 1
+    return 0
+
+
 def _extract_regex_split(
     source: str,
     pattern: re.Pattern[str],
@@ -245,12 +275,15 @@ def _extract_regex_split(
 ) -> tuple[list[str], list[str]]:
     public: list[str] = []
     private: list[str] = []
-    for lineno, raw_line in enumerate(source.splitlines(), start=1):
+    raw_lines = source.splitlines()
+    for lineno, raw_line in enumerate(raw_lines, start=1):
         if not pattern.match(raw_line):
             continue
         cleaned = raw_line.split("{", 1)[0].strip().rstrip(";")
         if not cleaned:
             continue
+        if suffix == ".rs":
+            cleaned = _join_rust_signature(raw_lines, lineno - 1, cleaned)
         formatted = f"{_clip(cleaned, sig_clip)} [L{lineno}]"
         target = public if _is_public_regex_symbol(suffix, cleaned) else private
         target.append(formatted)
@@ -300,6 +333,9 @@ def _format_capped_file_block(
     symbols = _extract_symbols(path, max_class_methods=max_class_methods, sig_clip=sig_clip)
     if not symbols:
         return None
+    suffix = path.suffix.lower()
+    if len(symbols) > max_lines and suffix != ".py":
+        symbols = sorted(symbols, key=lambda s: _symbol_priority(suffix, s))
     shown = symbols[:max_lines]
     extra = len(symbols) - len(shown)
     header = f"{rel}:  # +{extra} more" if extra > 0 else f"{rel}:"

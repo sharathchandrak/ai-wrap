@@ -208,3 +208,39 @@ def test_repomap_public_first_anti_starvation_and_ai_wrap_repo(git_repo: Path) -
     repo_root = Path(__file__).resolve().parents[1]
     real_map = build_repo_map(repo_root, budget_tokens=1200)
     assert real_map.files_included >= 25
+
+
+def test_repomap_joins_multiline_rust_fn_and_prioritizes_classes_and_fns_under_cap(git_repo: Path) -> None:
+    init_context(git_repo)
+    (git_repo / "src").mkdir()
+    (git_repo / "rust-core" / "src").mkdir(parents=True)
+    for idx in range(9):
+        (git_repo / "src" / f"extra_{idx}.ts").write_text(
+            f"export function helper_{idx}(): void {{}}\n", encoding="utf-8"
+        )
+
+    (git_repo / "src" / "bridge.ts").write_text(
+        "export interface RespA { a: number }\n"
+        "export interface RespB { b: string }\n"
+        "export interface RespC { c: boolean }\n"
+        "export class RustCoreBridge {\n  eval(): void {}\n}\n",
+        encoding="utf-8",
+    )
+    (git_repo / "rust-core" / "src" / "scoring.rs").write_text(
+        "pub struct SigA {}\n"
+        "pub struct SigB {}\n"
+        "pub struct SigC {}\n"
+        "pub fn eval_rule(\n"
+        "    a: i32,\n"
+        "    b: i32,\n"
+        ") -> i32 {\n"
+        "    a + b\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    run_git(git_repo, "add", "src", "rust-core")
+    run_git(git_repo, "commit", "-m", "polyglot overview test")
+
+    res = build_repo_map(git_repo, budget_tokens=2000)
+    assert "export class RustCoreBridge" in res.text
+    assert "pub fn eval_rule(a: i32, b: i32) -> i32 [L4]" in res.text

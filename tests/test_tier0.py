@@ -289,3 +289,28 @@ def test_tier0_resolves_command_via_shutil_which(git_repo: Path, monkeypatch: py
     assert res.returncode == 0
     assert res.command == ["fake_npm", "run", "typecheck"]
     assert "shim ok: run typecheck" in res.output
+
+
+def test_tier0_detects_companion_nested_rust_checks_in_polyglot_ts_repo(tmp_path: Path) -> None:
+    repo = tmp_path / "polyglot"
+    repo.mkdir()
+    (repo / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "polyglot",
+                "scripts": {"lint": "eslint .", "typecheck": "tsc --noEmit", "test": "vitest"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (repo / "rust-core").mkdir()
+    (repo / "rust-core" / "Cargo.toml").write_text(
+        '[package]\nname = "core"\nversion = "0.1.0"\nedition = "2021"\n', encoding="utf-8"
+    )
+    init_context(repo)
+    checks = available_checks(repo)
+    assert checks["lint"] == ["npm", "run", "lint"]
+    assert checks["typecheck"] == ["npm", "run", "typecheck"]
+    assert checks["tests"] == ["npm", "run", "test"]
+    assert checks["rust_check"] == ["cargo", "check", "--manifest-path", "rust-core/Cargo.toml"]
+    assert checks["rust_test"] == ["cargo", "test", "--manifest-path", "rust-core/Cargo.toml"]
