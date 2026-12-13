@@ -432,3 +432,67 @@ def test_build_adapters_and_deterministic_none_and_hot_reload(tmp_path: Path, mo
 
     assert id(first_local) in closed_ids
     assert id(second_local) in closed_ids
+
+
+def test_at_cloud_override_fails_over_to_local_and_respects_cooldown(tmp_path: Path) -> None:
+    def claude_rate_limited(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, json={"error": "rate limited"}, headers={"retry-after": "30"})
+
+    def claude_should_not_run(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("claude must stay skipped while in cooldown")
+
+    def gemini_down(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"error": "upstream down"})
+
+    def local_ok(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "id": "local-1",
+                "object": "chat.completion",
+                "choices": [
+                    {"index": 0, "message": {"role": "assistant", "content": "local ok"}, "finish_reason": "stop"}
+                ],
+                "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6},
+            },
+        )
+
+    client, calls = _client(tmp_path, {"claude": claude_rate_limited, "gemini": gemini_down, "local": local_ok}, _cfg())
+    resp = client.post(
+        "/v1/chat/completions",
+        json={"model": "auto", "messages": [{"role": "user", "content": "@cloud hello"}]},
+    )
+    assert resp.status_code == 200
+    assert resp.headers["x-ai-wrap-provider"] == "local"
+    assert resp.headers["x-ai-wrap-route"] == "override:@cloud"
+    assert resp.json()["choices"][0]["message"]["content"] == "local ok"
+    assert len(calls["claude"]) == 1 and len(calls["gemini"]) == 1 and len(calls["local"]) == 1
+    assert get_cooldown(tmp_path, "claude") is not None
+
+    # Subsequent @cloud request respects active cooldowns on both claude and gemini.
+    client2, calls2 = _client(
+        tmp_path, {"claude": claude_should_not_run, "gemini": claude_should_not_run, "local": local_ok}, _cfg()
+    )
+    resp2 = client2.post(
+        "/v1/chat/completions",
+        json={"model": "auto", "messages": [{"role": "user", "content": "@cloud second try"}]},
+    )
+    assert resp2.status_code == 200
+    assert resp2.headers["x-ai-wrap-provider"] == "local"
+    assert len(calls2["claude"]) == 0 and len(calls2["gemini"]) == 0 and len(calls2["local"]) == 1
+
+    # @cloud with no cloud providers still returns 400 routing_error, and @claude remains single-provider pinned.
+    no_cloud_client, _ = _client(tmp_path, {"local": local_ok}, GlobalConfig(providers={}))
+    no_cloud_resp = no_cloud_client.post(
+        "/v1/chat/completions",
+        json={"model": "auto", "messages": [{"role": "user", "content": "@cloud hello"}]},
+    )
+    assert no_cloud_resp.status_code == 400
+
+    pinned_client, pinned_calls = _client(tmp_path, {"claude": claude_rate_limited, "local": local_ok}, _cfg())
+    pinned_resp = pinned_client.post(
+        "/v1/chat/completions",
+        json={"model": "auto", "messages": [{"role": "user", "content": "@claude hello"}]},
+    )
+    assert pinned_resp.status_code == 503
+    assert len(pinned_calls["local"]) == 0

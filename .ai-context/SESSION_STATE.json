@@ -93,16 +93,25 @@
     {
       "description": "chore: release v1.4.1 — Cycle 8 non-Python polyglot dogfooding fixes (#13)",
       "commit": "5e5a1d2"
+    },
+    {
+      "description": "fix(monorepo,hooks,shell): support depth-2 monorepo detection, workspace PreToolUse flags, and unittest pass summaries (#14)",
+      "commit": "2f3670a"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Implement Batch 2 (M3/M4) after Batch 1 PR merges.",
+  "next_action": "Implement Batch 3 (M6/M7) after Batch 2 PR merges.",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "fix/cycle9-monorepo-detection-and-guards",
-  "head_sha": "5e5a1d29b5860d991b8a4bbc7d3a58ab04bcdff1",
+  "branch": "fix/cycle9-warm-staleness-and-cloud-failover",
+  "head_sha": "2f3670af40305a7009a161ef2b96610491ec51d1",
   "recent_commits": [
+    {
+      "sha": "2f3670a",
+      "subject": "fix(monorepo,hooks,shell): support depth-2 monorepo detection, workspace PreToolUse flags, and unittest pass summaries (#14)",
+      "date": "2026-12-13"
+    },
     {
       "sha": "5e5a1d2",
       "subject": "chore: release v1.4.1 — Cycle 8 non-Python polyglot dogfooding fixes (#13)",
@@ -122,42 +131,29 @@
       "sha": "2a8c125",
       "subject": "fix(tier0,hooks,shell): resolve Windows .cmd shims and add npx/watch/Cargo pass support (#10)",
       "date": "2026-12-13"
-    },
-    {
-      "sha": "c8fbc57",
-      "subject": "fix(cli,setup): add setup --refresh-ide, non-destructive --add-guardrail/--add-issue, and restore 6 guardrails (#9)",
-      "date": "2026-12-13"
     }
   ],
   "working_tree_changes": [
-    {
-      "status": " M",
-      "path": "src/aiorch/compress/shell_runner.py"
-    },
     {
       "status": " M",
       "path": "src/aiorch/hooks.py"
     },
     {
       "status": " M",
-      "path": "src/aiorch/state/store.py"
+      "path": "src/aiorch/proxy/engine.py"
     },
     {
       "status": " M",
-      "path": "src/aiorch/state/tier0.py"
+      "path": "src/aiorch/state/warm_context.py"
     },
     {
       "status": " M",
-      "path": "tests/test_hooks.py"
+      "path": "tests/test_proxy_app.py"
     },
     {
       "status": " M",
-      "path": "tests/test_shell_runner.py"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_tier0.py"
+      "path": "tests/test_warm_context.py"
     }
   ],
-  "updated_at": "2026-12-13T08:24:42.620340Z"
+  "updated_at": "2026-12-13T08:38:21.381324Z"
 }

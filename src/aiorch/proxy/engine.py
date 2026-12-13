@@ -184,6 +184,9 @@ def _select_chain(
 ) -> tuple[list[str], str, str]:
     routing = global_cfg.routing
     requested_model = str(cleaned.get("model", ""))
+    if forced == "cloud":
+        resolve_forced(forced, global_cfg.providers, adapters)
+        return build_chain("cloud", global_cfg.providers, routing, adapters=adapters), "cloud", "override:@cloud"
     if forced:
         return [resolve_forced(forced, global_cfg.providers, adapters)], "forced", f"override:@{forced}"
     if pinned_provider := _resolve_model_pin(requested_model, adapters, global_cfg.providers):
