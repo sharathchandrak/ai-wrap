@@ -127,13 +127,13 @@ def sync_ide_shims(
             if MANAGED_MARKER not in existing:
                 raise IdeSyncError(f"Refusing to overwrite unmanaged file '{rel}'; pass --force to replace.")
 
+    excluded = _ensure_git_excludes(resolved, [SHIM_TARGETS[k] for k in chosen]) if git_exclude else False
     written: list[str] = []
     for key in chosen:
         rel = SHIM_TARGETS[key]
         atomic_write_text(resolved / rel, _render_shim(resolved, key))
         written.append(rel)
 
-    excluded = _ensure_git_excludes(resolved, written) if git_exclude else False
     return {"written": written, "excluded": excluded}
 
 
@@ -155,28 +155,36 @@ def refresh_existing_shims(root: Path) -> list[str]:
     return refreshed
 
 
+def _eligible_default_keys(resolved: Path) -> list[str]:
+    ordered = [*DEFAULT_TARGETS, *(k for k in SHIM_TARGETS if k not in DEFAULT_TARGETS)]
+    eligible: list[str] = []
+    for key in ordered:
+        if key == "cline" and (resolved / ".clinerules").is_file():
+            continue
+        dest = resolved / SHIM_TARGETS[key]
+        if dest.is_file():
+            if MANAGED_MARKER not in dest.read_text(encoding="utf-8", errors="replace"):
+                continue
+        elif key not in DEFAULT_TARGETS or dest.exists():
+            continue
+        eligible.append(key)
+    return eligible
+
+
 def ensure_default_shims(root: Path, *, git_exclude: bool = True) -> list[str]:
     """Create missing default shims and refresh managed ones (explicit resume/sync only).
 
     Unmanaged user files and a legacy single-file ``.clinerules`` are skipped, never overwritten.
     """
     resolved = root.resolve()
+    eligible = _eligible_default_keys(resolved)
+    if git_exclude and eligible:
+        _ensure_git_excludes(resolved, [SHIM_TARGETS[k] for k in eligible])
     synced: list[str] = []
-    ordered = [*DEFAULT_TARGETS, *(k for k in SHIM_TARGETS if k not in DEFAULT_TARGETS)]
-    for key in ordered:
-        if key == "cline" and (resolved / ".clinerules").is_file():
-            continue
+    for key in eligible:
         rel = SHIM_TARGETS[key]
-        dest = resolved / rel
-        if dest.is_file():
-            if MANAGED_MARKER not in dest.read_text(encoding="utf-8", errors="replace"):
-                continue
-        elif key not in DEFAULT_TARGETS or dest.exists():
-            continue
-        atomic_write_text(dest, _render_shim(resolved, key))
+        atomic_write_text(resolved / rel, _render_shim(resolved, key))
         synced.append(rel)
-    if git_exclude and synced:
-        _ensure_git_excludes(resolved, synced)
     return synced
 
 

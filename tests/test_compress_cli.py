@@ -170,6 +170,18 @@ def test_compress_log_empty_and_ansi_only_input_fail_cleanly(git_repo: Path) -> 
     assert result.exit_code == 1 and "Empty log input" in result.output
 
 
+def test_compress_log_tiny_input_skips_capture_footer(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("aiorch.compress.log_compressor.make_client", _never_called)
+    _init(git_repo)
+    log = git_repo / "tiny.log"
+    log.write_text("src/app.ts(1,2): error TS2322: bad\n", encoding="utf-8")
+    result = runner.invoke(app, ["compress", "log", str(log), "--path", str(git_repo), "--deterministic"])
+    assert result.exit_code == 0, result.output
+    assert "TS2322" in result.output
+    assert "Raw scrubbed log:" not in result.output
+    assert _captures(git_repo) == []
+
+
 def test_handoff_generate_preserves_human_fields(git_repo: Path, diff_client: OllamaClient) -> None:
     _init(git_repo)
     assert (

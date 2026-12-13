@@ -4,7 +4,7 @@
     "name": "ai-wrap",
     "stack": "python"
   },
-  "current_objective": "Land v1.4.1 Batch 2: intra-cluster volatile failure folding, head/tail block clipping, and D9 context-only warm freshness.",
+  "current_objective": "Land v1.4.1 Batch 3: ide_sync exclude ordering, polyglot Rust/Go Tier 0 detection, repomap multi-line Rust & symbol priority, and tiny-log overhead fix.",
   "guardrails": [
     "Keep the 4-dependency pure-Python core (typer, httpx, pydantic, rich); optional proxy stays in [proxy].",
     "Enforce D5 module isolation: state/, compress/, cache/, telemetry/, system/, hooks.py, and mcp/ never import proxy/ or router/.",
@@ -81,16 +81,25 @@
     {
       "description": "fix(tier0,hooks,shell): resolve Windows .cmd shims and add npx/watch/Cargo pass support (#10)",
       "commit": "2a8c125"
+    },
+    {
+      "description": "fix(skeleton,warm-context): fold intra-cluster volatile errors and preserve D9 warm freshness (#11)",
+      "commit": "b23cf76"
     }
   ],
   "active_working_set": [],
   "known_issues": [],
-  "next_action": "Open and merge Batch 2 PR, then implement Batch 3 (ide_sync exclude ordering, polyglot Tier 0 detection, repomap/log polish).",
+  "next_action": "Open and merge Batch 3 PR, then cut the v1.4.1 release PR and run Batch 4 re-dogfooding.",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "fix/skeleton-volatile-folding-and-d9-warm",
-  "head_sha": "2a8c1259828b3f89012092608bce902b0f824857",
+  "branch": "feat/polyglot-tier0-repomap-ide-sync-polish",
+  "head_sha": "b23cf7682701cdc46d9a3198ef8227045d3c68c1",
   "recent_commits": [
+    {
+      "sha": "b23cf76",
+      "subject": "fix(skeleton,warm-context): fold intra-cluster volatile errors and preserve D9 warm freshness (#11)",
+      "date": "2026-12-13"
+    },
     {
       "sha": "2a8c125",
       "subject": "fix(tier0,hooks,shell): resolve Windows .cmd shims and add npx/watch/Cargo pass support (#10)",
@@ -110,11 +119,6 @@
       "sha": "b38414d",
       "subject": "feat(track1): add all-OS standalone bundles, Homebrew formula, and Winget manifests (#7)",
       "date": "2026-12-13"
-    },
-    {
-      "sha": "350283c",
-      "subject": "feat(cycle7): add deterministic context archival and dogfood .ai-context cleanup (#6)",
-      "date": "2026-12-12"
     }
   ],
   "working_tree_changes": [
@@ -128,32 +132,36 @@
     },
     {
       "status": " M",
-      "path": "src/aiorch/compress/filtering.py"
+      "path": "src/aiorch/compress/log_compressor.py"
     },
     {
       "status": " M",
-      "path": "src/aiorch/compress/skeleton.py"
+      "path": "src/aiorch/state/ide_sync.py"
     },
     {
       "status": " M",
-      "path": "src/aiorch/hooks.py"
+      "path": "src/aiorch/state/repomap.py"
     },
     {
       "status": " M",
-      "path": "src/aiorch/state/brief.py"
+      "path": "src/aiorch/state/tier0.py"
     },
     {
       "status": " M",
-      "path": "src/aiorch/state/warm_context.py"
+      "path": "tests/test_compress_cli.py"
     },
     {
       "status": " M",
-      "path": "tests/test_skeleton_fidelity.py"
+      "path": "tests/test_ide_sync.py"
     },
     {
       "status": " M",
-      "path": "tests/test_warm_context.py"
+      "path": "tests/test_repomap.py"
+    },
+    {
+      "status": " M",
+      "path": "tests/test_tier0.py"
     }
   ],
-  "updated_at": "2026-12-13T04:05:57.806641Z"
+  "updated_at": "2026-12-13T04:45:58.697411Z"
 }

@@ -314,3 +314,17 @@ def test_sync_cline_refreshes_warm_context_and_flags_live_branch_mismatch(git_re
     cline_text = (git_repo / ".clinerules" / "ai-wrap.md").read_text(encoding="utf-8")
     assert "def live_fn() -> int [L1-2]" in cline_text
     assert f"Live branch: feat/live-branch (handoff recorded {orig_branch})" in build_handoff_prompt(git_repo)
+
+
+def test_sync_ide_excludes_before_rendering_so_cline_sees_clean_working_tree(git_repo: Path) -> None:
+    from tests.conftest import run_git
+
+    init_context(git_repo, name="clean-exclude")
+    run_git(git_repo, "add", ".ai-context", ".gitignore")
+    run_git(git_repo, "commit", "-m", "commit context")
+
+    sync_ide_shims(git_repo)
+    cline_text = (git_repo / ".clinerules" / "ai-wrap.md").read_text(encoding="utf-8")
+    assert "?? .claude/" not in cline_text
+    assert "?? .cursor/" not in cline_text
+    assert "?? .clinerules/" not in cline_text

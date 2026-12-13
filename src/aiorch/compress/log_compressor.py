@@ -40,6 +40,9 @@ fix_options: concrete next debugging/fix steps, most likely first."""
 
 __all__ = ["run_log_compression", "truncate_log"]  # truncate_log stays re-exported for existing callers
 
+_TINY_LOG_MAX_TOKENS = 250
+_TINY_LOG_MAX_LINES = 40
+
 
 def _user_prompt(body: str, exit_code: int | None) -> str:
     header = f"Exit code: {exit_code}\n\n" if exit_code is not None else ""
@@ -63,9 +66,12 @@ def run_log_compression(
     profile, repo_cfg = active_profile(root, profile_override=profile_override)
     cfg = repo_cfg.compression
 
+    raw_est_tokens = estimate_tokens(clean_text)
     if prewritten_capture_path is not None:
         capture_path: str | None = prewritten_capture_path
         cap_slice = bound_capture_text(clean_text)
+    elif raw_est_tokens <= _TINY_LOG_MAX_TOKENS and len(clean_text.splitlines()) <= _TINY_LOG_MAX_LINES:
+        capture_path, cap_slice = None, bound_capture_text(clean_text)
     else:
         capture_path, cap_slice = write_capture(root, kind="log", scrubbed_text=clean_text)
 
@@ -91,7 +97,7 @@ def run_log_compression(
             cfg=cfg,
             model=model_override or profile.router,
             keep_alive=profile.keep_alive,
-            raw_est_tokens=estimate_tokens(clean_text),
+            raw_est_tokens=raw_est_tokens,
             input_est_tokens=estimate_tokens(prompt_body),
             system_prompt=SYSTEM_PROMPT,
             user_prompt=_user_prompt(prompt_body, exit_code),
