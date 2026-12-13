@@ -281,7 +281,13 @@ def _merge_notes(notes: list[str], extra: list[str]) -> None:
 def _compress_failure(root: Path, combined: str, returncode: int, capture_path: str | None, notes: list[str]) -> str:
     """Verified LLM overlay ONLY (the deterministic skeleton is already in ``output``); '' when unavailable."""
     try:
-        outcome = run_log_compression(root, combined, exit_code=returncode, prewritten_capture_path=capture_path)
+        outcome = run_log_compression(
+            root,
+            combined,
+            exit_code=returncode,
+            prewritten_capture_path=capture_path,
+            telemetry_kind="tier0",
+        )
     except CompressorInputError as exc:
         _merge_notes(notes, [f"log compression skipped: {exc}"])
         return ""

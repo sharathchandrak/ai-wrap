@@ -8,6 +8,7 @@ passes the fidelity gate; offline/failed overlays fall back to the skeleton inst
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from aiorch.compress.captures import bound_capture_text, write_capture
 from aiorch.compress.fidelity import check_log_fidelity, extract_error_signatures
@@ -59,6 +60,7 @@ def run_log_compression(
     deterministic: bool = False,
     exit_code: int | None = None,
     prewritten_capture_path: str | None = None,
+    telemetry_kind: Literal["log", "tier0"] = "log",
 ) -> CompressionOutcome:
     clean_text = normalize_newlines(scrub_secrets(strip_ansi(log_text)))
     if not clean_text.strip():
@@ -93,7 +95,7 @@ def run_log_compression(
     return run_hybrid_overlay(
         root,
         HybridRequest(
-            kind="log",
+            kind=telemetry_kind,
             cfg=cfg,
             model=model_override or profile.router,
             keep_alive=profile.keep_alive,

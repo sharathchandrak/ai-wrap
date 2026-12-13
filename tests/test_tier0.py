@@ -190,13 +190,16 @@ def test_tier0_deterministic_reduction_credits_savings_without_double_counting(
     assert metrics["compression_net_tokens_saved"] == rows1[0]["net_tokens_saved"]
     assert daily_savings(git_repo)[0]["compression_tokens"] == rows1[0]["net_tokens_saved"]
 
-    # compress_on_fail=True delegates recording to run_log_compression (no duplicate row)
+    # compress_on_fail=True delegates recording under kind='tier0' (no duplicate row, no log misattribution)
     monkeypatch.setattr("aiorch.compress.log_compressor.make_client", lambda: mock_ollama_client(VALID_LOG_JSON))
     res2 = run_check(git_repo, "noisy_fail", compress_on_fail=True)
     assert res2.compressed_digest
     with connect(git_repo) as conn:
-        count = conn.execute("SELECT COUNT(*) FROM compression_runs").fetchone()[0]
-    assert count == 2
+        rows2 = [dict(r) for r in conn.execute("SELECT kind, mode FROM compression_runs ORDER BY id")]
+    assert len(rows2) == 2
+    assert all(r["kind"] == "tier0" for r in rows2)
+    by_kind = collect_repo_metrics(git_repo)["compression_by_kind"]
+    assert by_kind["tier0"]["runs"] == 2 and by_kind["log"]["runs"] == 0
 
 
 def test_tier0_respects_ai_wrap_no_telemetry(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
