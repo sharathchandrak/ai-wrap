@@ -74,9 +74,50 @@ def handoff_path(root: Path) -> Path:
     return context_dir(root) / HANDOFF_FILE
 
 
+_PY_MANIFESTS = ("pyproject.toml", "setup.py", "requirements.txt")
+_MONOREPO_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".ai-context",
+        "node_modules",
+        ".venv",
+        "venv",
+        "dist",
+        "build",
+        "target",
+        ".next",
+        ".worktrees",
+        "__pycache__",
+    }
+)
+
+
+def _iter_visible_dirs(directory: Path) -> list[Path]:
+    try:
+        entries = sorted(directory.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return []
+    return [d for d in entries if not d.name.startswith(".") and d.name not in _MONOREPO_SKIP_DIRS and d.is_dir()]
+
+
+def _has_nested_manifest(root: Path, filenames: tuple[str, ...]) -> bool:
+    children = _iter_visible_dirs(root)
+    for child in children:
+        if any((child / name).is_file() for name in filenames):
+            return True
+    for child in children:
+        for grand in _iter_visible_dirs(child):
+            if any((grand / name).is_file() for name in filenames):
+                return True
+    return False
+
+
 def detect_stack(root: Path) -> Stack:
-    has_py = any((root / f).exists() for f in ("pyproject.toml", "setup.py", "requirements.txt"))
+    has_py = any((root / f).exists() for f in _PY_MANIFESTS)
     has_ts = (root / "package.json").exists()
+    if not has_py and not has_ts:
+        has_py = _has_nested_manifest(root, _PY_MANIFESTS)
+        has_ts = _has_nested_manifest(root, ("package.json",))
     if has_py and has_ts:
         return Stack.MIXED
     if has_py:

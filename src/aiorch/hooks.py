@@ -616,6 +616,9 @@ _GIT_SAFE_PRE_FLAGS = frozenset(
 _UV_SAFE_RUN_FLAGS = frozenset({"--offline", "--frozen", "--no-sync", "--locked", "-q", "--quiet"})
 _NPX_SAFE_PRE_FLAGS = frozenset({"--no", "--no-install"})
 _ESLINT_UNSAFE_FLAGS = frozenset({"--init", "--fix-type", "--stdin", "--print-config"})
+_JS_PKG_VALUE_PRE_FLAGS = frozenset({"-w", "--workspace", "--prefix", "-C", "--filter"})
+_JS_PKG_BOOL_PRE_FLAGS = frozenset({"--workspaces", "-ws"})
+_JS_PKG_EQ_PRE_PREFIXES = ("--workspace=", "--prefix=", "--filter=")
 
 
 def _extract_shell_command(payload: dict, resolved_fmt: str) -> str | None:
@@ -792,15 +795,39 @@ def _classify_python(args: list[str], raw_args: list[str]) -> Literal["readonly"
     return None
 
 
+def _skip_js_pkg_pre_flags(args: list[str], raw_args: list[str]) -> int | None:
+    idx = 0
+    limit = min(len(args), len(raw_args))
+    while idx < limit:
+        tok = args[idx]
+        if not _is_clean_word(raw_args[idx]):
+            return None
+        if tok in _JS_PKG_VALUE_PRE_FLAGS:
+            if idx + 1 >= limit or not _is_clean_word(raw_args[idx + 1]) or args[idx + 1].startswith("-"):
+                return None
+            idx += 2
+            continue
+        if tok in _JS_PKG_BOOL_PRE_FLAGS or tok.startswith(_JS_PKG_EQ_PRE_PREFIXES):
+            idx += 1
+            continue
+        break
+    return idx
+
+
 def _classify_js_pkg_runner(args: list[str], raw_args: list[str]) -> Literal["test"] | None:
-    if not args or not raw_args or not _is_clean_word(raw_args[0]):
+    start = _skip_js_pkg_pre_flags(args, raw_args)
+    if start is None:
         return None
-    if _has_watch_flag(args, raw_args, include_watch_all=True) or _has_ui_flag(args, raw_args):
+    rest_args = args[start:]
+    rest_raw = raw_args[start:]
+    if not rest_args or not rest_raw or not _is_clean_word(rest_raw[0]):
         return None
-    if args[0] == "test":
+    if _has_watch_flag(rest_args, rest_raw, include_watch_all=True) or _has_ui_flag(rest_args, rest_raw):
+        return None
+    if rest_args[0] == "test":
         return "test"
-    if args[0] == "run" and len(args) >= 2 and len(raw_args) >= 2:
-        if _is_clean_bare_token(raw_args[1]) and args[1] in {"test", "lint", "typecheck", "check"}:
+    if rest_args[0] == "run" and len(rest_args) >= 2 and len(rest_raw) >= 2:
+        if _is_clean_bare_token(rest_raw[1]) and rest_args[1] in {"test", "lint", "typecheck", "check"}:
             return "test"
     return None
 

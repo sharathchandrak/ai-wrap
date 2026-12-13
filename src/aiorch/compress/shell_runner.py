@@ -61,6 +61,9 @@ _DIRECT_TEST_RUNNERS = frozenset(
 )
 _COMPOUND_LABEL_RUNNERS = frozenset({"npm", "pnpm", "yarn", "bun", "cargo", "go"})
 _SCRIPT_RUN_TOOLS = frozenset({"npm", "pnpm", "yarn", "bun"})
+_JS_PKG_VALUE_PRE_FLAGS = frozenset({"-w", "--workspace", "--prefix", "-C", "--filter"})
+_JS_PKG_BOOL_PRE_FLAGS = frozenset({"--workspaces", "-ws"})
+_JS_PKG_EQ_PRE_PREFIXES = ("--workspace=", "--prefix=", "--filter=")
 _UV_TEST_RUNNERS = frozenset({"pytest", "ruff", "mypy", "pyright", "unittest"})
 _NPX_TEST_RUNNERS = frozenset({"vitest", "jest", "tsc", "eslint", "biome", "pyright"})
 _GIT_ARG_FLAGS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"})
@@ -73,6 +76,7 @@ _PASS_RESULT_SUMMARY_RE = re.compile(
     r"|Test Files\s+\d+\s+passed"
     r"|Test Suites:\s+\d+\s+passed"
     r"|Tests:\s+\d+\s+passed"
+    r"|Ran \d+ tests? in \d"
     r"|Success:\s+no issues found in \d+ source files?"
     r"|\b0 errors,\s+\d+\s+warnings?"
     r"|Found 0 errors"
@@ -256,11 +260,32 @@ def _npx_runner_label(cmd: list[str]) -> str | None:
     return None
 
 
+def _skip_js_pkg_pre_flags(cmd: list[str], start: int = 1) -> int:
+    idx = start
+    while idx < len(cmd):
+        tok = cmd[idx]
+        if tok in _JS_PKG_VALUE_PRE_FLAGS:
+            if idx + 1 >= len(cmd):
+                return len(cmd)
+            idx += 2
+            continue
+        if tok in _JS_PKG_BOOL_PRE_FLAGS or tok.startswith(_JS_PKG_EQ_PRE_PREFIXES):
+            idx += 1
+            continue
+        break
+    return idx
+
+
 def _test_runner_label(cmd: list[str]) -> str | None:
     exe = _exe_stem(cmd[0])
     if exe in _DIRECT_TEST_RUNNERS:
-        if exe in _SCRIPT_RUN_TOOLS and len(cmd) >= 3 and cmd[1] == "run" and not cmd[2].startswith("-"):
-            return f"{exe} run {cmd[2]}"
+        if exe in _SCRIPT_RUN_TOOLS:
+            idx = _skip_js_pkg_pre_flags(cmd)
+            if idx + 1 < len(cmd) and cmd[idx] == "run" and not cmd[idx + 1].startswith("-"):
+                return f"{exe} run {cmd[idx + 1]}"
+            if idx < len(cmd) and not cmd[idx].startswith("-"):
+                return f"{exe} {cmd[idx]}"
+            return exe
         if exe in _COMPOUND_LABEL_RUNNERS and len(cmd) >= 2 and not cmd[1].startswith("-"):
             return f"{exe} {cmd[1]}"
         return exe

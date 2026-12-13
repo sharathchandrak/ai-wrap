@@ -102,7 +102,24 @@ def _js_package_manager(root: Path) -> str:
     return "npm"
 
 
-def _package_scripts(root: Path) -> dict[str, str]:
+_ESLINT_CONFIG_FILES = (
+    "eslint.config.js",
+    "eslint.config.mjs",
+    "eslint.config.cjs",
+    "eslint.config.ts",
+    "eslint.config.mts",
+    "eslint.config.cts",
+    ".eslintrc",
+    ".eslintrc.js",
+    ".eslintrc.cjs",
+    ".eslintrc.mjs",
+    ".eslintrc.json",
+    ".eslintrc.yaml",
+    ".eslintrc.yml",
+)
+
+
+def _package_json_data(root: Path) -> dict:
     pkg_file = root / "package.json"
     if not pkg_file.is_file():
         return {}
@@ -110,15 +127,35 @@ def _package_scripts(root: Path) -> dict[str, str]:
         data = json.loads(pkg_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    scripts = data.get("scripts") if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
+def _package_scripts(root: Path) -> dict[str, str]:
+    scripts = _package_json_data(root).get("scripts")
     return scripts if isinstance(scripts, dict) else {}
+
+
+def _has_eslint_setup(root: Path, pkg_data: dict) -> bool:
+    if any((root / cfg_name).is_file() for cfg_name in _ESLINT_CONFIG_FILES):
+        return True
+    for dep_key in ("dependencies", "devDependencies"):
+        deps = pkg_data.get(dep_key)
+        if isinstance(deps, dict) and "eslint" in deps:
+            return True
+    return False
 
 
 def _detect_js_checks(root: Path) -> dict[str, list[str]]:
     pm = _js_package_manager(root)
-    scripts = _package_scripts(root)
+    pkg_data = _package_json_data(root)
+    raw_scripts = pkg_data.get("scripts")
+    scripts = raw_scripts if isinstance(raw_scripts, dict) else {}
     checks: dict[str, list[str]] = {}
-    for check_name, script_name in (("lint", "lint"), ("typecheck", "typecheck"), ("tests", "test")):
+    if "lint" in scripts:
+        checks["lint"] = [pm, "run", "lint"]
+    elif _has_eslint_setup(root, pkg_data):
+        checks["lint"] = list(_JS_DEFAULTS["lint"])
+    for check_name, script_name in (("typecheck", "typecheck"), ("tests", "test")):
         if script_name in scripts:
             checks[check_name] = [pm, "run", script_name]
         else:
@@ -131,18 +168,25 @@ _COMPANION_SKIP_DIRS = frozenset(
 )
 
 
+def _iter_visible_subdirs(directory: Path) -> list[Path]:
+    try:
+        entries = sorted(directory.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return []
+    return [d for d in entries if not d.name.startswith(".") and d.name not in _COMPANION_SKIP_DIRS and d.is_dir()]
+
+
 def _find_manifest(root: Path, filename: str) -> str | None:
     if (root / filename).is_file():
         return ""
-    try:
-        children = sorted(root.iterdir(), key=lambda p: p.name)
-    except OSError:
-        return None
+    children = _iter_visible_subdirs(root)
     for child in children:
-        if child.name.startswith(".") or child.name in _COMPANION_SKIP_DIRS or not child.is_dir():
-            continue
         if (child / filename).is_file():
             return f"{child.name}/{filename}"
+    for child in children:
+        for grand in _iter_visible_subdirs(child):
+            if (grand / filename).is_file():
+                return f"{child.name}/{grand.name}/{filename}"
     return None
 
 
@@ -176,16 +220,15 @@ def detect_checks(root: Path, stack: Stack) -> dict[str, list[str]]:
     if stack == Stack.MIXED:
         py = _detect_python_checks(root)
         js = _detect_js_checks(root)
-        return _detect_companion_checks(
-            root,
-            {
-                "py_lint": py["lint"],
-                "py_tests": py["tests"],
-                "ts_lint": js["lint"],
-                "ts_typecheck": js["typecheck"],
-                "ts_tests": js["tests"],
-            },
-        )
+        mixed_checks: dict[str, list[str]] = {
+            "py_lint": py["lint"],
+            "py_tests": py["tests"],
+        }
+        if "lint" in js:
+            mixed_checks["ts_lint"] = js["lint"]
+        mixed_checks["ts_typecheck"] = js["typecheck"]
+        mixed_checks["ts_tests"] = js["tests"]
+        return _detect_companion_checks(root, mixed_checks)
     return _detect_generic_checks(root)
 
 
@@ -222,6 +265,7 @@ _PASS_SUMMARY_RE = re.compile(
     r"|All checks passed"
     r"|test result:\s*ok"
     r"|Test Files\s+\d+\s+passed"
+    r"|Ran \d+ tests? in \d"
     r"|^ok\s+\S+\s+\d"
     r")",
     re.IGNORECASE,
