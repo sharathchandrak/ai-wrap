@@ -2,20 +2,24 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
-## [Unreleased]
+## [1.4.1] — 2026-12-13
 
 ### Added
-- **Polyglot companion Tier 0 auto-detection (`src/aiorch/state/tier0.py`):** Detect root or 1-level nested `Cargo.toml` (`rust_check`, `rust_test` with `--manifest-path`) and root `go.mod` (`go_vet`, `go_test`) alongside `package.json` / Python stacks in `detect_checks()`.
+- **Setup refresh & non-destructive handoff flags (`PR #9`, `src/aiorch/cli.py`, `system/wizard.py`):** Added `ai-wrap setup --refresh-ide` (preserving custom model selections) and `ai-wrap handoff update --add-guardrail` / `--add-issue` (appending without overwriting existing entries).
+- **Polyglot companion Tier 0 auto-detection (`PR #12`, `src/aiorch/state/tier0.py`):** Detect root or 1-level nested `Cargo.toml` (`rust_check`, `rust_test` with `--manifest-path`) and root `go.mod` (`go_vet`, `go_test`) alongside `package.json` / Python stacks in `detect_checks()`.
 
 ### Fixed
-- **IDE shim exclude ordering (`src/aiorch/state/ide_sync.py`):** Register `.git/info/exclude` entries before rendering/writing IDE shims in `sync_ide_shims()` and `ensure_default_shims()` so `.clinerules/ai-wrap.md` does not capture untracked `?? .claude/` / `?? .cursor/` entries on first sync.
-- **Polyglot `repomap.py` ranking & multi-line Rust signatures (`src/aiorch/state/repomap.py`):** Join multi-line Rust `pub fn` signatures before clipping, and rank behavioral symbols (`class`, `function`, `fn`, `impl`, `trait`, `func`) ahead of type/struct declarations when capping per-file symbols in overview mode.
-- **Tiny-log compression footer overhead (`src/aiorch/compress/log_compressor.py`):** Skip writing capture files and footer links when `run_log_compression()` receives tiny logs (`<= 250` tokens and `<= 40` lines).
-- **Intra-cluster volatile failure folding & head/tail clipping (`src/aiorch/compress/skeleton.py`):** Fold runs of 3+ consecutive lines matching the same volatile-normalized template (`<TS>`, `<UUID>`, `<HEX>`, `<DUR>`) inside rendered clusters before clipping, and retain head+tail (preserving trailing assertions/stack traces) when clipping oversized single clusters.
-- **D9 warm-context freshness across `.ai-context/`-only commits (`src/aiorch/compress/filtering.py`, `hooks.py`, `state/warm_context.py`, `state/brief.py`):** Add pure-stdlib `warm_head_matches()` / `is_context_only_head_drift()` so committing `.ai-context/` updates no longer triggers false `[stale warm snapshot — verify lines]` warnings in `SessionStart`, `status`, or `build_handoff_prompt`.
-- **Windows Tier 0 `.cmd`/`.ps1` shim resolution (`src/aiorch/state/tier0.py`):** Resolve `argv[0]` via `shutil.which(argv[0]) or argv[0]` inside `run_check()` so `npm`, `npx`, `pnpm`, `yarn`, and `bun` checks execute cleanly on Windows instead of failing with `WinError 2`.
-- **`PreToolUse` shell guard `npx`/`pnpx`/`eslint` & watch-mode safety (`src/aiorch/hooks.py`):** Allowlist `npx`/`pnpx` (with `--no`/`--no-install` only, delegating to `tsc`/`vitest`/`jest`/`eslint`/`pyright`) and direct `eslint` (rejecting `--fix*`, `--init`, `--stdin`, `--print-config`, `--watch`), and bail out on `--watch`/`-w`/`--watchAll`/`--ui` in `npm`/`pnpm` runners so watch invocations never hang under `ai-wrap run`.
-- **`ai-wrap run` `npx`/`pnpx` collapse & Cargo pass summary priority (`src/aiorch/compress/shell_runner.py`):** Recognize `npx`/`pnpx` test runners in `_test_runner_label()` for noisy-pass collapse, and prefer non-zero `test result: ok` lines over Cargo's `Finished ... profile` stderr tail in `_extract_pass_summary_line()`.
+- **Windows Tier 0 `.cmd`/`.ps1` shim resolution (`PR #10`, `src/aiorch/state/tier0.py`):** Resolve `argv[0]` via `shutil.which(argv[0]) or argv[0]` inside `run_check()` so `npm`, `npx`, `pnpm`, `yarn`, and `bun` checks execute cleanly on Windows instead of failing with `WinError 2`.
+- **`PreToolUse` shell guard `npx`/`pnpx`/`eslint` & watch-mode safety (`PR #10`, `src/aiorch/hooks.py`):** Allowlist `npx`/`pnpx` (with `--no`/`--no-install` only, delegating to `tsc`/`vitest`/`jest`/`eslint`/`pyright`) and direct `eslint` (rejecting `--fix*`, `--init`, `--stdin`, `--print-config`, `--watch`), and bail out on `--watch`/`-w`/`--watchAll`/`--ui` in `npm`/`pnpm` runners so watch invocations never hang under `ai-wrap run`.
+- **`ai-wrap run` `npx`/`pnpx` collapse & Cargo pass summary priority (`PR #10`, `src/aiorch/compress/shell_runner.py`):** Recognize `npx`/`pnpx` test runners in `_test_runner_label()` for noisy-pass collapse, and prefer non-zero `test result: ok` lines over Cargo's `Finished ... profile` stderr tail in `_extract_pass_summary_line()`.
+- **Intra-cluster volatile failure folding & head/tail clipping (`PR #11`, `src/aiorch/compress/skeleton.py`):** Fold runs of 3+ consecutive failure lines matching the same volatile-normalized template (`<TS>`, `<UUID>`, `<HEX>`, `<DUR>`) inside rendered clusters before clipping, and retain head+tail (preserving trailing assertions/stack traces) when clipping oversized single clusters.
+- **D9 warm-context freshness across `.ai-context/`-only commits (`PR #11`, `src/aiorch/compress/filtering.py`, `hooks.py`, `state/warm_context.py`, `state/brief.py`):** Add pure-stdlib `warm_head_matches()` / `is_context_only_head_drift()` so committing `.ai-context/` updates no longer triggers false `[stale warm snapshot — verify lines]` warnings in `SessionStart`, `status`, or `build_handoff_prompt`.
+- **IDE shim exclude ordering (`PR #12`, `src/aiorch/state/ide_sync.py`):** Register `.git/info/exclude` entries before rendering/writing IDE shims in `sync_ide_shims()` and `ensure_default_shims()` so `.clinerules/ai-wrap.md` does not capture untracked `?? .claude/` / `?? .cursor/` entries on first sync.
+- **Polyglot `repomap.py` ranking & multi-line Rust signatures (`PR #12`, `src/aiorch/state/repomap.py`):** Join multi-line Rust `pub fn` signatures before clipping, and rank behavioral symbols (`class`, `function`, `fn`, `impl`, `trait`, `func`) ahead of type/struct declarations when capping per-file symbols in overview mode.
+- **Tiny-log compression footer overhead (`PR #12`, `src/aiorch/compress/log_compressor.py`):** Skip writing capture files and footer links when `run_log_compression()` receives tiny logs (`<= 250` tokens and `<= 40` lines).
+
+### Changed
+- **`1.4.1` release lockstep:** Bumped all 7 manifests + `uv.lock` and rebuilt `src/aiorch/mcp/assets/status_app.html` to `1.4.1`.
 
 ## [1.4.0] — 2026-12-13
 
