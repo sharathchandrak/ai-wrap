@@ -11,7 +11,8 @@
     "Honor D-0007: passive zero-token observability only; never scrape private IDE databases; offline tests only.",
     "Keep src/aiorch/hooks.py 100% pure-stdlib, fail-open (exit 0), and zero-SQLite-write.",
     "Keep main clean; develop all feature work in a separate git worktree, open a GitHub PR, and merge only after CI checks and review pass (never force-merge or push feature work directly to main).",
-    "Every PR must update relevant docs, architecture/design diagrams, and .ai-context/HANDOFF.md + SESSION_STATE.json alongside code changes."
+    "Every PR must update relevant docs, architecture/design diagrams, and .ai-context/HANDOFF.md + SESSION_STATE.json alongside code changes.",
+    "Tests run host-isolated: conftest scrubs GIT_*/AI_WRAP_*/*_API_KEY, private HOME and git config, chdir to tmp_path; use user_home to write under ~."
   ],
   "completed_steps": [
     {
@@ -113,6 +114,18 @@
     {
       "description": "fix(tier0,cli): credit compress_on_fail telemetry under tier0 and add init stack aliases (#18)",
       "commit": "6dc9be2"
+    },
+    {
+      "description": "chore: release v1.4.3 — tier0 telemetry attribution, init stack aliases & handoff refresh (#19)",
+      "commit": "05000f6"
+    },
+    {
+      "description": "test: check that the suite is isolated from the host environment",
+      "commit": "317f77c"
+    },
+    {
+      "description": "test: isolate git config, home and working directory in conftest",
+      "commit": "7f44d0e"
     }
   ],
   "active_working_set": [],
@@ -120,9 +133,24 @@
   "next_action": "Plan v1.5.0 (Cycle 10) or monitor v1.4.3 release feedback.",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "release/v1.4.3",
-  "head_sha": "6dc9be267f6912068f4acbec2bb492eb9c158c94",
+  "branch": "fix/test-git-isolation",
+  "head_sha": "7f44d0e110e07153dfc22b69d82cacf3bf9eee6e",
   "recent_commits": [
+    {
+      "sha": "7f44d0e",
+      "subject": "test: isolate git config, home and working directory in conftest",
+      "date": "2026-12-18"
+    },
+    {
+      "sha": "317f77c",
+      "subject": "test: check that the suite is isolated from the host environment",
+      "date": "2026-12-18"
+    },
+    {
+      "sha": "05000f6",
+      "subject": "chore: release v1.4.3 — tier0 telemetry attribution, init stack aliases & handoff refresh (#19)",
+      "date": "2026-12-13"
+    },
     {
       "sha": "6dc9be2",
       "subject": "fix(tier0,cli): credit compress_on_fail telemetry under tier0 and add init stack aliases (#18)",
@@ -131,21 +159,6 @@
     {
       "sha": "9a1663c",
       "subject": "chore: release v1.4.2 — Cycle 9 monorepo, warm-context & proxy failover fixes (#17)",
-      "date": "2026-12-13"
-    },
-    {
-      "sha": "83cb02a",
-      "subject": "feat(cli,usage): clarify disabled-embeddings cache output and add usage --include-local (#16)",
-      "date": "2026-12-13"
-    },
-    {
-      "sha": "3f8b3bb",
-      "subject": "fix(warm-context,proxy): track clean-tree watched_files staleness and enable @cloud failover (#15)",
-      "date": "2026-12-13"
-    },
-    {
-      "sha": "2f3670a",
-      "subject": "fix(monorepo,hooks,shell): support depth-2 monorepo detection, workspace PreToolUse flags, and unittest pass summaries (#14)",
       "date": "2026-12-13"
     }
   ],
@@ -160,48 +173,8 @@
     },
     {
       "status": " M",
-      "path": "docs/ROADMAP.md"
-    },
-    {
-      "status": " M",
-      "path": "extensions/vscode/package.json"
-    },
-    {
-      "status": " M",
-      "path": "plugins/antigravity/plugin.json"
-    },
-    {
-      "status": " M",
-      "path": "pyproject.toml"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/__init__.py"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/mcp/assets/status_app.html"
-    },
-    {
-      "status": " M",
-      "path": "src/aiorch/plugins/antigravity/plugin.json"
-    },
-    {
-      "status": " M",
-      "path": "tests/test_packaging.py"
-    },
-    {
-      "status": " M",
-      "path": "ui/mcp-app/package.json"
-    },
-    {
-      "status": " M",
-      "path": "ui/mcp-app/src/app.ts"
-    },
-    {
-      "status": " M",
-      "path": "uv.lock"
+      "path": "CONTRIBUTING.md"
     }
   ],
-  "updated_at": "2026-12-13T11:08:04.481614Z"
+  "updated_at": "2026-12-17T20:53:27.574773Z"
 }

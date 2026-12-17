@@ -172,7 +172,7 @@ Implementation status: **Phase A3 (Spine A complete)** (`docs/designs/phase-a3-o
 ## Conventions
 
 - **Python `>= 3.12`** with `from __future__ import annotations`, Ruff (`E,F,I,UP,B,C90`, line-length `120`), and PEP 561 `py.typed`.
-- **Offline tests only:** `tests/` never hits network, Ollama, or real `~/.ai-wrap/` (`isolated_global_home` + `httpx.MockTransport`).
+- **Offline, host-isolated tests:** `tests/` never hits the network, Ollama, or real `~/.ai-wrap/`. HTTP goes through `httpx.MockTransport` (a convention; there is no socket guard). `tests/conftest.py` gives every test a private cwd, home directory and git config and drops inherited `GIT_*`, `AI_WRAP_*` and `*_API_KEY` variables (`isolated_host_environment`, `isolated_global_home`; `user_home` for tests that write under `~`).
 - **Windows-first safety:** Always close `NamedTemporaryFile` before `os.replace`, write git hooks with `newline="\n"`, and force UTF-8/`\n` on stdio frames.
 
 ## Deterministic Checks (Zero-Token Local Verification)
