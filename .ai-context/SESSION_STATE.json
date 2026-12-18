@@ -150,6 +150,18 @@
     {
       "description": "docs: describe IDE hook ownership and backups (D-0019)",
       "commit": "ca49a38"
+    },
+    {
+      "description": "test(setup): cover broken configs, lone surrogates, backup names and exact hook command shapes",
+      "commit": "a3f615a"
+    },
+    {
+      "description": "fix(setup): stop IDE refresh on an unreadable global config and recognise only ai-wrap's own hook commands",
+      "commit": "782d7fb"
+    },
+    {
+      "description": "docs: describe the recognised hook commands, backup naming and the unreadable-config rule (D-0019)",
+      "commit": "244c717"
     }
   ],
   "active_working_set": [],
@@ -158,34 +170,34 @@
   "active_provider": "local",
   "ai_brief": "",
   "branch": "fix/ide-hook-ownership",
-  "head_sha": "ca49a38f611c9bb56cf50a8c49c104d059b01de5",
+  "head_sha": "244c717bb4305f9d065a498ad068636543c79e64",
   "recent_commits": [
+    {
+      "sha": "244c717",
+      "subject": "docs: describe the recognised hook commands, backup naming and the unreadable-config rule (D-0019)",
+      "date": "2026-12-18"
+    },
+    {
+      "sha": "782d7fb",
+      "subject": "fix(setup): stop IDE refresh on an unreadable global config and recognise only ai-wrap's own hook commands",
+      "date": "2026-12-18"
+    },
+    {
+      "sha": "a3f615a",
+      "subject": "test(setup): cover broken configs, lone surrogates, backup names and exact hook command shapes",
+      "date": "2026-12-18"
+    },
+    {
+      "sha": "e255367",
+      "subject": "chore(context): refresh handoff",
+      "date": "2026-12-18"
+    },
     {
       "sha": "ca49a38",
       "subject": "docs: describe IDE hook ownership and backups (D-0019)",
       "date": "2026-12-18"
-    },
-    {
-      "sha": "9c17411",
-      "subject": "fix(setup): limit refresh and the shell-guard toggle to wired IDEs; report unreadable configs",
-      "date": "2026-12-18"
-    },
-    {
-      "sha": "39e5041",
-      "subject": "fix(setup): update ai-wrap hook handlers in place and keep the first backup",
-      "date": "2026-12-18"
-    },
-    {
-      "sha": "d156ea5",
-      "subject": "test(setup): cover IDE hook ownership, backups and refresh scope",
-      "date": "2026-12-18"
-    },
-    {
-      "sha": "54b859d",
-      "subject": "test: isolate the suite from the host git config, home and working directory (#20)",
-      "date": "2026-12-18"
     }
   ],
   "working_tree_changes": [],
-  "updated_at": "2026-12-18T06:44:29.821126Z"
+  "updated_at": "2026-12-18T17:59:20.780027Z"
 }
