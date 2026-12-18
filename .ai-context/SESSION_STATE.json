@@ -130,6 +130,26 @@
     {
       "description": "docs: describe test-suite isolation",
       "commit": "e3a626d"
+    },
+    {
+      "description": "test: isolate the suite from the host git config, home and working directory (#20)",
+      "commit": "54b859d"
+    },
+    {
+      "description": "test(state): cover concurrent handoff writers and commit recording",
+      "commit": "ac23290"
+    },
+    {
+      "description": "fix(state): add update_state and refresh follow-ups after the lock",
+      "commit": "6fe533b"
+    },
+    {
+      "description": "fix(handoff): route handoff writers through update_state",
+      "commit": "84b188a"
+    },
+    {
+      "description": "docs: document update_state and commit recording (D-0020)",
+      "commit": "01307de"
     }
   ],
   "active_working_set": [],
@@ -137,40 +157,35 @@
   "next_action": "Plan v1.5.0 (Cycle 10) or monitor v1.4.3 release feedback.",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "fix/test-git-isolation",
-  "head_sha": "e3a626dc999e9b17d9b33a4f8add5257696f9504",
+  "branch": "fix/state-update-lock",
+  "head_sha": "01307dee421a335a1fd264b4d0a6c0b0ba72ddce",
   "recent_commits": [
     {
-      "sha": "e3a626d",
-      "subject": "docs: describe test-suite isolation",
+      "sha": "01307de",
+      "subject": "docs: document update_state and commit recording (D-0020)",
       "date": "2026-12-18"
     },
     {
-      "sha": "7f44d0e",
-      "subject": "test: isolate git config, home and working directory in conftest",
+      "sha": "84b188a",
+      "subject": "fix(handoff): route handoff writers through update_state",
       "date": "2026-12-18"
     },
     {
-      "sha": "317f77c",
-      "subject": "test: check that the suite is isolated from the host environment",
+      "sha": "6fe533b",
+      "subject": "fix(state): add update_state and refresh follow-ups after the lock",
       "date": "2026-12-18"
     },
     {
-      "sha": "05000f6",
-      "subject": "chore: release v1.4.3 — tier0 telemetry attribution, init stack aliases & handoff refresh (#19)",
-      "date": "2026-12-13"
+      "sha": "ac23290",
+      "subject": "test(state): cover concurrent handoff writers and commit recording",
+      "date": "2026-12-18"
     },
     {
-      "sha": "6dc9be2",
-      "subject": "fix(tier0,cli): credit compress_on_fail telemetry under tier0 and add init stack aliases (#18)",
-      "date": "2026-12-13"
+      "sha": "54b859d",
+      "subject": "test: isolate the suite from the host git config, home and working directory (#20)",
+      "date": "2026-12-18"
     }
   ],
-  "working_tree_changes": [
-    {
-      "status": " M",
-      "path": "tests/test_mcp_server.py"
-    }
-  ],
-  "updated_at": "2026-12-18T01:40:58.452905Z"
+  "working_tree_changes": [],
+  "updated_at": "2026-12-18T06:43:27.025780Z"
 }
