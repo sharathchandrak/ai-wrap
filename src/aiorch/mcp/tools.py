@@ -7,7 +7,6 @@ import json
 import os
 import re
 import threading
-from datetime import UTC, datetime
 from pathlib import Path
 
 from aiorch.cache.semantic import DEFAULT_CACHE_THRESHOLD, lookup_qa, store_qa
@@ -15,10 +14,10 @@ from aiorch.compress.diff_compressor import run_diff_compression
 from aiorch.compress.filtering import normalize_related_files
 from aiorch.compress.log_compressor import run_log_compression
 from aiorch.compress.service import render_compression_output
-from aiorch.config import VALID_PRESETS, atomic_write_text, set_global_preset
+from aiorch.config import VALID_PRESETS, set_global_preset
 from aiorch.mcp.server import McpServer, PromptDef, ResourceDef, ToolDef, ToolResult
 from aiorch.state import gitinfo
-from aiorch.state.archive import next_decision_id
+from aiorch.state.archive import append_decision
 from aiorch.state.brief import build_handoff_prompt
 from aiorch.state.context_budget import DEFAULT_CONTEXT_WINDOW, analyze_context_budget
 from aiorch.state.ide_sync import SHIM_TARGETS, clean_ide_shims, ensure_default_shims, sync_ide_shims
@@ -174,24 +173,11 @@ def _record_decision(root: Path, args: dict) -> str:
     consequences = _escape_headings(args.get("consequences", ""))
     status = _collapse_line(args.get("status", "accepted")) or "accepted"
 
-    path = ctx / DECISIONS_FILE
     with _DECISION_LOCK:
-        text = path.read_text(encoding="utf-8") if path.exists() else f"# Decisions — {root.name}\n"
-        next_id = next_decision_id(ctx)
-        lines = [
-            f"## D-{next_id:04d} — {title}",
-            "",
-            f"- Date: {datetime.now(UTC):%Y-%m-%d}",
-            f"- Status: {status}",
-            f"- Decision: {decision}",
-            f"- Rationale: {rationale}",
-        ]
-        if consequences:
-            lines.append(f"- Consequences: {consequences}")
-        entry = "\n".join(lines) + "\n"
-        separator = "\n\n" if text.rstrip() else ""
-        atomic_write_text(path, text.rstrip() + separator + entry)
-    return json.dumps({"recorded": f"D-{next_id:04d}", "file": str(path)})
+        recorded, path = append_decision(
+            root, title=title, decision=decision, rationale=rationale, consequences=consequences, status=status
+        )
+    return json.dumps({"recorded": recorded, "file": str(path)})
 
 
 def _compress_diff(root: Path, args: dict) -> str:
@@ -489,7 +475,8 @@ def build_server(root: Path) -> McpServer:
         ),
         "get_decisions": ToolDef(
             "get_decisions",
-            "Read DECISIONS.md (append-only architectural decision log).",
+            "Read DECISIONS.md (architectural decision log; `ai-wrap context archive` moves old entries to "
+            ".ai-context/archive/).",
             _with_path_schema(_EMPTY_SCHEMA),
             lambda args: _text_file(_tool_root(root, args), DECISIONS_FILE),
             annotations=_READONLY_ANNOTATIONS,

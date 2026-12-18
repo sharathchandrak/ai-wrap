@@ -111,6 +111,15 @@ def _render_context_report(rep: dict) -> None:
         console.print(f"[yellow]WARN:[/yellow] {rich_escape(warn)}")
 
 
+def _printable(text: str) -> str:
+    """`text`, with the arrow spelled `->` when the terminal's encoding cannot show it."""
+    try:
+        text.encode(getattr(sys.stdout, "encoding", None) or "utf-8")
+    except (UnicodeEncodeError, LookupError):
+        return text.replace("\u2192", "->")
+    return text
+
+
 def _render_context_archive(rep: dict) -> None:
     prefix = "[DRY RUN] " if rep.get("dry_run") else ""
     d_res = rep.get("decisions")
@@ -121,6 +130,10 @@ def _render_context_archive(rep: dict) -> None:
             f"{d_res['before_tokens']:,} -> {d_res['after_tokens']:,} tok "
             f"(saved {d_res['tokens_saved']:,} tok) -> {rich_escape(d_res['archive_path'])}"
         )
+        if d_res.get("duplicates_merged"):
+            console.print(f"{prefix}Merged {d_res['duplicates_merged']} identical duplicate(s)")
+        if d_res.get("renumbered"):
+            console.print(f"{prefix}Renumbered: {_printable(', '.join(d_res['renumbered']))}")
     if s_res is not None:
         console.print(
             f"{prefix}[bold]Completed Steps:[/bold] archived {s_res['archived_count']} (kept {s_res['kept_count']}) | "
@@ -244,6 +257,11 @@ def context_archive_cmd(
     decisions_only: bool = typer.Option(False, "--decisions-only", help="Only archive DECISIONS.md entries."),
     steps_only: bool = typer.Option(False, "--steps-only", help="Only archive completed steps."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview archive counts and savings without writing."),
+    renumber: bool = typer.Option(
+        False,
+        "--renumber",
+        help="Give entries that share an ID with a different entry the next free ID instead of stopping.",
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON archive summary."),
 ) -> None:
     """Archive old DECISIONS.md entries and completed steps into `.ai-context/archive/`."""
@@ -258,6 +276,7 @@ def context_archive_cmd(
             include_decisions=not steps_only,
             include_steps=not decisions_only,
             dry_run=dry_run,
+            renumber=renumber,
         )
     except (StateError, ValueError) as exc:
         console.print(f"[red]{exc}[/red]")
