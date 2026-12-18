@@ -150,6 +150,18 @@
     {
       "description": "docs: document update_state and commit recording (D-0020)",
       "commit": "01307de"
+    },
+    {
+      "description": "test(state): cover the write check, the save marker and commit recording after init",
+      "commit": "49490bc"
+    },
+    {
+      "description": "fix(state): redo handoff updates when the file changed meanwhile and record commits made after init",
+      "commit": "3de168d"
+    },
+    {
+      "description": "docs: describe the handoff write check, save marker and commit list cap (D-0020)",
+      "commit": "8cf0e78"
     }
   ],
   "active_working_set": [],
@@ -158,34 +170,34 @@
   "active_provider": "local",
   "ai_brief": "",
   "branch": "fix/state-update-lock",
-  "head_sha": "01307dee421a335a1fd264b4d0a6c0b0ba72ddce",
+  "head_sha": "8cf0e782c36e519fe6e1919ac46d9eb6ffa8f6bf",
   "recent_commits": [
+    {
+      "sha": "8cf0e78",
+      "subject": "docs: describe the handoff write check, save marker and commit list cap (D-0020)",
+      "date": "2026-12-18"
+    },
+    {
+      "sha": "3de168d",
+      "subject": "fix(state): redo handoff updates when the file changed meanwhile and record commits made after init",
+      "date": "2026-12-18"
+    },
+    {
+      "sha": "49490bc",
+      "subject": "test(state): cover the write check, the save marker and commit recording after init",
+      "date": "2026-12-18"
+    },
+    {
+      "sha": "259a657",
+      "subject": "chore(context): refresh handoff",
+      "date": "2026-12-18"
+    },
     {
       "sha": "01307de",
       "subject": "docs: document update_state and commit recording (D-0020)",
       "date": "2026-12-18"
-    },
-    {
-      "sha": "84b188a",
-      "subject": "fix(handoff): route handoff writers through update_state",
-      "date": "2026-12-18"
-    },
-    {
-      "sha": "6fe533b",
-      "subject": "fix(state): add update_state and refresh follow-ups after the lock",
-      "date": "2026-12-18"
-    },
-    {
-      "sha": "ac23290",
-      "subject": "test(state): cover concurrent handoff writers and commit recording",
-      "date": "2026-12-18"
-    },
-    {
-      "sha": "54b859d",
-      "subject": "test: isolate the suite from the host git config, home and working directory (#20)",
-      "date": "2026-12-18"
     }
   ],
   "working_tree_changes": [],
-  "updated_at": "2026-12-18T06:43:27.025780Z"
+  "updated_at": "2026-12-18T16:54:32.633548Z"
 }
