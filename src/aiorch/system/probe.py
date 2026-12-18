@@ -16,6 +16,7 @@ from pathlib import Path
 
 from aiorch.compress.ollama_client import OllamaClient, OllamaError, canonical_ollama_tag
 from aiorch.config import (
+    ConfigError,
     GlobalConfig,
     load_credentials,
     load_global_config,
@@ -519,6 +520,14 @@ def _probe_local_runtime(
     return ollama_status, lr
 
 
+def _config_or_default() -> GlobalConfig:
+    """The global config, or the defaults when the file cannot be used (`doctor` reports it separately)."""
+    try:
+        return load_global_config()
+    except ConfigError:
+        return GlobalConfig()
+
+
 def probe_machine(
     root: Path,
     *,
@@ -539,7 +548,7 @@ def probe_machine(
     run = runner or _default_run
     find_bin = which or shutil.which
     env_map = env if env is not None else os.environ
-    active_cfg = cfg or load_global_config()
+    active_cfg = cfg if cfg is not None else _config_or_default()
 
     ram_gb = detect_ram_gb(system=sys_name, runner=run)
     gpus = detect_gpus(system=sys_name, arch=arch_name, ram_gb=ram_gb, runner=run, which=find_bin)

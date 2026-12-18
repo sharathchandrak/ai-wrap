@@ -580,7 +580,7 @@ def test_wire_antigravity_and_claude_shell_guard_pre_tool_use(tmp_path: Path) ->
 def test_setup_shell_guard_standalone_and_upgrade_preservation(git_repo: Path, tmp_path: Path, monkeypatch) -> None:
     from aiorch.state.ide_sync import sync_ide_shims
     from aiorch.state.store import init_context
-    from aiorch.system.ide_wire import resolve_hook_command
+    from aiorch.system.ide_wire import resolve_hook_command, wire_antigravity_plugin, wire_claude_hooks
     from aiorch.system.probe import DetectedIde
 
     home = tmp_path / "home"
@@ -589,6 +589,8 @@ def test_setup_shell_guard_standalone_and_upgrade_preservation(git_repo: Path, t
     user_pre_tool = {"matcher": "Edit", "hooks": [{"type": "command", "command": "echo keep-edit-hook"}]}
     claude_settings = home / ".claude" / "settings.json"
     claude_settings.write_text(json.dumps({"hooks": {"PreToolUse": [user_pre_tool]}}), encoding="utf-8")
+    wire_claude_hooks(claude_settings)
+    wire_antigravity_plugin(home / ".gemini" / "config" / "plugins")
     monkeypatch.setattr(Path, "home", classmethod(lambda _cls: home))
 
     def fail_probe(*_args, **_kwargs):
@@ -597,11 +599,12 @@ def test_setup_shell_guard_standalone_and_upgrade_preservation(git_repo: Path, t
     monkeypatch.setattr("aiorch.cli.probe_machine", fail_probe)
     monkeypatch.setattr("aiorch.system.wizard.probe_machine", fail_probe)
 
+    agy_hooks = home / ".gemini" / "config" / "plugins" / "ai-wrap" / "hooks.json"
+    agy_before, claude_before = agy_hooks.read_bytes(), claude_settings.read_bytes()
     dry = runner.invoke(app, ["setup", "--shell-guard", "--dry-run"])
     assert dry.exit_code == 0, dry.output
     assert load_global_config().setup.shell_guard is False
-    agy_hooks = home / ".gemini" / "config" / "plugins" / "ai-wrap" / "hooks.json"
-    assert not agy_hooks.exists()
+    assert agy_hooks.read_bytes() == agy_before and claude_settings.read_bytes() == claude_before
 
     enabled = runner.invoke(app, ["setup", "--shell-guard"])
     assert enabled.exit_code == 0, enabled.output
