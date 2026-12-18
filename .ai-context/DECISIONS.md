@@ -103,3 +103,11 @@ Full history: `.ai-context/archive/DECISIONS-archive.md`.
 - Decision: Archive older `DECISIONS.md` entries and `completed_steps` via `ai-wrap context archive` (`state/archive.py`) into `.ai-context/archive/` while scanning both active and archived decisions in `next_decision_id()`. Package Homebrew (`Formula/ai-wrap.rb`) and WinGet `1.10.0` (`sharathchandrak.ai-wrap`) from PyInstaller `--onedir` standalone core bundles (`windows-x64`, `macos-arm64`, `linux-x64`) built in `release.yml` via `scripts/build_binary.py` and `scripts/gen_manifests.py`, with frozen-binary guards in `ide_wire.py`/`hooks.py` and optional `HOMEBREW_TAP_TOKEN` tap sync.
 - Rationale: Keeps long-lived `.ai-context/` green without losing history and lets Homebrew/WinGet users install zero-dependency standalone binaries without bundling FastAPI/uvicorn into core.
 - Consequences: Every PR must update relevant docs, architecture/design diagrams, and `.ai-context/` handoff state alongside code changes; standalone bundles carry core (`state`, `compress`, `mcp`) while `[proxy]` stays on `uv tool install "ai-wrap[proxy]"`.
+
+## D-0019 — Hook ownership and timestamped backups
+
+- Date: 2026-12-18
+- Status: accepted
+- Decision: ai-wrap changes only its own handlers in IDE hook configs. `ide_wire.is_ai_wrap_handler()` recognises them by the command's first word: the `ai-wrap` executable followed by `hook-event`, a Python interpreter running `-m aiorch.hooks` after any interpreter options, or `uv run ai-wrap hook-event`. Updates replace ai-wrap's handler in place, drop extra copies, and remove only groups this change emptied. Unchanged configs are not rewritten. The first change keeps an exact `<file>.ai-wrap.bak` that is never replaced; later changes add `<file>.ai-wrap.<UTC time>.bak` (newest three kept). `--refresh-ide` and `--shell-guard` change only IDEs ai-wrap already wired.
+- Rationale: Hook groups are shared with the user and other tools; replacing whole groups and overwriting one backup lost user entries.
+- Consequences: A handler the user wraps (`env X=1 ai-wrap …`) counts as the user's. New IDEs are wired with `ai-wrap setup`. No marker field is added to IDE JSON, so hosts that validate their schema are unaffected.
