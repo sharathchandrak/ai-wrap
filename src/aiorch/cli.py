@@ -323,6 +323,7 @@ def handoff_update(
     overlaps: list[str] = []
 
     def apply_fields(state: SessionState) -> None:
+        overlaps.clear()  # this can run again on a newer state
         overlaps.extend(_changed_meanwhile(read, state, replaced))
         if new_objective is not None:
             state.current_objective = new_objective

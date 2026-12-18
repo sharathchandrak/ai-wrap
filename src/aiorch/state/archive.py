@@ -258,17 +258,24 @@ def archive_completed_steps(
         return _plan_steps_archive(state, archive_file, keep, dry_run=True)[2]
 
     report: dict = {}
+    planned: dict[str, str] = {}
 
     def archive_oldest(current: SessionState) -> None:
-        # Split the state as saved now (under the state lock), not the copy read above.
+        # Split the state as saved now (under the state lock), not the copy read above. This can run again when the
+        # state file changed before it was written, so it only plans; the archive file is written by `write_archive`.
         archive_text, to_keep, plan = _plan_steps_archive(current, archive_file, keep, dry_run=False)
-        if plan["archived_count"]:
-            archive_file.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_text(archive_file, archive_text)
+        planned["text"] = archive_text if plan["archived_count"] else ""
         current.completed_steps = to_keep
+        report.clear()
         report.update(plan)
 
-    update_state(root, archive_oldest, refresh_git=False, trigger="archive")
+    def write_archive(_state: SessionState) -> None:
+        # Archive first, then the state: a crash in between leaves a duplicate archive line, never a lost step.
+        if planned["text"]:
+            archive_file.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(archive_file, planned["text"])
+
+    update_state(root, archive_oldest, refresh_git=False, trigger="archive", before_write=write_archive)
     return report
 
 

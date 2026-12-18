@@ -20,7 +20,7 @@ from aiorch.state.archive import DEFAULT_KEEP_DECISIONS, DEFAULT_KEEP_STEPS, arc
 from aiorch.state.brief import build_handoff_prompt
 from aiorch.state.context_budget import DEFAULT_CONTEXT_WINDOW, analyze_context_budget
 from aiorch.state.ide_sync import ensure_default_shims
-from aiorch.state.store import StateError, context_dir, update_state
+from aiorch.state.store import StateError, context_dir, shim_lock, update_state
 from aiorch.system.clipboard import copy_to_clipboard
 from aiorch.system.models import probe_local_models, switch_profile_models
 from aiorch.telemetry.db import clear_cooldown, list_active_cooldowns, set_cooldown
@@ -419,8 +419,9 @@ def _sync_for_resume(resolved: Path, *, distill: bool, warnings: list[str], as_j
         update_state(resolved, None, trigger="resume")
         if distill:
             _maybe_distill_diff(resolved, warnings, as_json=as_json)
-        return ensure_default_shims(resolved)
-    except StateError as exc:
+        with shim_lock(resolved):
+            return ensure_default_shims(resolved)
+    except (StateError, TimeoutError) as exc:
         warnings.append(str(exc))
         return []
 

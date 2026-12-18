@@ -31,6 +31,7 @@ from aiorch.state.store import (
     context_dir,
     handoff_path,
     load_state,
+    shim_lock,
     update_state,
 )
 from aiorch.state.tier0 import available_checks, run_check
@@ -127,10 +128,10 @@ def _apply_working_set(state, args: dict, changed: list[str]) -> None:
 def _apply_handoff_fields(state, args: dict) -> list[str]:
     """Set the fields given in `args` on `state`; returns their names."""
     changed: list[str] = []
-    if "objective" in args:
+    if args.get("objective") is not None:
         state.current_objective = str(args["objective"])
         changed.append("current_objective")
-    if "next_action" in args:
+    if args.get("next_action") is not None:
         state.next_action = str(args["next_action"])
         changed.append("next_action")
     _apply_list_fields(state, args, changed)
@@ -390,7 +391,8 @@ def _app_prepare_resume(root: Path, args: dict) -> ToolResult:
     refreshed_shims: list[str] = []
     if context_dir(root).is_dir():
         update_state(root, None, trigger="resume")
-        refreshed_shims = ensure_default_shims(root)
+        with shim_lock(root):
+            refreshed_shims = ensure_default_shims(root)
 
     brief = build_handoff_prompt(root, include_warm=True)
     report = status_report(root)
