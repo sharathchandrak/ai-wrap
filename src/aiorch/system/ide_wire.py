@@ -1,11 +1,15 @@
-"""Shared MCP server command resolver + safe per-IDE config merging (D5-safe)."""
+"""Shared MCP server command resolver + per-IDE config merging that changes only ai-wrap's own entries (D5-safe)."""
 
 from __future__ import annotations
 
+import copy
 import importlib.resources
 import json
+import re
+import shlex
 import shutil
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import aiorch
@@ -47,6 +51,213 @@ def build_mcp_entry(root: Path, *, include_type: bool = True, include_path: bool
     return entry
 
 
+_CLI_NAME = re.compile(r"ai-wrap", re.IGNORECASE)
+_PYTHON_NAME = re.compile(r"python(?:w)?(?:\d+(?:\.\d+)*)?t?|py", re.IGNORECASE)
+_LAUNCHER_NAME = re.compile(r"uvx?", re.IGNORECASE)
+_HOOK_MODULE = "aiorch.hooks"
+_VALUE_LONG_OPTIONS = frozenset({"--check-hash-based-pycs"})
+
+
+def _program_and_words(command: str) -> tuple[str, list[str]] | None:
+    """Split a hook command line into its program (unquoted) and the remaining words."""
+    text = command.strip()
+    if text.startswith("& "):  # PowerShell call operator
+        text = text[2:].lstrip()
+    if not text:
+        return None
+    if text[0] == '"':
+        end = text.find('"', 1)
+        return (text[1:end], text[end + 1 :].split()) if end > 1 else None
+    if text[0] == "'":
+        lexer = shlex.shlex(text, posix=True)
+        lexer.whitespace_split = True
+        try:
+            words = list(lexer)
+        except ValueError:
+            return None
+        return (words[0], words[1:]) if words else None
+    words = text.split()
+    return words[0], words[1:]
+
+
+def _base_name(program: str) -> str:
+    name = re.split(r"[\\/]", program)[-1]
+    return name[:-4] if name.lower().endswith(".exe") else name
+
+
+def _module_words(words: list[str]) -> list[str] | None:
+    """Words from the module name on, when interpreter options end in `-m`; None otherwise."""
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if word in _VALUE_LONG_OPTIONS:
+            i += 2
+            continue
+        if word.startswith("--"):
+            i += 1
+            continue
+        if not word.startswith("-") or word == "-":
+            return None
+        for pos in range(1, len(word)):
+            letter = word[pos]
+            if letter == "m":
+                attached = word[pos + 1 :]
+                return [attached, *words[i + 1 :]] if attached else words[i + 1 :]
+            if letter == "c":
+                return None
+            if letter in "XW":  # option with a value: attached, or the next word
+                if pos == len(word) - 1:
+                    i += 1
+                break
+        i += 1
+    return None
+
+
+def is_ai_wrap_handler(command: object) -> bool:
+    """True when a hook command line runs ai-wrap's own hook entry point.
+
+    Decided from the command's first word, so another tool's `hook-event` command or a user's wrapper script is never
+    mistaken for ai-wrap's: a missed handler only adds a duplicate, a wrong match would remove someone else's entry.
+    """
+    if not isinstance(command, str):
+        return False
+    split = _program_and_words(command)
+    if split is None:
+        return False
+    program, words = split
+    name = _base_name(program)
+    if _CLI_NAME.fullmatch(name):
+        return words[:1] == ["hook-event"]
+    if _PYTHON_NAME.fullmatch(name):
+        tail = _module_words(words)
+        return bool(tail) and (tail[0] == _HOOK_MODULE or tail[:2] == ["aiorch.entrypoint", "hook-event"])
+    if _LAUNCHER_NAME.fullmatch(name):
+        if name.lower() == "uv":
+            if "run" not in words:
+                return False
+            words = words[words.index("run") + 1 :]
+        while words and words[0].startswith("-"):
+            words = words[1:]
+        return len(words) >= 2 and _CLI_NAME.fullmatch(_base_name(words[0])) is not None and words[1] == "hook-event"
+    return False
+
+
+_BOM = b"\xef\xbb\xbf"
+_STAMP_FORMAT = "%Y%m%dT%H%M%S%f"
+_KEEP_TIMESTAMPED_BACKUPS = 3
+_MAX_INDENT = 8
+
+
+def _load_json_config(path: Path) -> tuple[dict, bytes | None]:
+    """Read an IDE JSON object. A missing file gives ({}, None); an empty file counts as an empty object."""
+    if not path.exists():
+        return {}, None
+    raw = path.read_bytes()
+    body = raw[len(_BOM) :] if raw.startswith(_BOM) else raw
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"Left {path} unchanged: it is not UTF-8 text. Save it as UTF-8 and run the command again."
+        ) from exc
+    if not text.strip():
+        return {}, raw
+    try:
+        loaded = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"Left {path} unchanged: it is not plain JSON ({exc.msg}, line {exc.lineno}). "
+            "Remove comments or trailing commas, or add the ai-wrap entry by hand (`ai-wrap mcp config` prints it)."
+        ) from exc
+    if not isinstance(loaded, dict):
+        raise ValueError(f"Left {path} unchanged: expected a JSON object at the top level.")
+    return loaded, raw
+
+
+def _detect_indent(text: str) -> int | str:
+    match = re.search(r'^([ \t]+)"', text, re.MULTILINE)
+    if match is None:
+        return 2
+    lead = match.group(1)
+    return "\t" if "\t" in lead else min(len(lead), _MAX_INDENT)
+
+
+def _render_like(original: bytes | None, data: dict) -> str:
+    """Serialize `data` with the indent and line endings of the file it replaces (the BOM is not written)."""
+    previous = original.decode("utf-8", errors="replace") if original else ""
+    text = json.dumps(data, indent=_detect_indent(previous), ensure_ascii=False) + "\n"
+    return text.replace("\n", "\r\n") if b"\r\n" in (original or b"") else text
+
+
+def _backup_sibling(path: Path, suffix: str) -> Path:
+    return path.with_name(f"{path.name}.ai-wrap{suffix}")
+
+
+def _prune_timestamped_backups(path: Path) -> None:
+    pattern = re.compile(rf"^{re.escape(path.name)}\.ai-wrap\.(\d{{8}}T\d{{12}}Z)(?:-(\d+))?\.bak$")
+    found: list[tuple[tuple[str, int], Path]] = []
+    for sibling in path.parent.iterdir():
+        match = pattern.match(sibling.name)
+        if match:
+            found.append(((match.group(1), int(match.group(2) or 1)), sibling))
+    found.sort(key=lambda item: item[0])
+    for _key, stale in found[:-_KEEP_TIMESTAMPED_BACKUPS]:
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+
+
+def backup_once(path: Path, raw: bytes) -> Path:
+    """Keep an exact copy of `raw` before `path` changes.
+
+    The first copy is `<name>.ai-wrap.bak` and is never replaced. Later copies are `<name>.ai-wrap.<UTC time>.bak`,
+    and only the newest three of those are kept.
+    """
+    text = raw.decode("utf-8")  # byte-exact for valid UTF-8, BOM and CRLF included
+    first = _backup_sibling(path, ".bak")
+    if not first.exists():
+        atomic_write_text(first, text)
+        return first
+    stamp = datetime.now(UTC).strftime(_STAMP_FORMAT) + "Z"
+    target = _backup_sibling(path, f".{stamp}.bak")
+    attempt = 1
+    while target.exists():
+        attempt += 1
+        target = _backup_sibling(path, f".{stamp}-{attempt}.bak")
+    atomic_write_text(target, text)
+    _prune_timestamped_backups(path)
+    return target
+
+
+def _write_config(
+    path: Path, original: bytes | None, before: dict, data: dict, *, dry_run: bool
+) -> tuple[bool, str | None]:
+    """Write `data` when it differs from `before`; returns (changed, backup path)."""
+    changed = data != before
+    if not changed or dry_run:
+        return changed, None
+    backup = backup_once(path, original) if original is not None else None
+    atomic_write_text(path, _render_like(original, data))
+    return True, str(backup) if backup is not None else None
+
+
+def _expect_object(value: object, label: str, path: Path) -> dict:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"Left {path} unchanged: expected '{label}' to be a JSON object.")
+    return value
+
+
+def _expect_list(value: object, label: str, path: Path) -> list:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError(f"Left {path} unchanged: expected '{label}' to be a JSON list.")
+    return value
+
+
 def wire_ide_mcp(
     ide_id: str,
     root: Path,
@@ -54,49 +265,38 @@ def wire_ide_mcp(
     config_path: Path,
     dry_run: bool = False,
 ) -> dict:
-    """Merge the `ai-wrap` MCP server entry into an IDE JSON file safely with .bak backup."""
+    """Merge the `ai-wrap` MCP server entry into an IDE JSON config.
+
+    An unchanged file is not rewritten; the first change keeps an exact copy as `<name>.ai-wrap.bak`, later changes add
+    timestamped backups (newest three kept).
+    """
     if ide_id not in _IDE_SCHEMAS:
         raise ValueError(f"Unsupported IDE '{ide_id}'. Choose from {', '.join(_IDE_SCHEMAS)}")
     top_key, include_type, include_path = _IDE_SCHEMAS[ide_id]
     entry = build_mcp_entry(root, include_type=include_type, include_path=include_path)
 
-    existing_data: dict = {}
-    had_file = config_path.exists()
-    raw_existing = ""
-    if had_file:
-        try:
-            raw_existing = config_path.read_text(encoding="utf-8-sig")
-            loaded = json.loads(raw_existing)
-        except (OSError, ValueError) as exc:
-            raise ValueError(f"Refusing to modify invalid JSON in {config_path}: {exc}") from exc
-        if not isinstance(loaded, dict):
-            raise ValueError(f"Expected top-level JSON object in {config_path}")
-        existing_data = loaded
-
-    section = existing_data.get(top_key)
-    if section is None:
-        section = {}
-    elif not isinstance(section, dict):
-        raise ValueError(f"Expected '{top_key}' to be a JSON object in {config_path}")
-
+    data, original = _load_json_config(config_path)
+    before = copy.deepcopy(data)
+    section = _expect_object(data.get(top_key), top_key, config_path)
     section["ai-wrap"] = entry
-    existing_data[top_key] = section
-    rendered = json.dumps(existing_data, indent=2) + "\n"
-
-    backup_path: str | None = None
-    if not dry_run:
-        if had_file:
-            bak = config_path.with_name(config_path.name + ".ai-wrap.bak")
-            atomic_write_text(bak, raw_existing)
-            backup_path = str(bak)
-        atomic_write_text(config_path, rendered)
-
+    data[top_key] = section
+    changed, backup_path = _write_config(config_path, original, before, data, dry_run=dry_run)
     return {
         "ide": ide_id,
         "path": str(config_path),
         "backup": backup_path,
+        "changed": changed,
         "dry_run": dry_run,
     }
+
+
+def mcp_entry_present(ide_id: str, config_path: Path) -> bool:
+    """True when the IDE's MCP config already holds an `ai-wrap` server entry."""
+    if ide_id not in _IDE_SCHEMAS or not config_path.is_file():
+        return False
+    data, _raw = _load_json_config(config_path)
+    section = data.get(_IDE_SCHEMAS[ide_id][0])
+    return isinstance(section, dict) and "ai-wrap" in section
 
 
 def resolve_hook_command(event: str, *, fmt: str | None = None) -> str:
@@ -144,6 +344,16 @@ def _build_antigravity_hooks_json(*, shell_guard: bool = False) -> str:
     return json.dumps({"ai-wrap-handoff": hooks}, indent=2) + "\n"
 
 
+_CLAUDE_BASE_KEYS = ("SessionStart", "Stop")
+
+
+def _file_text_or_none(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def wire_antigravity_plugin(
     plugins_root: Path,
     *,
@@ -165,48 +375,36 @@ def wire_antigravity_plugin(
     if include_mcp:
         files_map["mcp_config.json"] = (pkg / "mcp_config.json").read_text(encoding="utf-8")
 
+    changed_files = [rel for rel, content in files_map.items() if _file_text_or_none(target_dir / rel) != content]
     hooks_file = target_dir / "hooks.json"
     backup_path: str | None = None
-    if not dry_run:
-        if hooks_file.is_file():
-            bak = hooks_file.with_name("hooks.json.ai-wrap.bak")
-            atomic_write_text(bak, hooks_file.read_text(encoding="utf-8-sig"))
-            backup_path = str(bak)
-        for rel, content in files_map.items():
-            atomic_write_text(target_dir / rel, content)
+    if not dry_run and changed_files:
+        if "hooks.json" in changed_files and hooks_file.is_file():
+            backup_path = str(backup_once(hooks_file, hooks_file.read_bytes()))
+        for rel in changed_files:
+            atomic_write_text(target_dir / rel, files_map[rel])
     return {
         "ide": "antigravity_hooks",
         "path": str(target_dir),
         "files": sorted(files_map),
         "backup": backup_path,
+        "changed": bool(changed_files),
         "dry_run": dry_run,
     }
 
 
-def _is_ai_wrap_hook_group(group: object) -> bool:
-    if not isinstance(group, dict):
-        return False
-    handlers = group.get("hooks")
-    if not isinstance(handlers, list):
-        return False
-    for handler in handlers:
-        cmd = str(handler.get("command", "")) if isinstance(handler, dict) else ""
-        if "hook-event " in cmd or "aiorch.hooks" in cmd:
-            return True
-    return False
-
-
-def _load_json_dict(path: Path) -> tuple[dict, str, bool]:
-    if not path.exists():
-        return {}, "", False
-    try:
-        raw = path.read_text(encoding="utf-8-sig")
-        loaded = json.loads(raw)
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"Refusing to modify invalid JSON in {path}: {exc}") from exc
-    if not isinstance(loaded, dict):
-        raise ValueError(f"Expected top-level JSON object in {path}")
-    return loaded, raw, True
+def _replace_in_place(entries: list, canonical: dict | None, placed: bool) -> tuple[list, bool, bool]:
+    """ai-wrap's entries: the first becomes `canonical` (if given and not yet placed); the rest are dropped."""
+    kept, had_ours = [], False
+    for entry in entries:
+        if isinstance(entry, dict) and is_ai_wrap_handler(entry.get("command")):
+            had_ours = True
+            if canonical is not None and not placed:
+                kept.append({**entry, **canonical})  # keeps extra keys the user added to the handler
+                placed = True
+            continue
+        kept.append(entry)
+    return kept, had_ours, placed
 
 
 def _update_claude_hook_event(
@@ -220,24 +418,54 @@ def _update_claude_hook_event(
     matcher: str | None = None,
     timeout: int = 10,
 ) -> None:
-    existing_list = hooks_section.get(key)
-    if existing_list is None:
-        groups: list = []
-    elif isinstance(existing_list, list):
-        groups = [g for g in existing_list if not _is_ai_wrap_hook_group(g)]
-    else:
-        raise ValueError(f"Expected 'hooks.{key}' to be a JSON list in {settings_path}")
-    if not remove:
-        group: dict[str, object] = {
-            "hooks": [{"type": "command", "command": resolve_hook_command(event, fmt=fmt), "timeout": timeout}]
-        }
-        if matcher is not None:
-            group = {"matcher": matcher, **group}
-        groups.append(group)
+    existing = hooks_section.get(key)
+    groups_in = _expect_list(existing, f"hooks.{key}", settings_path)
+    canonical = (
+        None if remove else {"type": "command", "command": resolve_hook_command(event, fmt=fmt), "timeout": timeout}
+    )
+    groups: list = []
+    placed = False
+    for group in groups_in:
+        handlers = group.get("hooks") if isinstance(group, dict) else None
+        if not isinstance(handlers, list):
+            groups.append(group)
+            continue
+        kept, had_ours, placed = _replace_in_place(handlers, canonical, placed)
+        if not had_ours:
+            groups.append(group)
+        elif kept:
+            groups.append({**group, "hooks": kept})
+    if canonical is not None and not placed:
+        new_group: dict[str, object] = {"hooks": [canonical]}
+        groups.append({"matcher": matcher, **new_group} if matcher is not None else new_group)
     if groups:
         hooks_section[key] = groups
-    else:
+    elif existing:
         hooks_section.pop(key, None)
+
+
+def _claude_handlers_present(hooks_section: dict, keys: tuple[str, ...]) -> bool:
+    for key in keys:
+        groups = hooks_section.get(key)
+        for group in groups if isinstance(groups, list) else []:
+            handlers = group.get("hooks") if isinstance(group, dict) else None
+            for handler in handlers if isinstance(handlers, list) else []:
+                if isinstance(handler, dict) and is_ai_wrap_handler(handler.get("command")):
+                    return True
+    return False
+
+
+def _update_pre_tool(hooks_section: dict, *, fmt: str, remove: bool, settings_path: Path) -> None:
+    _update_claude_hook_event(
+        hooks_section,
+        "PreToolUse",
+        "pre-tool",
+        fmt=fmt,
+        remove=remove,
+        settings_path=settings_path,
+        matcher="Bash",
+        timeout=5,
+    )
 
 
 def _wire_claude_style_hooks(
@@ -249,45 +477,32 @@ def _wire_claude_style_hooks(
     shell_guard: bool = False,
     dry_run: bool = False,
     remove: bool = False,
+    pre_tool_only: bool = False,
 ) -> dict:
-    data, raw_existing, had_file = _load_json_dict(settings_path)
-    hooks_section = data.get("hooks")
-    if hooks_section is None:
-        hooks_section = {}
-    elif not isinstance(hooks_section, dict):
-        raise ValueError(f"Expected 'hooks' to be a JSON object in {settings_path}")
+    data, original = _load_json_config(settings_path)
+    before = copy.deepcopy(data)
+    hooks_section = _expect_object(data.get("hooks"), "hooks", settings_path)
+    had_hooks = bool(hooks_section)
+    installed = _claude_handlers_present(hooks_section, _CLAUDE_BASE_KEYS)
 
-    for key, event in (("SessionStart", "session-start"), ("Stop", "stop")):
-        _update_claude_hook_event(hooks_section, key, event, fmt=fmt, remove=remove, settings_path=settings_path)
-    if manage_pre_tool:
-        _update_claude_hook_event(
-            hooks_section,
-            "PreToolUse",
-            "pre-tool",
-            fmt=fmt,
-            remove=(remove or not shell_guard),
-            settings_path=settings_path,
-            matcher="Bash",
-            timeout=5,
-        )
+    if not pre_tool_only:
+        for key, event in (("SessionStart", "session-start"), ("Stop", "stop")):
+            _update_claude_hook_event(hooks_section, key, event, fmt=fmt, remove=remove, settings_path=settings_path)
+    if manage_pre_tool and not (pre_tool_only and shell_guard and not installed and not remove):
+        _update_pre_tool(hooks_section, fmt=fmt, remove=(remove or not shell_guard), settings_path=settings_path)
 
     if hooks_section:
         data["hooks"] = hooks_section
-    else:
+    elif had_hooks:
         data.pop("hooks", None)
-
-    backup_path: str | None = None
-    if not dry_run and (had_file or not remove):
-        if had_file:
-            bak = settings_path.with_name(settings_path.name + ".ai-wrap.bak")
-            atomic_write_text(bak, raw_existing)
-            backup_path = str(bak)
-        atomic_write_text(settings_path, json.dumps(data, indent=2) + "\n")
+    changed, backup_path = _write_config(settings_path, original, before, data, dry_run=dry_run)
     return {
         "ide": ide_label,
         "path": str(settings_path),
         "removed": remove,
         "backup": backup_path,
+        "changed": changed,
+        "hooks_installed": _claude_handlers_present(hooks_section, _CLAUDE_BASE_KEYS),
         "dry_run": dry_run,
     }
 
@@ -298,8 +513,13 @@ def wire_claude_hooks(
     shell_guard: bool = False,
     dry_run: bool = False,
     remove: bool = False,
+    pre_tool_only: bool = False,
 ) -> dict:
-    """Idempotently install or remove ai-wrap SessionStart/Stop/PreToolUse hooks in Claude Code settings.json."""
+    """Idempotently install or remove ai-wrap SessionStart/Stop/PreToolUse hooks in Claude Code settings.json.
+
+    Only ai-wrap's own handlers change, in place; other handlers and keys stay. With `pre_tool_only` the SessionStart
+    and Stop handlers are left as they are, and the PreToolUse handler is added only where ai-wrap hooks are installed.
+    """
     return _wire_claude_style_hooks(
         settings_path,
         ide_label="claude_code_hooks",
@@ -308,6 +528,7 @@ def wire_claude_hooks(
         shell_guard=shell_guard,
         dry_run=dry_run,
         remove=remove,
+        pre_tool_only=pre_tool_only,
     )
 
 
@@ -321,26 +542,16 @@ def wire_codex_hooks(
     return _wire_claude_style_hooks(hooks_path, ide_label="codex_hooks", fmt="codex", dry_run=dry_run, remove=remove)
 
 
-def _is_ai_wrap_cursor_hook(entry: object) -> bool:
-    if not isinstance(entry, dict):
-        return False
-    cmd = str(entry.get("command", ""))
-    return "hook-event " in cmd or "aiorch.hooks" in cmd
-
-
 def _update_cursor_hook_event(hooks_section: dict, key: str, event: str, *, remove: bool, hooks_path: Path) -> None:
-    existing_list = hooks_section.get(key)
-    if existing_list is None:
-        entries: list = []
-    elif isinstance(existing_list, list):
-        entries = [e for e in existing_list if not _is_ai_wrap_cursor_hook(e)]
-    else:
-        raise ValueError(f"Expected 'hooks.{key}' to be a JSON list in {hooks_path}")
-    if not remove:
-        entries.append({"command": resolve_hook_command(event, fmt="cursor")})
+    existing = hooks_section.get(key)
+    entries_in = _expect_list(existing, f"hooks.{key}", hooks_path)
+    canonical = None if remove else {"command": resolve_hook_command(event, fmt="cursor")}
+    entries, _had_ours, placed = _replace_in_place(entries_in, canonical, False)
+    if canonical is not None and not placed:
+        entries.append(canonical)
     if entries:
         hooks_section[key] = entries
-    else:
+    elif existing:
         hooks_section.pop(key, None)
 
 
@@ -351,12 +562,10 @@ def wire_cursor_hooks(
     remove: bool = False,
 ) -> dict:
     """Idempotently install or remove ai-wrap sessionStart/stop hooks in Cursor hooks.json."""
-    data, raw_existing, had_file = _load_json_dict(hooks_path)
-    hooks_section = data.get("hooks")
-    if hooks_section is None:
-        hooks_section = {}
-    elif not isinstance(hooks_section, dict):
-        raise ValueError(f"Expected 'hooks' to be a JSON object in {hooks_path}")
+    data, original = _load_json_config(hooks_path)
+    before = copy.deepcopy(data)
+    hooks_section = _expect_object(data.get("hooks"), "hooks", hooks_path)
+    had_hooks = bool(hooks_section)
 
     for key, event in (("sessionStart", "session-start"), ("stop", "stop")):
         _update_cursor_hook_event(hooks_section, key, event, remove=remove, hooks_path=hooks_path)
@@ -365,23 +574,35 @@ def wire_cursor_hooks(
         if "version" not in data:
             data["version"] = 1
         data["hooks"] = hooks_section
-    else:
+    elif had_hooks:
         data.pop("hooks", None)
-
-    backup_path: str | None = None
-    if not dry_run and (had_file or not remove):
-        if had_file:
-            bak = hooks_path.with_name(hooks_path.name + ".ai-wrap.bak")
-            atomic_write_text(bak, raw_existing)
-            backup_path = str(bak)
-        atomic_write_text(hooks_path, json.dumps(data, indent=2) + "\n")
+    changed, backup_path = _write_config(hooks_path, original, before, data, dry_run=dry_run)
     return {
         "ide": "cursor_hooks",
         "path": str(hooks_path),
         "removed": remove,
         "backup": backup_path,
+        "changed": changed,
         "dry_run": dry_run,
     }
+
+
+def hooks_present(path: Path, kind: str) -> bool:
+    """True when a hooks file holds an ai-wrap handler; `kind` is "cursor" or a Claude-style file ("claude")."""
+    if not path.is_file():
+        return False
+    data, _raw = _load_json_config(path)
+    hooks_section = data.get("hooks")
+    if not isinstance(hooks_section, dict):
+        return False
+    if kind == "cursor":
+        return any(
+            isinstance(entry, dict) and is_ai_wrap_handler(entry.get("command"))
+            for entries in hooks_section.values()
+            if isinstance(entries, list)
+            for entry in entries
+        )
+    return _claude_handlers_present(hooks_section, tuple(hooks_section))
 
 
 def remove_ide_hooks(
@@ -392,7 +613,10 @@ def remove_ide_hooks(
     codex_hooks_path: Path | None = None,
     dry_run: bool = False,
 ) -> list[dict]:
-    """Remove installed ai-wrap hooks across Antigravity, Claude Code, Cursor, and Codex CLI."""
+    """Remove installed ai-wrap hooks across Antigravity, Claude Code, Cursor, and Codex CLI.
+
+    A config that cannot be read is reported with an `error` entry and left as it is; the others are still processed.
+    """
     results: list[dict] = []
     if antigravity_plugins_dir is not None:
         plugin_dir = antigravity_plugins_dir / "ai-wrap"
@@ -400,11 +624,24 @@ def remove_ide_hooks(
             if not dry_run:
                 shutil.rmtree(plugin_dir, ignore_errors=True)
             results.append({"ide": "antigravity_hooks", "path": str(plugin_dir), "removed": True, "dry_run": dry_run})
-    for path, remover in (
-        (claude_settings_path, wire_claude_hooks),
-        (cursor_hooks_path, wire_cursor_hooks),
-        (codex_hooks_path, wire_codex_hooks),
+    for label, path, remover in (
+        ("claude_code_hooks", claude_settings_path, wire_claude_hooks),
+        ("cursor_hooks", cursor_hooks_path, wire_cursor_hooks),
+        ("codex_hooks", codex_hooks_path, wire_codex_hooks),
     ):
-        if path is not None and path.is_file():
+        if path is None or not path.is_file():
+            continue
+        try:
             results.append(remover(path, dry_run=dry_run, remove=True))
+        except (ValueError, OSError) as exc:
+            results.append(
+                {
+                    "ide": label,
+                    "path": str(path),
+                    "removed": False,
+                    "changed": False,
+                    "error": str(exc),
+                    "dry_run": dry_run,
+                }
+            )
     return results
