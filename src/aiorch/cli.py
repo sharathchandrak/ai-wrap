@@ -608,6 +608,13 @@ def serve(
 
         from aiorch.proxy.app import create_app
     except ImportError:
+        if getattr(sys, "frozen", False):
+            # The standalone binary leaves out the proxy's dependencies, so a pip install cannot add them.
+            console.print(
+                "[red]The standalone ai-wrap binary does not include the local proxy;[/red]"
+                " run it with: [bold]uvx --from 'ai-wrap\\[proxy]' ai-wrap serve[/bold]"
+            )
+            raise typer.Exit(1) from None
         console.print(
             "[red]The local proxy requires optional dependencies.[/red]\n"
             "Install with: [bold]pip install 'ai-wrap\\[proxy]'[/bold]"

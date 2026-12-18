@@ -772,6 +772,7 @@ async function openDashboard(): Promise<void> {
   const panel = vscode.window.createWebviewPanel("aiWrapDashboard", "ai-wrap", vscode.ViewColumn.Beside, {
     enableScripts: true,
     retainContextWhenHidden: true,
+    localResourceRoots: [],
   });
   dashboardPanel = panel;
   panel.webview.html = renderDashboardHtml(randomBytes(16).toString("hex"));
