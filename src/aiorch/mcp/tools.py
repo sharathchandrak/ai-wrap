@@ -31,8 +31,8 @@ from aiorch.state.store import (
     context_dir,
     handoff_path,
     load_state,
-    refresh_git_facts,
-    save_state,
+    shim_lock,
+    update_state,
 )
 from aiorch.state.tier0 import available_checks, run_check
 from aiorch.status import status_report
@@ -125,27 +125,31 @@ def _apply_working_set(state, args: dict, changed: list[str]) -> None:
     changed.append("active_working_set")
 
 
-def _update_handoff(root: Path, args: dict) -> str:
-    """Agent-invoked update: only the provided fields change, then git facts refresh."""
-    state = load_state(root)
+def _apply_handoff_fields(state, args: dict) -> list[str]:
+    """Set the fields given in `args` on `state`; returns their names."""
     changed: list[str] = []
-    if "objective" in args:
+    if args.get("objective") is not None:
         state.current_objective = str(args["objective"])
         changed.append("current_objective")
-    if "next_action" in args:
+    if args.get("next_action") is not None:
         state.next_action = str(args["next_action"])
         changed.append("next_action")
     _apply_list_fields(state, args, changed)
     _apply_working_set(state, args, changed)
+    return changed
+
+
+def _update_handoff(root: Path, args: dict) -> str:
+    """Agent-invoked update: only the provided fields change, then git facts refresh."""
+    changed = _apply_handoff_fields(load_state(root), args)  # checks the arguments before taking the state lock
     if not changed:
         raise ValueError(
             "Provide at least one of: objective, next_action, known_issues,"
             " append_known_issues, guardrails, active_working_set"
         )
     append_commits = not bool(args.get("no_commits", False))
-    state, appended = refresh_git_facts(state, root, append_commits=append_commits)
-    save_state(root, state)
-    return json.dumps({"updated": changed, "commits_appended": appended, "handoff": str(handoff_path(root))})
+    result = update_state(root, lambda state: _apply_handoff_fields(state, args), append_commits=append_commits)
+    return json.dumps({"updated": changed, "commits_appended": result.appended, "handoff": str(handoff_path(root))})
 
 
 def _collapse_line(text: object) -> str:
@@ -386,10 +390,9 @@ def _app_prepare_resume(root: Path, args: dict) -> ToolResult:
 
     refreshed_shims: list[str] = []
     if context_dir(root).is_dir():
-        state = load_state(root)
-        updated, _ = refresh_git_facts(state, root)
-        save_state(root, updated, trigger="resume")
-        refreshed_shims = ensure_default_shims(root)
+        update_state(root, None, trigger="resume")
+        with shim_lock(root):
+            refreshed_shims = ensure_default_shims(root)
 
     brief = build_handoff_prompt(root, include_warm=True)
     report = status_report(root)

@@ -107,18 +107,21 @@ def recent_commits(cwd: Path, n: int = 5, *, exclude_context: bool = False) -> l
     return _parse_log(_git(args, cwd))
 
 
-def commits_since(cwd: Path, sha: str | None, fallback_n: int = 5) -> list[Commit]:
-    """Commits in ``sha..HEAD`` (oldest first), excluding state-only changes.
+def commits_since(cwd: Path, sha: str | None, fallback_n: int = 5, *, head: str | None = None) -> list[Commit]:
+    """Commits in ``sha..head`` (oldest first; ``head`` defaults to HEAD), excluding state-only changes.
 
     ``.ai-context/`` is excluded so that committing the handoff artifacts
     themselves never makes the handoff stale (fixed-point protocol).
+    Without a recorded ``sha`` (the context was created before the first commit) the newest 20 commits are listed.
     """
-    if sha is None or head_sha(cwd) is None:
+    tip = head or head_sha(cwd)
+    if tip is None:
         return []
     fmt = _FIELD_SEP.join(["%h", "%s", "%cs"])
     pathspec = [".", f":(exclude){CONTEXT_DIR}/"]
     try:
-        out = _git(["log", "--reverse", f"{sha}..HEAD", f"--pretty=format:{fmt}", "--", *pathspec], cwd)
+        window = ["-n", "20", tip] if sha is None else [f"{sha}..{tip}"]
+        out = _git(["log", "--reverse", *window, f"--pretty=format:{fmt}", "--", *pathspec], cwd)
     except GitError:
         # Recorded sha is unknown to this clone (rebase, filter, ...).
         return recent_commits(cwd, fallback_n, exclude_context=True)

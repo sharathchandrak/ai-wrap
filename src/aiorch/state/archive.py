@@ -7,7 +7,7 @@ from pathlib import Path
 
 from aiorch.compress.filtering import estimate_tokens
 from aiorch.config import atomic_write_text, file_lock
-from aiorch.state.schema import CompletedStep
+from aiorch.state.schema import CompletedStep, SessionState
 from aiorch.state.store import (
     DECISIONS_FILE,
     LOCAL_DIR,
@@ -15,7 +15,7 @@ from aiorch.state.store import (
     context_dir,
     load_state,
     render_handoff,
-    save_state,
+    update_state,
 )
 
 ARCHIVE_DIR = "archive"
@@ -254,8 +254,38 @@ def archive_completed_steps(
             "archive_path": str(archive_file),
             "dry_run": dry_run,
         }
+    if dry_run:
+        return _plan_steps_archive(state, archive_file, keep, dry_run=True)[2]
 
-    split_at = len(state.completed_steps) if keep == 0 else len(state.completed_steps) - keep
+    report: dict = {}
+    planned: dict[str, str] = {}
+
+    def archive_oldest(current: SessionState) -> None:
+        # Split the state as saved now (under the state lock), not the copy read above. This can run again when the
+        # state file changed before it was written, so it only plans; the archive file is written by `write_archive`.
+        archive_text, to_keep, plan = _plan_steps_archive(current, archive_file, keep, dry_run=False)
+        planned["text"] = archive_text if plan["archived_count"] else ""
+        current.completed_steps = to_keep
+        report.clear()
+        report.update(plan)
+
+    def write_archive(_state: SessionState) -> None:
+        # Archive first, then the state: a crash in between leaves a duplicate archive line, never a lost step.
+        if planned["text"]:
+            archive_file.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(archive_file, planned["text"])
+
+    update_state(root, archive_oldest, refresh_git=False, trigger="archive", before_write=write_archive)
+    return report
+
+
+def _plan_steps_archive(
+    state: SessionState, archive_file: Path, keep: int, *, dry_run: bool
+) -> tuple[str, list[CompletedStep], dict]:
+    """Archive file text, the steps to keep, and the report for archiving all but the newest `keep` steps."""
+    before_handoff_tokens = estimate_tokens(render_handoff(state))
+    before_state_tokens = estimate_tokens(state.model_dump_json(indent=2) + "\n")
+    split_at = len(state.completed_steps) if keep == 0 else max(0, len(state.completed_steps) - keep)
     to_archive = state.completed_steps[:split_at]
     to_keep = state.completed_steps[split_at:]
 
@@ -274,12 +304,7 @@ def archive_completed_steps(
     before_total = before_handoff_tokens + before_state_tokens
     after_total = after_handoff_tokens + after_state_tokens
 
-    if not dry_run:
-        archive_file.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(archive_file, archive_text)
-        save_state(root, new_state, trigger="archive")
-
-    return {
+    report = {
         "archived_count": len(to_archive),
         "kept_count": len(to_keep),
         "before_handoff_tokens": before_handoff_tokens,
@@ -290,6 +315,7 @@ def archive_completed_steps(
         "archive_path": str(archive_file),
         "dry_run": dry_run,
     }
+    return archive_text, to_keep, report
 
 
 def archive_context(

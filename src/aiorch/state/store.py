@@ -4,13 +4,25 @@
 facts; ``HANDOFF.md`` is rendered from it (single format owner, no drift).
 ``ARCHITECTURE.md`` / ``DECISIONS.md`` are human-owned and never overwritten
 after init.
+
+Writers change the state through ``update_state``, which holds
+``.ai-context/local/state.lock`` from the reload to the write, so edits made
+by other sessions in the meantime are kept.
 """
 
 from __future__ import annotations
 
+import hashlib
+import os
+import random
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from importlib.resources import files
 from pathlib import Path
+from typing import NamedTuple
 
 from pydantic import ValidationError
 
@@ -60,6 +72,14 @@ TIER0_PRESETS: dict[Stack, list[tuple[str, str]]] = {
 
 class StateError(RuntimeError):
     pass
+
+
+class StateUpdate(NamedTuple):
+    """What `update_state` saved."""
+
+    state: SessionState
+    appended: int  # new commits added to completed steps
+    changed_since_read: bool  # SESSION_STATE.json changed after `expected_fingerprint` was taken
 
 
 def context_dir(root: Path) -> Path:
@@ -221,38 +241,145 @@ def init_context(root: Path, name: str | None = None, stack: Stack | None = None
     return {"created": created, "kept": kept}
 
 
-def load_state(root: Path) -> SessionState:
+def _read_state(root: Path) -> tuple[str, SessionState]:
+    """Read SESSION_STATE.json once; returns the SHA-256 of the bytes read and the state parsed from those bytes."""
     path = state_path(root)
     if not path.exists():
         raise StateError(f"No {CONTEXT_DIR}/{STATE_FILE} in {root}. Run `ai-wrap init` first.")
+    raw = path.read_bytes()
     try:
-        return SessionState.model_validate_json(path.read_text(encoding="utf-8"))
+        return hashlib.sha256(raw).hexdigest(), SessionState.model_validate_json(raw)
     except ValidationError as exc:
         raise StateError(f"{path} failed schema validation:\n{exc}") from exc
     except ValueError as exc:
         raise StateError(f"{path} is not valid JSON: {exc}") from exc
 
 
-def save_state(root: Path, state: SessionState, *, record_checkpoint: bool = True, trigger: str = "update") -> Path:
+def load_state(root: Path) -> SessionState:
+    return _read_state(root)[1]
+
+
+def state_fingerprint(root: Path) -> str:
+    """SHA-256 of SESSION_STATE.json ("" when unreadable); compare two values to see whether another writer ran."""
+    try:
+        return hashlib.sha256(state_path(root).read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+_HELD_STATE_LOCKS = threading.local()  # per thread: the state lock files this thread holds
+
+
+@contextmanager
+def state_lock(root: Path) -> Iterator[None]:
+    """Hold `.ai-context/local/state.lock` for one read-modify-write.
+
+    Nested use in one thread raises StateError at once instead of waiting on its own lock.
+    """
+    lock_path = context_dir(root) / LOCAL_DIR / "state.lock"
+    key = os.path.normcase(str(lock_path.resolve()))
+    held: set[str] | None = getattr(_HELD_STATE_LOCKS, "paths", None)
+    if held is None:
+        held = _HELD_STATE_LOCKS.paths = set()
+    if key in held:
+        raise StateError("nested .ai-context update (internal error)")
+    held.add(key)
+    try:
+        with file_lock(lock_path):
+            yield
+    finally:
+        held.discard(key)
+
+
+_STATE_WRITE_TRIES = 5  # attempts of one update when SESSION_STATE.json keeps changing under it
+_WRITE_MARKER = "state.write"
+_MARKER_WAIT_S = 10.0  # how long to wait for another writer's marker
+_MARKER_STALE_S = 30.0  # a marker older than this was left by a stopped process
+
+
+def _marker_is_stale(marker: Path) -> bool:
+    try:
+        return time.time() - marker.stat().st_mtime > _MARKER_STALE_S
+    except OSError:
+        return False
+
+
+@contextmanager
+def _write_section(root: Path) -> Iterator[None]:
+    """Hold an exclusive marker file (`.ai-context/local/state.write`) around the final check and the two writes.
+
+    Windows and WSL processes on one checkout do not see each other's `file_lock`, but both honour `O_EXCL` on the
+    same file, so this short section also excludes writers on the other OS. A marker older than `_MARKER_STALE_S` is
+    removed as left by a stopped process; if two waiters remove it at once, the fingerprint check in `update_state`
+    still catches a changed state file.
+    """
+    marker = context_dir(root) / LOCAL_DIR / _WRITE_MARKER
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    deadline = time.monotonic() + _MARKER_WAIT_S
+    delay = 0.005
+    while True:
+        try:
+            fd = os.open(marker, flags, 0o600)
+            break
+        except (FileExistsError, PermissionError):  # Windows reports a marker being deleted as PermissionError
+            if _marker_is_stale(marker):
+                try:
+                    marker.unlink()
+                except FileNotFoundError:
+                    pass
+                except PermissionError:
+                    pass
+                continue
+            if time.monotonic() >= deadline:
+                raise StateError(
+                    f"Another program is saving {CONTEXT_DIR} ({CONTEXT_DIR}/{LOCAL_DIR}/{_WRITE_MARKER} exists). "
+                    "If no ai-wrap command is running, delete that file and try again."
+                ) from None
+            time.sleep(delay)
+            delay = min(0.05, delay * 2)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(f"{os.getpid()} {os.name} {time.time()}\n")
+        yield
+    finally:
+        try:
+            os.unlink(marker)
+        except FileNotFoundError:
+            pass
+
+
+def _write_state(root: Path, state: SessionState) -> tuple[str, str]:
+    """Write SESSION_STATE.json, then HANDOFF.md rendered from it (the caller holds `state_lock`)."""
     state_json = state.model_dump_json(indent=2) + "\n"
     handoff_md = render_handoff(state)
-    lock_path = context_dir(root) / LOCAL_DIR / "state.lock"
-    with file_lock(lock_path):
-        _atomic_write(state_path(root), state_json)
-        out_path = handoff_path(root)
-        _atomic_write(out_path, handoff_md)
-        try:
-            from aiorch.state.warm_context import refresh_warm_context
+    _atomic_write(state_path(root), state_json)
+    _atomic_write(handoff_path(root), handoff_md)
+    return state_json, handoff_md
 
-            refresh_warm_context(root, force=True)
-        except Exception:
-            pass
-        try:
-            from aiorch.state.ide_sync import refresh_existing_shims
 
+def shim_lock(root: Path):
+    """Lock around rendering IDE shims, which read the state from disk (skips the refresh on timeout)."""
+    return file_lock(context_dir(root) / LOCAL_DIR / "shims.lock", timeout_s=10)
+
+
+def _after_write(
+    root: Path, state: SessionState, state_json: str, handoff_md: str, *, record_checkpoint: bool, trigger: str
+) -> None:
+    """Refresh warm context and existing IDE shims, then record a checkpoint; each step is best effort."""
+    try:
+        from aiorch.state.warm_context import refresh_warm_context
+
+        refresh_warm_context(root, force=True)
+    except Exception:
+        pass
+    try:
+        from aiorch.state.ide_sync import refresh_existing_shims
+
+        with shim_lock(root):  # the last refresh to run renders the newest saved state
             refresh_existing_shims(root)
-        except Exception:
-            pass
+    except Exception:
+        pass
     if record_checkpoint:
         try:
             from aiorch.telemetry.db import record_handoff_checkpoint
@@ -269,7 +396,80 @@ def save_state(root: Path, state: SessionState, *, record_checkpoint: bool = Tru
             )
         except Exception:
             pass
-    return out_path
+
+
+def save_state(root: Path, state: SessionState, *, record_checkpoint: bool = True, trigger: str = "update") -> Path:
+    """Replace the whole state (init, history restore). Writers that change some fields use `update_state`."""
+    with state_lock(root), _write_section(root):
+        state_json, handoff_md = _write_state(root, state)
+    _after_write(root, state, state_json, handoff_md, record_checkpoint=record_checkpoint, trigger=trigger)
+    return handoff_path(root)
+
+
+def _update_attempt(
+    root: Path,
+    mutate: Callable[[SessionState], object] | None,
+    refresh_git: bool,
+    append_commits: bool,
+    before_write: Callable[[SessionState], None] | None,
+) -> tuple[SessionState, int, str, str] | None:
+    """One reload-modify-write; None when SESSION_STATE.json changed after it was read (nothing was written)."""
+    base_fp, state = _read_state(root)
+    appended = 0
+    if refresh_git:
+        state, appended = refresh_git_facts(state, root, append_commits=append_commits)
+    if mutate is not None:
+        mutate(state)  # after the git refresh, so a brief set here is not cleared by it
+    state.touch()
+    with _write_section(root):
+        if state_fingerprint(root) != base_fp:
+            return None
+        if before_write is not None:
+            before_write(state)
+        state_json, handoff_md = _write_state(root, state)
+    return state, appended, state_json, handoff_md
+
+
+def update_state(
+    root: Path,
+    mutate: Callable[[SessionState], object] | None,
+    *,
+    refresh_git: bool = True,
+    append_commits: bool = True,
+    expected_fingerprint: str | None = None,
+    record_checkpoint: bool = True,
+    trigger: str = "update",
+    before_write: Callable[[SessionState], None] | None = None,
+) -> StateUpdate:
+    """Change the saved state in one locked read-modify-write and re-render HANDOFF.md.
+
+    Under `state_lock`: reload SESSION_STATE.json, refresh git facts (unless `refresh_git` is False), apply `mutate`
+    to the fresh state, then write SESSION_STATE.json and HANDOFF.md. If `mutate` raises, nothing is written.
+    A writer on the other OS (Windows and WSL on one checkout) does not see `state_lock`, so just before writing the
+    file is checked again inside a short exclusive section; if it changed, the update starts over from the new
+    content (at most `_STATE_WRITE_TRIES` times, then StateError). `mutate` can therefore run more than once and
+    must change only the state it is given; `before_write(state)` is for side effects, runs once, after that check.
+    Warm-context and shim refreshes and the checkpoint run after the lock is released. Run prompts and model calls
+    before calling this, and pass the `state_fingerprint` taken when the caller read the state as
+    `expected_fingerprint` to learn whether another session wrote in between.
+    """
+    with state_lock(root):
+        changed = expected_fingerprint is not None and state_fingerprint(root) != expected_fingerprint
+        for attempt in range(_STATE_WRITE_TRIES):
+            if attempt:
+                changed = True
+                time.sleep(random.uniform(0.01, 0.05))
+            done = _update_attempt(root, mutate, refresh_git, append_commits, before_write)
+            if done is not None:
+                break
+        else:
+            raise StateError(
+                f"{STATE_FILE} kept changing while saving (another ai-wrap on this checkout?); "
+                "nothing was written. Run the command again."
+            )
+    state, appended, state_json, handoff_md = done
+    _after_write(root, state, state_json, handoff_md, record_checkpoint=record_checkpoint, trigger=trigger)
+    return StateUpdate(state, appended, changed)
 
 
 def _append_unique_commits(state: SessionState, commits: list) -> int:
@@ -290,13 +490,14 @@ def refresh_git_facts(state: SessionState, root: Path, *, append_commits: bool =
     state = state.model_copy(deep=True)
     appended = 0
     if gitinfo.is_git_repo(root):
-        new_commits = gitinfo.commits_since(root, state.head_sha)
+        tip = gitinfo.head_sha(root)  # read once: the commits listed and the recorded head end at the same commit
+        new_commits = gitinfo.commits_since(root, state.head_sha, head=tip)
         if append_commits:
             appended = _append_unique_commits(state, new_commits)
         if new_commits:
             state.ai_brief = ""  # stale: HEAD advanced past the commit the brief described
         state.branch = gitinfo.current_branch(root)
-        state.head_sha = gitinfo.head_sha(root)
+        state.head_sha = tip
         state.recent_commits = gitinfo.recent_commits(root)
         state.working_tree_changes = gitinfo.changed_files(root)
     state.touch()

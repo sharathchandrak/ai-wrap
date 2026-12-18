@@ -20,7 +20,7 @@ Source: [`src/aiorch/state/schema.py`](../src/aiorch/state/schema.py).
 | `project` | `{name: str, stack: Stack}` | — | Init | `Stack`: `"ts-next" \| "python" \| "mixed" \| "generic"` (default `"mixed"`). |
 | `current_objective` | `str` | `""` | Human | Preserved by `handoff update` unless explicitly passed. |
 | `guardrails` | `list[str]` | `[]` | Human | Preserved unless explicitly updated or cleared. |
-| `completed_steps` | `list[{description: str, commit: str \| null}]` | `[]` | Human / Git | New git commits append here during `handoff update`. |
+| `completed_steps` | `list[{description: str, commit: str \| null}]` | `[]` | Human / Git | New git commits append here whenever the handoff is refreshed: `handoff update` (unless `--no-commits`), `handoff generate`, `resume`, MCP `update_handoff` (unless `no_commits` is true) and MCP `prepare_resume`. Each commit is listed once, by its abbreviated id; after a rebase, amend or reset the same change can be listed again under its new id. When the context was created before the first commit, the first refresh lists at most the newest 20 commits. |
 | `active_working_set` | `list[{path: str, purpose: str}]` | `[]` | Human | Prioritized in repo map and diff filtering. |
 | `known_issues` | `list[str]` | `[]` | Human | Preserved unless explicitly updated or cleared. |
 | `next_action` | `str` | `""` | Human | Preserved unless explicitly updated. |
