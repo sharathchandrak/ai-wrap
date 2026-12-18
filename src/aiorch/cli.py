@@ -43,7 +43,12 @@ from aiorch.state.tier0 import available_checks, run_check
 from aiorch.status import status_report
 from aiorch.system.ide_wire import resolve_mcp_command
 from aiorch.system.probe import probe_machine
-from aiorch.system.wizard import build_doctor_checks, render_doctor_report, run_setup_wizard
+from aiorch.system.wizard import (
+    build_doctor_checks,
+    global_config_message,
+    render_doctor_report,
+    run_setup_wizard,
+)
 from aiorch.telemetry.db import roi_summary
 
 app = typer.Typer(
@@ -410,7 +415,10 @@ def setup(
     refresh_ide: bool = typer.Option(
         False,
         "--refresh-ide",
-        help="Refresh detected IDE MCP configs, hooks, and Antigravity plugin without changing models.",
+        help=(
+            "Update ai-wrap's MCP entries, hooks and Antigravity plugin in IDEs it already wired, "
+            "without changing models. Add --dry-run to preview."
+        ),
     ),
     shell_guard: bool | None = typer.Option(
         None,
@@ -419,20 +427,24 @@ def setup(
     ),
 ) -> None:
     """Guided out-of-the-box setup: scan hardware, pick models, init repo, and wire IDEs."""
-    result = run_setup_wizard(
-        path.resolve(),
-        console=console,
-        yes=yes,
-        dry_run=dry_run,
-        no_ollama=no_ollama,
-        use_llmfit=use_llmfit,
-        write_ide=write_ide,
-        skip_ide=skip_ide,
-        pull_models=pull_models,
-        remove_hooks=remove_hooks,
-        refresh_ide=refresh_ide,
-        shell_guard=shell_guard,
-    )
+    try:
+        result = run_setup_wizard(
+            path.resolve(),
+            console=console,
+            yes=yes,
+            dry_run=dry_run,
+            no_ollama=no_ollama,
+            use_llmfit=use_llmfit,
+            write_ide=write_ide,
+            skip_ide=skip_ide,
+            pull_models=pull_models,
+            remove_hooks=remove_hooks,
+            refresh_ide=refresh_ide,
+            shell_guard=shell_guard,
+        )
+    except ConfigError as exc:
+        console.print(rich_escape(global_config_message(exc)), soft_wrap=True)
+        raise typer.Exit(1) from exc
     if not result["healthy"] and not dry_run:
         raise typer.Exit(1)
 

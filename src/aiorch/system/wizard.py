@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import unicodedata
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -34,6 +35,8 @@ from aiorch.state.ide_sync import sync_ide_shims
 from aiorch.state.store import context_dir, init_context, install_post_commit_hook, validate_context
 from aiorch.state.tier0 import available_checks
 from aiorch.system.ide_wire import (
+    hooks_present,
+    mcp_entry_present,
     remove_ide_hooks,
     supports_mcp_wiring,
     wire_antigravity_plugin,
@@ -237,7 +240,7 @@ def _check_antigravity_plugin_item(report: MachineReport) -> dict | None:
             "name": "Antigravity Plugin",
             "status": "WARN",
             "detail": f"Not installed at {plugin_json.parent}",
-            "fix": "Run `ai-wrap setup --refresh-ide` to install packaged Antigravity hooks, rules, and skill.",
+            "fix": "Run `ai-wrap setup` to install the packaged Antigravity hooks, rules and skill.",
         }
     try:
         data = json.loads(plugin_json.read_text(encoding="utf-8"))
@@ -267,9 +270,33 @@ def _check_antigravity_plugin_item(report: MachineReport) -> dict | None:
     }
 
 
+def global_config_message(exc: ConfigError) -> str:
+    """One line for an unusable global config: its first error line and how to start over."""
+    lines = str(exc).splitlines()
+    first = lines[0] if lines else "Invalid global config."
+    return f"{first} Fix the file, or move it aside and run `ai-wrap init --global`."
+
+
+def _doctor_config(cfg: GlobalConfig | None) -> tuple[GlobalConfig, dict | None]:
+    """The config to diagnose with, plus a MISSING row when the global config cannot be used."""
+    try:
+        active = cfg if cfg is not None else load_global_config()
+        active.profile()
+    except ConfigError as exc:
+        message = global_config_message(exc)
+        row = {
+            "name": "Global config",
+            "status": "MISSING",
+            "detail": message.split(" Fix the file,", 1)[0],
+            "fix": message,
+        }
+        return GlobalConfig(), row
+    return active, None
+
+
 def build_doctor_checks(root: Path, report: MachineReport, cfg: GlobalConfig | None = None) -> tuple[list[dict], bool]:
     """Assemble structured PASS/WARN/MISSING readiness checks and overall health flag."""
-    active_cfg = cfg or load_global_config()
+    active_cfg, config_item = _doctor_config(cfg)
     git_item = (
         {"name": "Git", "status": "PASS", "detail": report.git_version or "installed", "fix": ""}
         if report.tools.get("git")
@@ -319,6 +346,8 @@ def build_doctor_checks(root: Path, report: MachineReport, cfg: GlobalConfig | N
         checks.append(plugin_item)
     if auth_warn := _check_runtime_auth_warning(active_cfg):
         checks.append(auth_warn)
+    if config_item:
+        checks.append(config_item)
     healthy = all(c["status"] != "MISSING" for c in checks)
     return checks, healthy
 
@@ -433,10 +462,39 @@ def _pull_missing_models(
     return pulled
 
 
+_HOOK_LABELS = {
+    "antigravity_hooks": "Antigravity",
+    "claude_code_hooks": "Claude Code",
+    "cursor_hooks": "Cursor",
+    "codex_hooks": "Codex CLI",
+}
+
+
 def _default_codex_hooks_path() -> Path:
     raw = os.environ.get("CODEX_HOME", "").strip()
     codex_dir = Path(raw).expanduser() if raw else Path.home() / ".codex"
     return codex_dir / "hooks.json"
+
+
+def _visible(text: object) -> str:
+    """`text` with control, format and unpaired surrogate characters shown as `\\xNN` / `\\uNNNN` escapes."""
+    out: list[str] = []
+    for char in str(text):
+        if unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"}:
+            code = ord(char)
+            out.append(f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}")
+        else:
+            out.append(char)
+    return "".join(out)
+
+
+def _change_line(console: Console, res: dict, label: str, target: object, *, dry_run: bool) -> None:
+    where = f"{rich_escape(_visible(label))} -> {rich_escape(_visible(target))}"
+    if res.get("changed", True):
+        verb = "Would update" if dry_run else "Updated"
+        console.print(f"  [green]{verb}[/green] {where}", soft_wrap=True)
+    else:
+        console.print(f"  [dim]Unchanged[/dim] {where}", soft_wrap=True)
 
 
 def _confirm_and_wire_hook(
@@ -455,11 +513,30 @@ def _confirm_and_wire_hook(
     if not confirm:
         return None
     res = wire_fn(target_path, dry_run=dry_run)
-    verb = "Would write" if dry_run else "Configured"
-    console.print(f"  [green]{verb}[/green] {label} -> {target_path}")
-    if tip and not dry_run:
+    _change_line(console, res, label, target_path, dry_run=dry_run)
+    if tip and res.get("changed", True) and not dry_run:
         console.print(f"  [dim]{tip}[/dim]")
     return res
+
+
+def _hook_target(ide_id: str, config_path: Path) -> tuple[Path, str, str, str] | None:
+    """(hooks file, label, tip, kind) for IDEs whose hooks live in one JSON file."""
+    if ide_id == "claude_code":
+        return config_path.parent / ".claude" / "settings.json", "Claude Code SessionStart/Stop hooks", "", "claude"
+    if ide_id == "cursor":
+        return config_path.parent / "hooks.json", "Cursor sessionStart/stop hooks", "", "cursor"
+    if ide_id == "codex":
+        tip = "Tip: run /hooks inside Codex CLI to review and trust newly installed hooks."
+        return config_path, "Codex CLI SessionStart/Stop hooks", tip, "claude"
+    return None
+
+
+def _hooks_wired(ide_id: str, config_path: Path) -> bool:
+    """True when ai-wrap's hooks (or, for Antigravity, its plugin) are already installed for this IDE."""
+    if ide_id == "antigravity":
+        return (config_path.parent / "plugins" / "ai-wrap" / "plugin.json").is_file()
+    target = _hook_target(ide_id, config_path)
+    return target is not None and hooks_present(target[0], target[3])
 
 
 def _wire_hooks_for_ide(
@@ -484,33 +561,17 @@ def _wire_hooks_for_ide(
             shell_guard=shell_guard,
             dry_run=dry_run,
         )
-        verb = "Would install" if dry_run else "Installed"
-        console.print(f"  [green]{verb}[/green] Antigravity hooks plugin -> {res['path']}")
+        _change_line(console, res, "Antigravity hooks plugin", res["path"], dry_run=dry_run)
         return res
-    targets = {
-        "claude_code": (
-            config_path.parent / ".claude" / "settings.json",
-            "Claude Code SessionStart/Stop hooks",
-            partial(wire_claude_hooks, shell_guard=shell_guard),
-            "",
-        ),
-        "cursor": (
-            config_path.parent / "hooks.json",
-            "Cursor sessionStart/stop hooks",
-            wire_cursor_hooks,
-            "",
-        ),
-        "codex": (
-            config_path,
-            "Codex CLI SessionStart/Stop hooks",
-            wire_codex_hooks,
-            "Tip: run /hooks inside Codex CLI to review and trust newly installed hooks.",
-        ),
-    }
-    spec = targets.get(ide_id)
-    if spec is None:
+    target = _hook_target(ide_id, config_path)
+    if target is None:
         return None
-    target_path, label, wire_fn, tip = spec
+    target_path, label, tip, kind = target
+    wire_fn: Callable[..., dict]
+    if ide_id == "claude_code":
+        wire_fn = partial(wire_claude_hooks, shell_guard=shell_guard)
+    else:
+        wire_fn = wire_cursor_hooks if kind == "cursor" else wire_codex_hooks
     return _confirm_and_wire_hook(
         console,
         prompt=f"Install {label} ({target_path})?",
@@ -524,6 +585,132 @@ def _wire_hooks_for_ide(
     )
 
 
+def _print_skipped(console: Console, name: str, exc: Exception) -> None:
+    console.print(
+        f"  [yellow]Skipped[/yellow] {rich_escape(_visible(name))}: {rich_escape(_visible(exc))}", soft_wrap=True
+    )
+
+
+def _confirm_mcp(ide: Any, *, interactive: bool, write_ide: bool, is_repo: bool) -> bool:
+    if interactive:
+        default_yes = ide.id == "vscode" and is_repo
+        suffix = " (not a git repo)" if ide.id == "vscode" and not is_repo else ""
+        return typer.confirm(f"Configure ai-wrap MCP for {ide.name} ({ide.config_path}){suffix}?", default=default_yes)
+    return write_ide and (ide.id != "vscode" or is_repo)
+
+
+def _wire_mcp_for_ide(
+    console: Console,
+    ide: Any,
+    root: Path,
+    *,
+    interactive: bool,
+    write_ide: bool,
+    dry_run: bool,
+    is_repo: bool,
+    only_wired: bool,
+) -> dict | None:
+    if not supports_mcp_wiring(ide.id):
+        return None
+    path = Path(ide.config_path)
+    if only_wired:
+        confirmed = mcp_entry_present(ide.id, path)
+    else:
+        confirmed = _confirm_mcp(ide, interactive=interactive, write_ide=write_ide, is_repo=is_repo)
+    if not confirmed:
+        return None
+    res = wire_ide_mcp(ide.id, root, config_path=path, dry_run=dry_run)
+    _change_line(console, res, ide.name, ide.config_path, dry_run=dry_run)
+    return res
+
+
+def _plugin_mcp_config(config_path: Path) -> Path:
+    return config_path.parent / "plugins" / "ai-wrap" / "mcp_config.json"
+
+
+def _note_not_wired(ide: Any, not_wired: list[str], *, mcp_done: bool, hooks_done: bool) -> None:
+    """Add the parts of `ide` that ai-wrap did not wire (and did not skip) to the refresh hint."""
+    hook_capable = ide.id == "antigravity" or _hook_target(ide.id, Path(ide.config_path)) is not None
+    parts = (("MCP", supports_mcp_wiring(ide.id), mcp_done), ("hooks", hook_capable, hooks_done))
+    missing = [part for part, capable, done in parts if capable and not done]
+    if missing and len(missing) == sum(capable for _part, capable, _done in parts):
+        not_wired.append(ide.name)
+    else:
+        not_wired.extend(f"{ide.name} {part}" for part in missing)
+
+
+def _wire_one_ide(
+    console: Console,
+    ide: Any,
+    root: Path,
+    *,
+    interactive: bool,
+    write_ide: bool,
+    dry_run: bool,
+    is_repo: bool,
+    shell_guard: bool,
+    only_wired: bool,
+    not_wired: list[str],
+) -> list[dict]:
+    """Wire one IDE's MCP entry and hooks; an unreadable config is reported and skipped, never fatal."""
+    results: list[dict] = []
+    config_path = Path(ide.config_path)
+    mcp_res: dict | None = None
+    mcp_skipped = False
+    try:
+        mcp_res = _wire_mcp_for_ide(
+            console,
+            ide,
+            root,
+            interactive=interactive,
+            write_ide=write_ide,
+            dry_run=dry_run,
+            is_repo=is_repo,
+            only_wired=only_wired,
+        )
+    except (ValueError, OSError) as exc:
+        _print_skipped(console, ide.name, exc)
+        mcp_skipped = True
+    if mcp_res:
+        results.append(mcp_res)
+
+    hooks_wired = True
+    hooks_skipped = False
+    wired_mcp = mcp_res is not None
+    try:
+        if only_wired:
+            hooks_wired = _hooks_wired(ide.id, config_path)
+            if ide.id == "antigravity":
+                # an installed plugin keeps (or lacks) its own MCP config as it is
+                wired_mcp = not _plugin_mcp_config(config_path).is_file()
+        hook_res = (
+            _wire_hooks_for_ide(
+                console,
+                ide.id,
+                config_path,
+                interactive=interactive,
+                write_ide=write_ide,
+                dry_run=dry_run,
+                wired_mcp=wired_mcp,
+                shell_guard=shell_guard,
+            )
+            if hooks_wired
+            else None
+        )
+    except (ValueError, OSError) as exc:
+        _print_skipped(console, ide.name, exc)
+        hook_res = None
+        hooks_skipped = True
+    if hook_res:
+        results.append(hook_res)
+    if only_wired:
+        mcp_done = mcp_res is not None or mcp_skipped
+        if ide.id == "antigravity" and _plugin_mcp_config(config_path).is_file():
+            mcp_done = True  # the plugin carries its own MCP config
+        _note_not_wired(ide, not_wired, mcp_done=mcp_done, hooks_done=hooks_wired or hooks_skipped)
+    return results
+
+
 def _wire_detected_ides(
     console: Console,
     root: Path,
@@ -533,6 +720,7 @@ def _wire_detected_ides(
     write_ide: bool,
     dry_run: bool,
     shell_guard: bool = False,
+    only_wired: bool = False,
 ) -> list[dict]:
     detected = [i for i in report.ides if i.detected]
     if not detected:
@@ -540,34 +728,29 @@ def _wire_detected_ides(
         return []
     is_repo = gitinfo.is_git_repo(root)
     wired: list[dict] = []
+    not_wired: list[str] = []
     for ide in detected:
-        confirmed = False
-        if supports_mcp_wiring(ide.id):
-            if interactive:
-                default_yes = ide.id == "vscode" and is_repo
-                suffix = " (not a git repo)" if ide.id == "vscode" and not is_repo else ""
-                confirmed = typer.confirm(
-                    f"Configure ai-wrap MCP for {ide.name} ({ide.config_path}){suffix}?",
-                    default=default_yes,
-                )
-            else:
-                confirmed = write_ide and (ide.id != "vscode" or is_repo)
-            if confirmed:
-                res = wire_ide_mcp(ide.id, root, config_path=Path(ide.config_path), dry_run=dry_run)
-                wired.append(res)
-                verb = "Would write" if dry_run else "Configured"
-                console.print(f"  [green]{verb}[/green] {ide.name} -> {ide.config_path}")
-        if hook_res := _wire_hooks_for_ide(
-            console,
-            ide.id,
-            Path(ide.config_path),
-            interactive=interactive,
-            write_ide=write_ide,
-            dry_run=dry_run,
-            wired_mcp=confirmed,
-            shell_guard=shell_guard,
-        ):
-            wired.append(hook_res)
+        wired.extend(
+            _wire_one_ide(
+                console,
+                ide,
+                root,
+                interactive=interactive,
+                write_ide=write_ide,
+                dry_run=dry_run,
+                is_repo=is_repo,
+                shell_guard=shell_guard,
+                only_wired=only_wired,
+                not_wired=not_wired,
+            )
+        )
+    if not_wired:
+        names = rich_escape(_visible(", ".join(not_wired)))
+        console.print(
+            f"[dim]Left alone (not wired by ai-wrap yet): {names}. "
+            "Run `ai-wrap setup` to choose which IDEs to wire.[/dim]",
+            soft_wrap=True,
+        )
     return wired
 
 
@@ -645,39 +828,74 @@ def _bootstrap_repo_step(console: Console, resolved: Path, *, interactive: bool,
 
 
 def _resolve_effective_shell_guard(shell_guard: bool | None, *, dry_run: bool) -> bool:
-    if shell_guard is not None:
-        if not dry_run:
-            set_shell_guard(shell_guard)
-        return shell_guard
+    """The shell-guard setting to wire with. A global config that cannot be loaded raises `ConfigError`."""
+    configured = load_global_config().setup.shell_guard
+    if shell_guard is None:
+        return configured
+    if not dry_run:
+        set_shell_guard(shell_guard)
+    return shell_guard
+
+
+def _try_toggle(console: Console, label: str, toggle: Callable[[], dict]) -> dict | None:
+    """Run one IDE's toggle; an unreadable file is reported and skipped (None), never fatal."""
     try:
-        return load_global_config().setup.shell_guard
-    except ConfigError:
-        return False
+        return toggle()
+    except (ValueError, OSError) as exc:
+        _print_skipped(console, label, exc)
+        return None
 
 
-def _apply_shell_guard_toggle(console: Console, *, enabled: bool, dry_run: bool) -> dict:
+def _toggle_ide_files(console: Console, *, enabled: bool, dry_run: bool) -> tuple[list[dict], bool, bool]:
+    """Apply the toggle to the wired IDEs: (results, hooks are installed somewhere, a file was skipped)."""
+    home = Path.home()
+    results: list[dict] = []
+    installed = False
+    skipped = False
+    plugins_dir = home / ".gemini" / "config" / "plugins"
+    if (plugins_dir / "ai-wrap" / "plugin.json").is_file():
+        installed = True
+        agy_res = _try_toggle(
+            console,
+            "Antigravity",
+            lambda: wire_antigravity_plugin(plugins_dir, include_mcp=False, shell_guard=enabled, dry_run=dry_run),
+        )
+        skipped = agy_res is None
+        results.extend([agy_res] if agy_res is not None else [])
+    claude_settings = home / ".claude" / "settings.json"
+    if claude_settings.is_file():
+        claude_res = _try_toggle(
+            console,
+            "Claude Code",
+            lambda: wire_claude_hooks(claude_settings, shell_guard=enabled, dry_run=dry_run, pre_tool_only=True),
+        )
+        skipped = skipped or claude_res is None
+        if claude_res is not None:
+            installed = installed or bool(claude_res["hooks_installed"])
+            results.append(claude_res)
+    return results, installed, skipped
+
+
+def _apply_shell_guard_toggle(console: Console, *, enabled: bool, dry_run: bool, skip_ide: bool = False) -> dict:
+    load_global_config()  # an unusable global config stops here, before anything is written
     if not dry_run:
         set_shell_guard(enabled)
-    home = Path.home()
-    wired_hooks: list[dict] = []
-    agy_cfg_dir = home / ".gemini" / "config"
-    agy_plugins_dir = agy_cfg_dir / "plugins"
-    if agy_cfg_dir.is_dir() or agy_plugins_dir.is_dir() or (home / ".gemini" / "antigravity").is_dir():
-        wired_hooks.append(
-            wire_antigravity_plugin(agy_plugins_dir, include_mcp=False, shell_guard=enabled, dry_run=dry_run)
+    saved = "Would save" if dry_run else "Saved"
+    if skip_ide:
+        console.print(f"{saved} shell_guard = {enabled}; IDE files left unchanged (--skip-ide).")
+        return {"shell_guard": enabled, "wired_hooks": [], "healthy": True, "dry_run": dry_run}
+    wired_hooks, installed, skipped = _toggle_ide_files(console, enabled=enabled, dry_run=dry_run)
+    if not installed and not skipped and not any(item["changed"] for item in wired_hooks):
+        console.print(
+            f"{saved} shell_guard = {enabled}. ai-wrap hooks are not installed in any IDE, so no IDE file changed; "
+            "run `ai-wrap setup` to install them."
         )
-    claude_dir = home / ".claude"
-    claude_settings = claude_dir / "settings.json"
-    if claude_dir.is_dir() or (home / ".claude.json").is_file() or claude_settings.is_file():
-        wired_hooks.append(wire_claude_hooks(claude_settings, shell_guard=enabled, dry_run=dry_run))
-
+        return {"shell_guard": enabled, "wired_hooks": [], "healthy": True, "dry_run": dry_run}
     verb = "Would update" if dry_run else "Updated"
     state_label = "enabled" if enabled else "disabled"
     console.print(f"[green]{verb}[/green] shell_guard = {enabled} ({state_label})")
     for item in wired_hooks:
-        console.print(f"  [green]{verb}[/green] {item['ide']} -> {item['path']}")
-    if not wired_hooks:
-        console.print("[dim]No Antigravity or Claude Code directories found.[/dim]")
+        _change_line(console, item, item["ide"], item["path"], dry_run=dry_run)
     return {"shell_guard": enabled, "wired_hooks": wired_hooks, "healthy": True, "dry_run": dry_run}
 
 
@@ -688,8 +906,8 @@ def _refresh_ide_integrations(
     dry_run: bool,
     shell_guard: bool | None,
 ) -> dict:
-    report = probe_machine(resolved, check_ollama=False)
     effective_guard = _resolve_effective_shell_guard(shell_guard, dry_run=dry_run)
+    report = probe_machine(resolved, check_ollama=False)
     wired_ides = _wire_detected_ides(
         console,
         resolved,
@@ -698,6 +916,7 @@ def _refresh_ide_integrations(
         write_ide=True,
         dry_run=dry_run,
         shell_guard=effective_guard,
+        only_wired=True,
     )
     try:
         final_cfg = load_global_config()
@@ -736,14 +955,19 @@ def run_setup_wizard(
         )
         verb = "Would remove" if dry_run else "Removed"
         for item in removed:
-            console.print(f"  [yellow]{verb}[/yellow] {item['ide']} ({item['path']})")
+            if item.get("error"):
+                _print_skipped(console, _HOOK_LABELS.get(item["ide"], item["ide"]), ValueError(item["error"]))
+            elif item.get("changed", True):
+                console.print(f"  [yellow]{verb}[/yellow] {item['ide']} ({item['path']})")
+            else:
+                console.print(f"  [dim]Unchanged[/dim] {item['ide']} ({item['path']})")
         if not removed:
             console.print("[dim]No installed ai-wrap IDE hooks found.[/dim]")
         return {"removed_hooks": removed, "healthy": True, "dry_run": dry_run}
     if refresh_ide:
         return _refresh_ide_integrations(console, resolved, dry_run=dry_run, shell_guard=shell_guard)
     if shell_guard is not None and not write_ide and pull_models is None and not no_ollama:
-        return _apply_shell_guard_toggle(console, enabled=shell_guard, dry_run=dry_run)
+        return _apply_shell_guard_toggle(console, enabled=shell_guard, dry_run=dry_run, skip_ide=skip_ide)
     interactive = sys.stdin.isatty() and not yes and not dry_run
     report = probe_machine(resolved, check_ollama=not no_ollama)
 

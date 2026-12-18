@@ -130,6 +130,38 @@
     {
       "description": "docs: describe test-suite isolation",
       "commit": "e3a626d"
+    },
+    {
+      "description": "test: isolate the suite from the host git config, home and working directory (#20)",
+      "commit": "54b859d"
+    },
+    {
+      "description": "test(setup): cover IDE hook ownership, backups and refresh scope",
+      "commit": "d156ea5"
+    },
+    {
+      "description": "fix(setup): update ai-wrap hook handlers in place and keep the first backup",
+      "commit": "39e5041"
+    },
+    {
+      "description": "fix(setup): limit refresh and the shell-guard toggle to wired IDEs; report unreadable configs",
+      "commit": "9c17411"
+    },
+    {
+      "description": "docs: describe IDE hook ownership and backups (D-0019)",
+      "commit": "ca49a38"
+    },
+    {
+      "description": "test(setup): cover broken configs, lone surrogates, backup names and exact hook command shapes",
+      "commit": "a3f615a"
+    },
+    {
+      "description": "fix(setup): stop IDE refresh on an unreadable global config and recognise only ai-wrap's own hook commands",
+      "commit": "782d7fb"
+    },
+    {
+      "description": "docs: describe the recognised hook commands, backup naming and the unreadable-config rule (D-0019)",
+      "commit": "244c717"
     }
   ],
   "active_working_set": [],
@@ -137,40 +169,35 @@
   "next_action": "Plan v1.5.0 (Cycle 10) or monitor v1.4.3 release feedback.",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "fix/test-git-isolation",
-  "head_sha": "e3a626dc999e9b17d9b33a4f8add5257696f9504",
+  "branch": "fix/ide-hook-ownership",
+  "head_sha": "244c717bb4305f9d065a498ad068636543c79e64",
   "recent_commits": [
     {
-      "sha": "e3a626d",
-      "subject": "docs: describe test-suite isolation",
+      "sha": "244c717",
+      "subject": "docs: describe the recognised hook commands, backup naming and the unreadable-config rule (D-0019)",
       "date": "2026-12-18"
     },
     {
-      "sha": "7f44d0e",
-      "subject": "test: isolate git config, home and working directory in conftest",
+      "sha": "782d7fb",
+      "subject": "fix(setup): stop IDE refresh on an unreadable global config and recognise only ai-wrap's own hook commands",
       "date": "2026-12-18"
     },
     {
-      "sha": "317f77c",
-      "subject": "test: check that the suite is isolated from the host environment",
+      "sha": "a3f615a",
+      "subject": "test(setup): cover broken configs, lone surrogates, backup names and exact hook command shapes",
       "date": "2026-12-18"
     },
     {
-      "sha": "05000f6",
-      "subject": "chore: release v1.4.3 — tier0 telemetry attribution, init stack aliases & handoff refresh (#19)",
-      "date": "2026-12-13"
+      "sha": "e255367",
+      "subject": "chore(context): refresh handoff",
+      "date": "2026-12-18"
     },
     {
-      "sha": "6dc9be2",
-      "subject": "fix(tier0,cli): credit compress_on_fail telemetry under tier0 and add init stack aliases (#18)",
-      "date": "2026-12-13"
+      "sha": "ca49a38",
+      "subject": "docs: describe IDE hook ownership and backups (D-0019)",
+      "date": "2026-12-18"
     }
   ],
-  "working_tree_changes": [
-    {
-      "status": " M",
-      "path": "tests/test_mcp_server.py"
-    }
-  ],
-  "updated_at": "2026-12-18T01:40:58.452905Z"
+  "working_tree_changes": [],
+  "updated_at": "2026-12-18T17:59:20.780027Z"
 }

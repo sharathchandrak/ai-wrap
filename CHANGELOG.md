@@ -7,6 +7,9 @@ All notable changes to `ai-wrap` are documented in this file.
 ### Changed
 - **Test-suite isolation (`tests/conftest.py`, `tests/test_suite_isolation.py`):** tests run with a private working directory, home directory and git configuration, independent of the developer's git config, environment and the directory pytest starts in.
 
+### Fixed
+- **IDE hook wiring keeps your own handlers (`system/ide_wire.py`, `system/wizard.py`):** `setup`, `--refresh-ide`, `--shell-guard`/`--no-shell-guard` and `--remove-hooks` change only ai-wrap's own hook handlers, in place; handlers you or other tools added stay. The first `.ai-wrap.bak` stays an exact copy of the original, later changes add timestamped backups (newest three kept), and unchanged configs are not rewritten. `--refresh-ide` updates only IDEs ai-wrap already wired, and `--dry-run` lists each file it would change. An unreadable IDE config no longer stops setup, and a broken `~/.ai-wrap/config.toml` (or a `default_profile` that names no profile) shows as a `doctor` check instead of a crash; `--refresh-ide` and the shell-guard toggle stop before changing any IDE file when that config cannot be loaded.
+
 ## [1.4.3] — 2026-12-13
 
 ### Fixed
