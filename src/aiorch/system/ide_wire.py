@@ -5,10 +5,12 @@ from __future__ import annotations
 import copy
 import importlib.resources
 import json
+import os
 import re
-import shlex
 import shutil
 import sys
+import tempfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -51,38 +53,44 @@ def build_mcp_entry(root: Path, *, include_type: bool = True, include_path: bool
     return entry
 
 
-_CLI_NAME = re.compile(r"ai-wrap", re.IGNORECASE)
-_PYTHON_NAME = re.compile(r"python(?:w)?(?:\d+(?:\.\d+)*)?t?|py", re.IGNORECASE)
-_LAUNCHER_NAME = re.compile(r"uvx?", re.IGNORECASE)
+_ASCII_FOLD = re.IGNORECASE | re.ASCII  # letters fold in ASCII only: a dotless "ı" is not an "i"
+_CLI_NAME = re.compile(r"ai-wrap", _ASCII_FOLD)
+_PYTHON_NAME = re.compile(r"python(?:w)?(?:\d+(?:\.\d+)*)?t?|py", _ASCII_FOLD)
+_LAUNCHER_NAME = re.compile(r"uvx?", _ASCII_FOLD)
+_EXE_SUFFIX = re.compile(r"\.exe\Z", _ASCII_FOLD)
+_BLANKS = re.compile(r"[ \t]+")
 _HOOK_MODULE = "aiorch.hooks"
 _VALUE_LONG_OPTIONS = frozenset({"--check-hash-based-pycs"})
+_UV_VALUE_OPTIONS = frozenset({"--project", "--directory", "--config-file", "--cache-dir", "--python", "-p"})
+
+# The command shapes ai-wrap has written (v0.8.0 to now), after the program:
+#   ai-wrap hook-event <event> [--format <format>]            (on PATH, or the frozen executable)
+#   <python> -m aiorch.hooks <event> [--format <format>]      (fallback; interpreter options may precede -m)
+# Also counted: `python -m aiorch.entrypoint hook-event <event> ...`, and `uv run` / `uvx` in front of ai-wrap.
+# Anything else on the line (more words, operators, redirections, a second command, line breaks) is the user's own.
+_HOOK_EVENTS = frozenset({"session-start", "stop", "pre-tool"})
+_HOOK_FORMATS = frozenset({"claude", "cursor", "codex", "antigravity"})
 
 
 def _program_and_words(command: str) -> tuple[str, list[str]] | None:
-    """Split a hook command line into its program (unquoted) and the remaining words."""
-    text = command.strip()
+    """Split a hook command line into its program (unquoted) and the remaining words (spaces and tabs only)."""
+    text = command.strip(" \t")
     if text.startswith("& "):  # PowerShell call operator
-        text = text[2:].lstrip()
+        text = text[2:].lstrip(" \t")
     if not text:
         return None
-    if text[0] == '"':
-        end = text.find('"', 1)
-        return (text[1:end], text[end + 1 :].split()) if end > 1 else None
-    if text[0] == "'":
-        lexer = shlex.shlex(text, posix=True)
-        lexer.whitespace_split = True
-        try:
-            words = list(lexer)
-        except ValueError:
+    if text[0] in "\"'":
+        end = text.find(text[0], 1)
+        rest = text[end + 1 :] if end > 1 else ""
+        if end <= 1 or (rest and rest[0] not in " \t"):
             return None
-        return (words[0], words[1:]) if words else None
-    words = text.split()
+        return text[1:end], [w for w in _BLANKS.split(rest) if w]
+    words = _BLANKS.split(text)
     return words[0], words[1:]
 
 
 def _base_name(program: str) -> str:
-    name = re.split(r"[\\/]", program)[-1]
-    return name[:-4] if name.lower().endswith(".exe") else name
+    return _EXE_SUFFIX.sub("", re.split(r"[\\/]", program)[-1])
 
 
 def _module_words(words: list[str]) -> list[str] | None:
@@ -93,7 +101,7 @@ def _module_words(words: list[str]) -> list[str] | None:
         if word in _VALUE_LONG_OPTIONS:
             i += 2
             continue
-        if word.startswith("--"):
+        if word.startswith("--") or word.startswith("-V:"):  # `py -V:<tag>` selects an interpreter
             i += 1
             continue
         if not word.startswith("-") or word == "-":
@@ -113,13 +121,43 @@ def _module_words(words: list[str]) -> list[str] | None:
     return None
 
 
-def is_ai_wrap_handler(command: object) -> bool:
-    """True when a hook command line runs ai-wrap's own hook entry point.
+def _is_hook_tail(words: list[str], *, event_required: bool) -> bool:
+    """True for `<event> [--format <format>]`, the whole rest of a command ai-wrap writes."""
+    if not words:
+        return not event_required
+    if words[0] not in _HOOK_EVENTS:
+        return False
+    rest = words[1:]
+    return not rest or (len(rest) == 2 and rest[0] == "--format" and rest[1] in _HOOK_FORMATS)
 
-    Decided from the command's first word, so another tool's `hook-event` command or a user's wrapper script is never
-    mistaken for ai-wrap's: a missed handler only adds a duplicate, a wrong match would remove someone else's entry.
+
+def _skip_options(words: list[str], start: int) -> int:
+    i = start
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in _UV_VALUE_OPTIONS else 1
+    return i
+
+
+def _launcher_runs_hook(name: str, words: list[str]) -> bool:
+    """`uv [options] run [options] ai-wrap hook-event ...` and `uvx [options] ai-wrap hook-event ...`."""
+    i = _skip_options(words, 0)
+    if name.lower() == "uv":
+        if words[i : i + 1] != ["run"]:
+            return False
+        i = _skip_options(words, i + 1)
+    if i >= len(words) or _CLI_NAME.fullmatch(_base_name(words[i])) is None:
+        return False
+    return words[i + 1 : i + 2] == ["hook-event"] and _is_hook_tail(words[i + 2 :], event_required=True)
+
+
+def is_ai_wrap_handler(command: object) -> bool:
+    """True when a hook command line is one ai-wrap writes: its own hook entry point and nothing else.
+
+    Decided from the command's first word and its exact tail, so another tool's `hook-event` command, a user's wrapper
+    script, or a line where the user added a redirect or a second command is never mistaken for ai-wrap's: a missed
+    handler only adds a duplicate, a wrong match would change or remove someone else's entry.
     """
-    if not isinstance(command, str):
+    if not isinstance(command, str) or "\r" in command or "\n" in command:
         return False
     split = _program_and_words(command)
     if split is None:
@@ -127,19 +165,15 @@ def is_ai_wrap_handler(command: object) -> bool:
     program, words = split
     name = _base_name(program)
     if _CLI_NAME.fullmatch(name):
-        return words[:1] == ["hook-event"]
+        return words[:1] == ["hook-event"] and _is_hook_tail(words[1:], event_required=True)
     if _PYTHON_NAME.fullmatch(name):
         tail = _module_words(words)
-        return bool(tail) and (tail[0] == _HOOK_MODULE or tail[:2] == ["aiorch.entrypoint", "hook-event"])
-    if _LAUNCHER_NAME.fullmatch(name):
-        if name.lower() == "uv":
-            if "run" not in words:
-                return False
-            words = words[words.index("run") + 1 :]
-        while words and words[0].startswith("-"):
-            words = words[1:]
-        return len(words) >= 2 and _CLI_NAME.fullmatch(_base_name(words[0])) is not None and words[1] == "hook-event"
-    return False
+        if not tail:
+            return False
+        if tail[0] == _HOOK_MODULE:
+            return _is_hook_tail(tail[1:], event_required=False)
+        return tail[:2] == ["aiorch.entrypoint", "hook-event"] and _is_hook_tail(tail[2:], event_required=True)
+    return _LAUNCHER_NAME.fullmatch(name) is not None and _launcher_runs_hook(name, words)
 
 
 _BOM = b"\xef\xbb\xbf"
@@ -148,7 +182,11 @@ _KEEP_TIMESTAMPED_BACKUPS = 3
 _MAX_INDENT = 8
 
 
-def _load_json_config(path: Path) -> tuple[dict, bytes | None]:
+_MCP_HAND_EDIT = "add the ai-wrap entry by hand (`ai-wrap mcp config` prints it)"
+_HOOKS_HAND_EDIT = "add ai-wrap's hook entries by hand"
+
+
+def _load_json_config(path: Path, *, hand_edit: str = _MCP_HAND_EDIT) -> tuple[dict, bytes | None]:
     """Read an IDE JSON object. A missing file gives ({}, None); an empty file counts as an empty object."""
     if not path.exists():
         return {}, None
@@ -167,7 +205,7 @@ def _load_json_config(path: Path) -> tuple[dict, bytes | None]:
     except json.JSONDecodeError as exc:
         raise ValueError(
             f"Left {path} unchanged: it is not plain JSON ({exc.msg}, line {exc.lineno}). "
-            "Remove comments or trailing commas, or add the ai-wrap entry by hand (`ai-wrap mcp config` prints it)."
+            f"Remove comments or trailing commas, or {hand_edit}."
         ) from exc
     if not isinstance(loaded, dict):
         raise ValueError(f"Left {path} unchanged: expected a JSON object at the top level.")
@@ -182,10 +220,17 @@ def _detect_indent(text: str) -> int | str:
     return "\t" if "\t" in lead else min(len(lead), _MAX_INDENT)
 
 
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
 def _render_like(original: bytes | None, data: dict) -> str:
-    """Serialize `data` with the indent and line endings of the file it replaces (the BOM is not written)."""
+    """Serialize `data` with the indent and line endings of the file it replaces (the BOM is not written).
+
+    Text is written as it is; a lone surrogate (valid as a JSON escape, not encodable as UTF-8) stays an escape.
+    """
     previous = original.decode("utf-8", errors="replace") if original else ""
-    text = json.dumps(data, indent=_detect_indent(previous), ensure_ascii=False) + "\n"
+    text = json.dumps(data, indent=_detect_indent(previous), ensure_ascii=False)
+    text = _LONE_SURROGATE.sub(lambda match: f"\\u{ord(match.group()):04x}", text) + "\n"
     return text.replace("\n", "\r\n") if b"\r\n" in (original or b"") else text
 
 
@@ -193,40 +238,65 @@ def _backup_sibling(path: Path, suffix: str) -> Path:
     return path.with_name(f"{path.name}.ai-wrap{suffix}")
 
 
-def _prune_timestamped_backups(path: Path) -> None:
+def _timestamped_backups(path: Path) -> list[tuple[tuple[str, int], Path]]:
+    """Timestamped backups of `path` as ((stamp, number), file), oldest first; a plain stamp is number 1."""
     pattern = re.compile(rf"^{re.escape(path.name)}\.ai-wrap\.(\d{{8}}T\d{{12}}Z)(?:-(\d+))?\.bak$")
     found: list[tuple[tuple[str, int], Path]] = []
     for sibling in path.parent.iterdir():
         match = pattern.match(sibling.name)
         if match:
             found.append(((match.group(1), int(match.group(2) or 1)), sibling))
-    found.sort(key=lambda item: item[0])
+    return sorted(found, key=lambda item: item[0])
+
+
+def _prune_timestamped_backups(path: Path, keep: Path) -> None:
+    """Delete all but the newest timestamped backups; `keep` (the one just written) is never deleted."""
+    found = _timestamped_backups(path)
     for _key, stale in found[:-_KEEP_TIMESTAMPED_BACKUPS]:
+        if stale == keep:
+            continue
         try:
             stale.unlink()
         except OSError:
             pass
 
 
-def backup_once(path: Path, raw: bytes) -> Path:
-    """Keep an exact copy of `raw` before `path` changes.
+def _write_bytes(path: Path, raw: bytes) -> None:
+    """Write `raw` exactly (no decoding), through a temp file in the same folder."""
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw)
+        for attempt in range(5):
+            try:
+                os.replace(tmp_name, path)
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.02 * (2**attempt))
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
 
-    The first copy is `<name>.ai-wrap.bak` and is never replaced. Later copies are `<name>.ai-wrap.<UTC time>.bak`,
-    and only the newest three of those are kept.
+
+def backup_once(path: Path, raw: bytes) -> Path:
+    """Keep an exact copy of `raw` (bytes, never decoded) before `path` changes.
+
+    The first copy is `<name>.ai-wrap.bak` and is never replaced. Later copies are `<name>.ai-wrap.<UTC time>.bak`
+    (`-<n>` is added when that time is taken, one above the highest number in use), and only the newest three of those
+    are kept; the copy written by this call is always kept.
     """
-    text = raw.decode("utf-8")  # byte-exact for valid UTF-8, BOM and CRLF included
     first = _backup_sibling(path, ".bak")
     if not first.exists():
-        atomic_write_text(first, text)
+        _write_bytes(first, raw)
         return first
     stamp = datetime.now(UTC).strftime(_STAMP_FORMAT) + "Z"
-    target = _backup_sibling(path, f".{stamp}.bak")
-    attempt = 1
-    while target.exists():
-        attempt += 1
-        target = _backup_sibling(path, f".{stamp}-{attempt}.bak")
-    atomic_write_text(target, text)
-    _prune_timestamped_backups(path)
+    taken = [number for (found_stamp, number), _file in _timestamped_backups(path) if found_stamp == stamp]
+    number = max(taken) + 1 if taken else 1
+    target = _backup_sibling(path, f".{stamp}.bak" if number == 1 else f".{stamp}-{number}.bak")
+    _write_bytes(target, raw)
+    _prune_timestamped_backups(path, target)
     return target
 
 
@@ -237,8 +307,9 @@ def _write_config(
     changed = data != before
     if not changed or dry_run:
         return changed, None
+    text = _render_like(original, data)  # rendered before anything is written
     backup = backup_once(path, original) if original is not None else None
-    atomic_write_text(path, _render_like(original, data))
+    atomic_write_text(path, text)
     return True, str(backup) if backup is not None else None
 
 
@@ -479,7 +550,7 @@ def _wire_claude_style_hooks(
     remove: bool = False,
     pre_tool_only: bool = False,
 ) -> dict:
-    data, original = _load_json_config(settings_path)
+    data, original = _load_json_config(settings_path, hand_edit=_HOOKS_HAND_EDIT)
     before = copy.deepcopy(data)
     hooks_section = _expect_object(data.get("hooks"), "hooks", settings_path)
     had_hooks = bool(hooks_section)
@@ -562,7 +633,7 @@ def wire_cursor_hooks(
     remove: bool = False,
 ) -> dict:
     """Idempotently install or remove ai-wrap sessionStart/stop hooks in Cursor hooks.json."""
-    data, original = _load_json_config(hooks_path)
+    data, original = _load_json_config(hooks_path, hand_edit=_HOOKS_HAND_EDIT)
     before = copy.deepcopy(data)
     hooks_section = _expect_object(data.get("hooks"), "hooks", hooks_path)
     had_hooks = bool(hooks_section)
@@ -591,7 +662,7 @@ def hooks_present(path: Path, kind: str) -> bool:
     """True when a hooks file holds an ai-wrap handler; `kind` is "cursor" or a Claude-style file ("claude")."""
     if not path.is_file():
         return False
-    data, _raw = _load_json_config(path)
+    data, _raw = _load_json_config(path, hand_edit=_HOOKS_HAND_EDIT)
     hooks_section = data.get("hooks")
     if not isinstance(hooks_section, dict):
         return False

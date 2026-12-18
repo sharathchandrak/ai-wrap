@@ -520,12 +520,17 @@ def _probe_local_runtime(
     return ollama_status, lr
 
 
-def _config_or_default() -> GlobalConfig:
-    """The global config, or the defaults when the file cannot be used (`doctor` reports it separately)."""
+def _usable_config(cfg: GlobalConfig | None) -> GlobalConfig:
+    """`cfg` (or the global config) when the probe can run with it, else the defaults.
+
+    A file that cannot be read, or a `default_profile` that names no profile, is reported by `doctor` as its own row.
+    """
     try:
-        return load_global_config()
+        active = cfg if cfg is not None else load_global_config()
+        active.profile()
     except ConfigError:
         return GlobalConfig()
+    return active
 
 
 def probe_machine(
@@ -548,7 +553,7 @@ def probe_machine(
     run = runner or _default_run
     find_bin = which or shutil.which
     env_map = env if env is not None else os.environ
-    active_cfg = cfg if cfg is not None else _config_or_default()
+    active_cfg = _usable_config(cfg)
 
     ram_gb = detect_ram_gb(system=sys_name, runner=run)
     gpus = detect_gpus(system=sys_name, arch=arch_name, ram_gb=ram_gb, runner=run, which=find_bin)
