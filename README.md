@@ -80,7 +80,7 @@ uv run ai-wrap --help
 ```bash
 ai-wrap --version            # print installed ai-wrap version (-V)
 ai-wrap setup                # scans GPU/RAM, picks profile (cpu|6gb|12gb|24gb) + models, inits repo, wires IDEs
-ai-wrap setup --shell-guard  # also wire opt-in split allow/ask PreToolUse shell offload hook
+ai-wrap setup --shell-guard  # turn on the opt-in split allow/ask PreToolUse shell offload hook (where ai-wrap hooks are installed)
 ai-wrap setup --refresh-ide  # update MCP/hooks/plugin in IDEs ai-wrap already wired (models unchanged; --dry-run previews)
 ai-wrap doctor               # read-only check of OS/GPU, local runtime, llmfit, IDEs, Antigravity plugin, and .ai-context/
 ai-wrap init --global        # write default config.toml manually
@@ -158,7 +158,7 @@ ai-wrap history --help                # query, diff, restore, and prune local te
 
 - **Default shims** (`claude`, `cursor`, `cline`) are created by `ai-wrap resume`. `copilot` and `agents` are written only when you request them with `--target` or `--all`.
 - Shims carry an `<!-- ai-wrap:managed -->` marker, are added to `.git/info/exclude`, and are refreshed by the stop hook when git state changes. An existing hand-written `AGENTS.md` (or any unmanaged shim file) is never overwritten unless you pass `--force`.
-- **Lifecycle hooks** (`ai-wrap setup` / `ai-wrap setup --shell-guard`) load warm handoff context at session start across **Antigravity**, **Claude Code**, **Cursor** (`~/.cursor/hooks.json`), and **Codex CLI** (`~/.codex/hooks.json` / `$CODEX_HOME`), and `ai-wrap setup --remove-hooks` removes ai-wrap's hook handlers and leaves your own and other tools' handlers in place (MCP server entries stay; delete the `ai-wrap` entry by hand if you no longer want it). Before changing an IDE config ai-wrap keeps an exact copy as `<file>.ai-wrap.bak` (first change) and timestamped copies of later changes (newest three). `ai-wrap hook install` adds the optional git `post-commit` staleness reminder. OpenCode and other `AGENTS.md`-compatible tools use `ai-wrap sync-ide --target agents`. Hook executions are recorded in `.ai-context/local/last_hook.json`.
+- **Lifecycle hooks** (`ai-wrap setup`; `ai-wrap setup --shell-guard` only switches the opt-in `PreToolUse` hook where ai-wrap hooks are already installed) load warm handoff context at session start across **Antigravity**, **Claude Code**, **Cursor** (`~/.cursor/hooks.json`), and **Codex CLI** (`~/.codex/hooks.json` / `$CODEX_HOME`), and `ai-wrap setup --remove-hooks` removes ai-wrap's hook handlers and leaves your own and other tools' handlers in place (MCP server entries stay; delete the `ai-wrap` entry by hand if you no longer want it). Before changing an IDE config ai-wrap keeps an exact copy as `<file>.ai-wrap.bak` (first change) and timestamped copies of later changes (newest three). `ai-wrap hook install` adds the optional git `post-commit` staleness reminder. OpenCode and other `AGENTS.md`-compatible tools use `ai-wrap sync-ide --target agents`. Hook executions are recorded in `.ai-context/local/last_hook.json`.
 
 ---
 
