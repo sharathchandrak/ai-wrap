@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
 from aiorch.cli import app
-from aiorch.config import global_config_path, load_global_config
+from aiorch.config import GlobalConfig, global_config_path, load_global_config
 from aiorch.system.ide_wire import (
     build_mcp_entry,
     resolve_hook_command,
@@ -17,8 +19,8 @@ from aiorch.system.ide_wire import (
     wire_claude_hooks,
     wire_cursor_hooks,
 )
-from aiorch.system.probe import DetectedIde, MachineReport, OllamaStatus
-from aiorch.system.wizard import build_doctor_checks
+from aiorch.system.probe import DetectedIde, MachineReport, OllamaStatus, probe_machine
+from aiorch.system.wizard import _print_skipped, build_doctor_checks
 
 runner = CliRunner()
 
@@ -394,9 +396,11 @@ def test_setup_reports_broken_global_config_in_one_line(
     config = _break_global_config()
     _patch_probe(monkeypatch, _report([]))
     dry = runner.invoke(app, ["setup", "--path", str(git_repo), "--refresh-ide", "--dry-run"])
-    assert dry.exception is None, repr(dry.exception)
-    assert dry.exit_code == 0, dry.output
-    assert "Global config" in dry.output
+    assert isinstance(dry.exception, SystemExit), repr(dry.exception)
+    assert dry.exit_code == 1
+    assert "Traceback" not in dry.output
+    assert _squash(str(config)) in _squash(dry.output)
+    assert "ai-wrap init --global" in _flat(dry.output)
 
     full = runner.invoke(app, ["setup", "--path", str(git_repo), "--yes", "--no-ollama"])
     assert isinstance(full.exception, SystemExit), repr(full.exception)
@@ -404,3 +408,344 @@ def test_setup_reports_broken_global_config_in_one_line(
     assert "Traceback" not in full.output
     assert _squash(str(config)) in _squash(full.output)
     assert "ai-wrap init --global" in _flat(full.output)
+
+
+# --- a global config that cannot be loaded stops refresh and the toggle before any IDE write -----------------------
+
+
+def _guarded_home(home: Path) -> dict[str, Path]:
+    """Claude Code and the Antigravity plugin wired with the shell guard on."""
+    paths = {"claude": home / ".claude" / "settings.json", "plugins": home / ".gemini" / "config" / "plugins"}
+    wire_claude_hooks(paths["claude"], shell_guard=True)
+    wire_antigravity_plugin(paths["plugins"], shell_guard=True)
+    return paths
+
+
+def _pre_tool_commands(settings: Path) -> list[str]:
+    return [c for c in _claude_commands(_read_json(settings), "PreToolUse") if _is_ours(c)]
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["write", "dry-run"])
+def test_refresh_stops_when_the_global_config_cannot_be_loaded(
+    dry_run: bool, git_repo: Path, user_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _guarded_home(user_home)
+    _patch_probe(
+        monkeypatch,
+        _report(
+            [
+                _ide("antigravity", "Antigravity", user_home / ".gemini" / "config" / "mcp_config.json"),
+                _ide("claude_code", "Claude Code", user_home / ".claude.json"),
+            ]
+        ),
+    )
+    config = _break_global_config()
+    before = _snapshot(user_home)
+    args = ["setup", "--path", str(git_repo), "--refresh-ide", *(["--dry-run"] if dry_run else [])]
+    result = runner.invoke(app, args)
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 1
+    assert "Traceback" not in result.output
+    assert _squash(str(config)) in _squash(result.output)
+    assert "ai-wrap init --global" in _flat(result.output)
+    assert _snapshot(user_home) == before
+    assert len(_pre_tool_commands(paths["claude"])) == 1
+    assert "PreToolUse" in _read_json(paths["plugins"] / "ai-wrap" / "hooks.json")["ai-wrap-handoff"]
+
+
+@pytest.mark.parametrize("flag", ["--shell-guard", "--no-shell-guard"])
+@pytest.mark.parametrize("dry_run", [False, True], ids=["write", "dry-run"])
+def test_shell_guard_toggle_stops_when_the_global_config_cannot_be_loaded(
+    flag: str, dry_run: bool, user_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _forbid_probe(monkeypatch)
+    _guarded_home(user_home)
+    config = _break_global_config()
+    before = _snapshot(user_home)
+    result = runner.invoke(app, ["setup", flag, *(["--dry-run"] if dry_run else [])])
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 1
+    assert _squash(str(config)) in _squash(result.output)
+    assert "ai-wrap init --global" in _flat(result.output)
+    assert _snapshot(user_home) == before
+
+
+def test_refresh_reads_shell_guard_from_a_config_with_an_unknown_profile(
+    git_repo: Path, user_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _guarded_home(user_home)
+    _patch_probe(monkeypatch, _report([_ide("claude_code", "Claude Code", user_home / ".claude.json")]))
+    config = _break_global_config(unknown_profile=True)
+    config.write_text('default_profile = "nope"\n\n[setup]\nshell_guard = true\n', encoding="utf-8")
+    before = _snapshot(user_home)
+    dry = runner.invoke(app, ["setup", "--path", str(git_repo), "--refresh-ide", "--dry-run"])
+    assert isinstance(dry.exception, SystemExit) or dry.exception is None, repr(dry.exception)
+    assert "Would update" not in dry.output
+    assert _snapshot(user_home) == before
+    result = runner.invoke(app, ["setup", "--path", str(git_repo), "--refresh-ide"])
+    assert result.exception is None or isinstance(result.exception, SystemExit), repr(result.exception)
+    assert "Unchanged" in result.output
+    assert len(_pre_tool_commands(paths["claude"])) == 1
+    assert _snapshot(user_home) == before
+
+
+# --- an unknown default_profile does not crash the probe (no probe mock) -----------------------------------------
+
+
+def test_probe_machine_runs_with_an_unknown_default_profile(git_repo: Path, user_home: Path) -> None:
+    _break_global_config(unknown_profile=True)
+    assert probe_machine(git_repo, check_ollama=False).recommended_profile
+    assert probe_machine(git_repo, check_ollama=False, cfg=GlobalConfig(default_profile="nope")).recommended_profile
+
+
+@pytest.mark.parametrize("as_json", [True, False], ids=["json", "text"])
+def test_doctor_shows_unknown_default_profile_as_a_row(git_repo: Path, user_home: Path, as_json: bool) -> None:
+    _break_global_config(unknown_profile=True)
+    result = runner.invoke(app, ["doctor", "--path", str(git_repo), "--no-ollama", *(["--json"] if as_json else [])])
+    assert result.exception is None or isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 1
+    assert "Traceback" not in result.output
+    if as_json:
+        row = _config_row(json.loads(result.output)["checks"])
+        assert row["status"] == "MISSING" and "nope" in row["detail"] and "ai-wrap init --global" in row["fix"]
+    else:
+        assert "Global config" in result.output
+
+
+def test_mcp_doctor_returns_the_report_for_an_unknown_default_profile(git_repo: Path, user_home: Path) -> None:
+    from aiorch.mcp import tools
+
+    _break_global_config(unknown_profile=True)
+    report = json.loads(tools._doctor_report(git_repo, {"no_ollama": True}))
+    row = _config_row(report["checks"])
+    assert row["status"] == "MISSING" and "nope" in row["detail"]
+    assert report["healthy"] is False
+
+
+# --- toggle guidance --------------------------------------------------------------------------------------------
+
+
+def test_toggle_that_removes_only_the_pre_tool_handler_reports_the_change(
+    user_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _forbid_probe(monkeypatch)
+    settings = user_home / ".claude" / "settings.json"
+    _write_json(
+        settings,
+        {
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": "Bash", "hooks": [_handler("ai-wrap hook-event pre-tool --format claude", 5)]}
+                ]
+            }
+        },
+    )
+    result = runner.invoke(app, ["setup", "--no-shell-guard"])
+    assert result.exit_code == 0, result.output
+    assert "PreToolUse" not in _read_json(settings).get("hooks", {})
+    flat = _flat(result.output)
+    assert "not installed in any IDE" not in flat
+    assert "Updated shell_guard = False (disabled)" in flat
+    assert "Updated claude_code_hooks" in flat
+
+
+def test_toggle_with_an_unreadable_claude_file_does_not_claim_hooks_are_missing(
+    user_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _forbid_probe(monkeypatch)
+    settings = user_home / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    stop = '{"hooks": [{"type": "command", "command": "ai-wrap hook-event stop"}]}'
+    jsonc = f'{{\n  // mine\n  "hooks": {{"Stop": [{stop}]}}\n}}\n'.encode()
+    settings.write_bytes(jsonc)
+    result = runner.invoke(app, ["setup", "--shell-guard"])
+    assert result.exit_code == 0, result.output
+    flat = _flat(result.output)
+    assert flat.count("Skipped Claude Code:") == 1
+    assert "not installed in any IDE" not in flat
+    assert settings.read_bytes() == jsonc
+
+
+# --- refresh hint -----------------------------------------------------------------------------------------------
+
+
+def _hint(output: str) -> str | None:
+    flat = _flat(output)
+    if "Left alone (not wired by ai-wrap yet):" not in flat:
+        return None
+    return flat.split("Left alone (not wired by ai-wrap yet):", 1)[1].split(". Run `ai-wrap setup`", 1)[0].strip()
+
+
+def test_refresh_hint_counts_the_antigravity_plugin_mcp_config_as_wired(
+    git_repo: Path, user_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wire_antigravity_plugin(user_home / ".gemini" / "config" / "plugins", include_mcp=True)
+    _patch_probe(
+        monkeypatch, _report([_ide("antigravity", "Antigravity", user_home / ".gemini" / "config" / "mcp_config.json")])
+    )
+    result = runner.invoke(app, ["setup", "--path", str(git_repo), "--refresh-ide"])
+    assert result.exit_code == 0, result.output
+    assert _hint(result.output) is None, result.output
+
+
+def test_refresh_hint_leaves_out_a_part_that_was_skipped(
+    git_repo: Path, user_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mcp = user_home / ".cursor" / "mcp.json"
+    mcp.parent.mkdir()
+    jsonc = b'{\n  // mine\n  "mcpServers": {"ai-wrap": {"command": "x"}}\n}\n'
+    mcp.write_bytes(jsonc)
+    _patch_probe(monkeypatch, _report([_ide("cursor", "Cursor", mcp)]))
+    result = runner.invoke(app, ["setup", "--path", str(git_repo), "--refresh-ide"])
+    assert result.exit_code == 0, result.output
+    assert _flat(result.output).count("Skipped Cursor:") == 1
+    assert _hint(result.output) == "Cursor hooks"
+    assert mcp.read_bytes() == jsonc
+
+
+# --- unreadable hook files during setup and refresh -------------------------------------------------------------
+
+
+def test_setup_continues_past_an_unreadable_hooks_file(
+    git_repo: Path, user_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (user_home / ".cursor").mkdir()
+    (user_home / ".codex").mkdir()
+    codex = user_home / ".codex" / "hooks.json"
+    jsonc = b'{\n  // mine\n  "hooks": {}\n}\n'
+    codex.write_bytes(jsonc)
+    _patch_probe(
+        monkeypatch,
+        _report([_ide("codex", "Codex CLI", codex), _ide("cursor", "Cursor", user_home / ".cursor" / "mcp.json")]),
+    )
+    result = runner.invoke(app, ["setup", "--path", str(git_repo), "--yes", "--no-ollama", "--write-ide"])
+    assert result.exception is None or isinstance(result.exception, SystemExit), repr(result.exception)
+    flat = _flat(result.output)
+    assert flat.count("Skipped Codex CLI:") == 1 and "add ai-wrap's hook entries by hand" in flat
+    assert "ai-wrap mcp config" not in flat
+    assert codex.read_bytes() == jsonc
+    assert "ai-wrap" in _read_json(user_home / ".cursor" / "mcp.json")["mcpServers"]
+    assert any(_is_ours(e.get("command")) for e in _read_json(user_home / ".cursor" / "hooks.json")["hooks"]["stop"])
+
+
+def test_refresh_continues_past_an_unreadable_hooks_file(
+    git_repo: Path, user_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude = user_home / ".claude" / "settings.json"
+    claude.parent.mkdir()
+    jsonc = b'{\n  // mine\n  "hooks": {}\n}\n'
+    claude.write_bytes(jsonc)
+    cursor_hooks = user_home / ".cursor" / "hooks.json"
+    wire_cursor_hooks(cursor_hooks)
+    stale = cursor_hooks.read_bytes().replace(b"stop", b"stop --format claude")
+    cursor_hooks.write_bytes(stale)
+    _patch_probe(
+        monkeypatch,
+        _report(
+            [
+                _ide("claude_code", "Claude Code", user_home / ".claude.json"),
+                _ide("cursor", "Cursor", user_home / ".cursor" / "mcp.json"),
+            ]
+        ),
+    )
+    result = runner.invoke(app, ["setup", "--path", str(git_repo), "--refresh-ide"])
+    assert result.exception is None or isinstance(result.exception, SystemExit), repr(result.exception)
+    assert _flat(result.output).count("Skipped Claude Code:") == 1
+    assert claude.read_bytes() == jsonc
+    assert "Updated" in result.output
+    assert cursor_hooks.read_bytes() != stale
+
+
+# --- Antigravity hooks file that is not UTF-8 ---------------------------------------------------------------------
+
+
+def _non_utf8_plugin(home: Path) -> Path:
+    plugins = home / ".gemini" / "config" / "plugins"
+    wire_antigravity_plugin(plugins)
+    hooks = plugins / "ai-wrap" / "hooks.json"
+    hooks.write_bytes(b'\xff\xfe{"x": 1}')
+    return hooks
+
+
+def test_toggle_handles_a_non_utf8_antigravity_hooks_file(user_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _forbid_probe(monkeypatch)
+    hooks = _non_utf8_plugin(user_home)
+    result = runner.invoke(app, ["setup", "--shell-guard"])
+    assert result.exception is None or isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 0, result.output
+    assert "codec" not in result.output
+    assert hooks.with_name("hooks.json.ai-wrap.bak").read_bytes() == b'\xff\xfe{"x": 1}'
+    assert "PreToolUse" in _read_json(hooks)["ai-wrap-handoff"]
+
+
+def test_toggle_reports_an_antigravity_file_error_in_one_line(user_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _forbid_probe(monkeypatch)
+    wire_antigravity_plugin(user_home / ".gemini" / "config" / "plugins")
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr("aiorch.system.wizard.wire_antigravity_plugin", refuse)
+    result = runner.invoke(app, ["setup", "--shell-guard"])
+    assert result.exception is None or isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 0, result.output
+    flat = _flat(result.output)
+    assert flat.count("Skipped Antigravity: access denied") == 1
+    assert "not installed in any IDE" not in flat
+
+
+def test_refresh_handles_a_non_utf8_antigravity_hooks_file(
+    git_repo: Path, user_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hooks = _non_utf8_plugin(user_home)
+    _patch_probe(
+        monkeypatch, _report([_ide("antigravity", "Antigravity", user_home / ".gemini" / "config" / "mcp_config.json")])
+    )
+    result = runner.invoke(app, ["setup", "--path", str(git_repo), "--refresh-ide"])
+    assert result.exception is None or isinstance(result.exception, SystemExit), repr(result.exception)
+    assert "codec" not in result.output
+    assert hooks.with_name("hooks.json.ai-wrap.bak").read_bytes() == b'\xff\xfe{"x": 1}'
+
+
+# --- wording of unchanged results and of printed paths ----------------------------------------------------------
+
+
+def test_second_refresh_and_remove_report_unchanged(
+    git_repo: Path, user_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wire_cursor_hooks(user_home / ".cursor" / "hooks.json")
+    _patch_probe(monkeypatch, _report([_ide("cursor", "Cursor", user_home / ".cursor" / "mcp.json")]))
+    again = runner.invoke(app, ["setup", "--path", str(git_repo), "--refresh-ide"])
+    assert again.exit_code == 0, again.output
+    flat = _flat(again.output)
+    assert "Unchanged Cursor" in flat and "Updated" not in flat and "Would update" not in flat
+    dry = runner.invoke(app, ["setup", "--path", str(git_repo), "--refresh-ide", "--dry-run"])
+    assert "Unchanged Cursor" in _flat(dry.output) and "Would update" not in dry.output
+
+    plain = user_home / ".claude" / "settings.json"
+    _write_json(plain, {"model": "x"})
+    removed = runner.invoke(app, ["setup", "--remove-hooks"])
+    assert removed.exit_code == 0, removed.output
+    assert "Unchanged claude_code_hooks" in _flat(removed.output)
+    assert "Removed claude_code_hooks" not in _flat(removed.output)
+
+
+def _skipped_output(name: str, message: str, width: int = 40) -> str:
+    buffer = io.StringIO()
+    _print_skipped(Console(file=buffer, width=width, force_terminal=False), name, ValueError(message))
+    return buffer.getvalue()
+
+
+def test_skipped_line_shows_control_and_bidi_characters_as_escapes() -> None:
+    out = _skipped_output("Cur\x1bsor", "a\x1b[31mb\x07c\nd x\u202ey\u2066z\u2028 caf\u00e9 \u7528\u6237 \ud83d")
+    assert out.count("\n") == 1
+    assert not any(ord(ch) < 0x20 and ch != "\n" for ch in out)
+    assert "\u202e" not in out and "\u2066" not in out and "\u2028" not in out and "\x1b" not in out
+    assert "Cur\\x1bsor" in out
+    assert "a\\x1b[31mb\\x07c\\x0ad x\\u202ey\\u2066z\\u2028 caf\u00e9 \u7528\u6237 \\ud83d" in out
+
+
+def test_skipped_line_is_not_wrapped_at_the_console_width() -> None:
+    long_path = "C:/Users/someone/" + "deep-folder/" * 8 + "mcp.json"
+    out = _skipped_output("Cursor", f"Left {long_path} unchanged: it is not UTF-8 text.")
+    assert out.count("\n") == 1 and long_path in out

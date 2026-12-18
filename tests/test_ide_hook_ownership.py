@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ WITH_OPTIONS = [
 ]
 OTHER_TOOL = "othertool hook-event stop"
 USER_HANDLER = {"type": "command", "command": "my-own-startup-script.sh"}
+OTHER_HANDLER = {"type": "command", "command": OTHER_TOOL}
 
 ORIGINAL_BYTES = b"\xef\xbb\xbf" + '{\r\n    "note": "café"\r\n}\r\n'.encode()
 
@@ -99,6 +101,18 @@ ACCEPTED = [
     "uv --project /p run ai-wrap hook-event stop",
     "uvx ai-wrap hook-event stop",
     '& "C:\\x y\\ai-wrap.exe" hook-event stop',
+    "ai-wrap\thook-event\tstop",
+    "  ai-wrap hook-event stop  ",
+    "ai-wrap hook-event pre-tool --format claude",
+    "ai-wrap hook-event session-start --format antigravity",
+    "python --check-hash-based-pycs never -m aiorch.hooks stop",
+    "python -maiorch.hooks stop",
+    "py -3.12 -m aiorch.hooks stop",
+    "py -V:3.12 -m aiorch.hooks stop",
+    "py -V:ContinuumAnalytics/Anaconda39-64 -m aiorch.hooks stop",
+    "python -m aiorch.hooks",
+    "uv run --no-sync ai-wrap hook-event stop",
+    "C:\\Users\\u\\.local\\bin\\uv.exe run ai-wrap hook-event stop",
 ]
 
 REJECTED = [
@@ -114,6 +128,43 @@ REJECTED = [
     "ai-wrap run -- x",
     "ai-wrap hook-eventx stop",
     "uv run othertool hook-event stop",
+    "uv pip list",
+    "uv ai-wrap hook-event stop",
+    "uv run ai-wrap run stop",
+    "python -m",
+    "uv run ai-wrap run -- x",
+    "uv --project /p run ai-wrap other",
+    "uv run --project ai-wrap hook-event stop",
+    "uvx --from ai-wrap ai-wrap hook-event stop",
+    "ai-wrap hook-event stop && notify-send done",
+    "ai-wrap hook-event stop; ./backup.sh",
+    "ai-wrap hook-event stop | tee -a log.txt",
+    "ai-wrap hook-event stop || true",
+    "ai-wrap hook-event stop &",
+    "ai-wrap hook-event stop >> hook.log 2>&1",
+    "ai-wrap hook-event stop > hook.log",
+    "ai-wrap hook-event stop < input.txt",
+    "ai-wrap hook-event stop>>hook.log",
+    "ai-wrap hook-event stop;",
+    "ai-wrap hook-event stop --format claude extra",
+    "ai-wrap hook-event stop --format",
+    "ai-wrap hook-event stop --format other",
+    "ai-wrap hook-event stop --verbose",
+    "ai-wrap hook-event bogus",
+    "ai-wrap hook-event",
+    "ai-wrap hook-event stop\n./other.sh",
+    "ai-wrap hook-event stop\r\n",
+    "ai-wrap hook-event stop\r./other.sh",
+    "python -m aiorch.hooks stop && ./mine.sh",
+    "python -m aiorch.hooks stop extra",
+    '"C:\\Py\\python.exe" -m aiorch.hooks stop > log',
+    "ai-wrap\u00a0hook-event stop",
+    "ai-wrap\x0bhook-event stop",
+    "ai-wrap\x1chook-event stop",
+    "ai-wrap hook-event\u00a0stop",
+    "a\u0131-wrap hook-event stop",
+    "pyth\u0131n -m aiorch.hooks stop",
+    "ai-wrap.EXE\u00a0hook-event stop",
     "",
     None,
     42,
@@ -249,6 +300,16 @@ def test_cursor_entries_keep_order_and_user_entries(tmp_path: Path) -> None:
 # --- backups -----------------------------------------------------------------------------------------------------
 
 
+class _Clock:
+    """Stands in for `datetime` inside ide_wire; `value` is the time `now()` reports."""
+
+    def __init__(self, value: datetime) -> None:
+        self.value = value
+
+    def now(self, tz=None) -> datetime:
+        return self.value
+
+
 def _bak(path: Path) -> Path:
     return path.with_name(path.name + ".ai-wrap.bak")
 
@@ -293,15 +354,18 @@ def test_first_backup_of_antigravity_hooks_is_the_first_install(tmp_path: Path) 
     assert _bak(hooks).read_bytes() == first
 
 
-def test_later_changes_keep_three_timestamped_backups(tmp_path: Path) -> None:
+def test_later_changes_keep_three_timestamped_backups(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "settings.json"
     path.write_bytes(b'{"note": "x"}\n')
+    clock = _Clock(datetime(2026, 5, 1, tzinfo=UTC))
+    monkeypatch.setattr(ide_wire, "datetime", clock)
     mine = tmp_path / "settings.json.ai-wrap.mine.bak"
     plain = tmp_path / "settings.json.bak"
     mine.write_text("mine", encoding="utf-8")
     plain.write_text("plain", encoding="utf-8")
     before: list[bytes] = []
     for guard in (False, True, False, True, False):
+        clock.value += timedelta(milliseconds=1)
         before.append(path.read_bytes())
         wire_claude_hooks(path, shell_guard=guard)
     assert _bak(path).read_bytes() == before[0]
@@ -491,3 +555,231 @@ def test_remove_deletes_the_antigravity_plugin_directory(tmp_path: Path) -> None
     wire_antigravity_plugin(plugins)
     results = ide_wire.remove_ide_hooks(antigravity_plugins_dir=plugins)
     assert results[0]["removed"] is True and not (plugins / "ai-wrap").exists()
+
+
+# --- command shapes: nothing beyond what ai-wrap writes ---------------------------------------------------------
+
+
+def test_matcher_ignores_words_after_a_quoted_program_name() -> None:
+    assert _matcher()('"ai-wrap" hook-event stop && echo hi') is False
+    assert _matcher()("'ai-wrap' hook-event stop | cat") is False
+    assert _matcher()('"ai-wrap"hook-event stop') is False
+
+
+def test_matcher_handles_very_long_quoted_commands_quickly() -> None:
+    import time
+
+    started = time.monotonic()
+    assert _matcher()("'" + "a" * 300_000) is False
+    assert _matcher()("'" + "ai-wrap " * 40_000 + "hook-event stop") is False
+    assert time.monotonic() - started < 2
+
+
+# --- groups and entries ------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("flavor", ["claude", "codex"])
+def test_two_ai_wrap_handlers_in_one_group_leave_one(flavor: str, tmp_path: Path) -> None:
+    path = tmp_path / "hooks.json"
+    _write_json(
+        path,
+        {"hooks": {"Stop": [{"hooks": [USER_HANDLER, _handler(POSIX_FALLBACK), OTHER_HANDLER, _handler(ON_PATH)]}]}},
+    )
+    wire = wire_claude_hooks if flavor == "claude" else wire_codex_hooks
+    wire(path)
+    (group,) = _read_json(path)["hooks"]["Stop"]
+    commands = [h["command"] for h in group["hooks"]]
+    assert commands == [USER_HANDLER["command"], resolve_hook_command("stop", fmt=flavor), OTHER_TOOL]
+    wire(path, remove=True)
+    (group,) = _read_json(path)["hooks"]["Stop"]
+    assert [h["command"] for h in group["hooks"]] == [USER_HANDLER["command"], OTHER_TOOL]
+
+
+@pytest.mark.parametrize("remove", [False, True], ids=["install", "remove"])
+def test_group_whose_hooks_are_not_a_list_is_kept(remove: bool, tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    odd = {"matcher": "x", "hooks": "not a list"}
+    _write_json(path, {"hooks": {"Stop": [odd, {"hooks": [_handler(POSIX_FALLBACK)]}], "SessionStart": [odd]}})
+    wire_claude_hooks(path, remove=remove)
+    hooks = _read_json(path)["hooks"]
+    assert hooks["Stop"][0] == odd and hooks["SessionStart"][0] == odd
+
+
+@pytest.mark.parametrize("version", [1, 2, "next"])
+def test_cursor_version_is_kept_as_found(version: object, tmp_path: Path) -> None:
+    path = tmp_path / "hooks.json"
+    _write_json(path, {"version": version, "hooks": {"stop": [{"command": OTHER_TOOL}]}})
+    wire_cursor_hooks(path)
+    assert _read_json(path)["version"] == version
+    wire_cursor_hooks(path, remove=True)
+    assert _read_json(path)["version"] == version
+    fresh = tmp_path / "fresh.json"
+    wire_cursor_hooks(fresh)
+    assert _read_json(fresh)["version"] == 1
+
+
+@pytest.mark.parametrize("flavor", ["claude", "cursor"])
+def test_empty_hooks_object_that_was_empty_before_is_kept(flavor: str, tmp_path: Path) -> None:
+    path = tmp_path / "hooks.json"
+    path.write_text('{\n  "hooks": {}\n}\n', encoding="utf-8")
+    result = (wire_claude_hooks if flavor == "claude" else wire_cursor_hooks)(path, remove=True)
+    assert result["changed"] is False
+    assert _read_json(path) == {"hooks": {}}
+    assert not list(tmp_path.glob("*.bak"))
+
+
+def test_tab_indent_is_kept(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_bytes(b'{\n\t"name": "x"\n}\n')
+    wire_claude_hooks(path)
+    raw = path.read_bytes()
+    assert raw.startswith(b'{\n\t"name": "x",\n\t"hooks": {\n\t\t"SessionStart"')
+    assert b"  " not in raw
+
+
+# --- text that JSON allows but UTF-8 cannot hold -----------------------------------------------------------------
+
+LONE_SURROGATE_JSON = b'{"display": "cut \\ud83d", "name": "caf\xc3\xa9", "emoji": "\\ud83d\\ude00"}\n'
+
+
+@pytest.mark.parametrize("kind", ["claude_json", "cursor_mcp", "claude_hooks"])
+def test_lone_surrogate_escape_is_written_as_an_escape(kind: str, tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    path.write_bytes(LONE_SURROGATE_JSON)
+    if kind == "claude_hooks":
+        result = wire_claude_hooks(path)
+    else:
+        result = wire_ide_mcp("claude_code" if kind == "claude_json" else "cursor", tmp_path, config_path=path)
+    assert result["changed"] is True
+    raw = path.read_bytes()
+    assert b"\\ud83d" in raw and "café".encode() in raw
+    data = json.loads(raw.decode("utf-8"))
+    assert data["display"] == "cut \ud83d" and data["name"] == "café" and data["emoji"] == "\U0001f600"
+    assert _bak(path).read_bytes() == LONE_SURROGATE_JSON
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["config.json", "config.json.ai-wrap.bak"]
+
+
+def test_nothing_is_written_when_rendering_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "settings.json"
+    path.write_bytes(b'{"note": "x"}\n')
+
+    def refuse(*_args, **_kwargs):
+        raise ValueError("cannot render")
+
+    monkeypatch.setattr(ide_wire, "_render_like", refuse)
+    with pytest.raises(ValueError, match="cannot render"):
+        wire_claude_hooks(path)
+    assert [p.name for p in tmp_path.iterdir()] == ["settings.json"]
+    assert path.read_bytes() == b'{"note": "x"}\n'
+
+
+# --- backups: names, pruning, bytes ------------------------------------------------------------------------------
+
+
+def _timestamped(path: Path) -> list[str]:
+    skip = {_bak(path).name}
+    return sorted(p.name for p in path.parent.glob(f"{path.name}.ai-wrap.*.bak") if p.name not in skip)
+
+
+def test_backup_written_by_this_call_survives_a_clock_that_went_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "settings.json"
+    path.write_bytes(b'{"note": "x"}\n')
+    clock = _Clock(datetime(2026, 5, 1, tzinfo=UTC))
+    monkeypatch.setattr(ide_wire, "datetime", clock)
+    for step in range(5):
+        clock.value += timedelta(seconds=1)
+        wire_claude_hooks(path, shell_guard=step % 2 == 0)
+    clock.value = datetime(2020, 1, 1, tzinfo=UTC)
+    before = path.read_bytes()
+    result = wire_claude_hooks(path, shell_guard=False)
+    assert result["changed"] is True
+    written = Path(result["backup"])
+    assert written.exists() and written.read_bytes() == before
+    assert _bak(path).exists()
+
+
+def test_same_timestamp_many_times_keeps_each_new_backup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "settings.json"
+    path.write_bytes(b'{"note": "x"}\n')
+    clock = _Clock(datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC))
+    monkeypatch.setattr(ide_wire, "datetime", clock)
+    wire_claude_hooks(path)  # the first backup, never pruned
+    states: list[bytes] = []
+    for step in range(7):
+        states.append(path.read_bytes())
+        result = wire_claude_hooks(path, shell_guard=step % 2 == 0)
+        written = Path(result["backup"])
+        assert written.exists() and written.read_bytes() == states[-1], step
+    kept = _timestamped(path)
+    assert [path.parent.joinpath(name).read_bytes() for name in kept] == states[-3:]
+    assert kept == [
+        "settings.json.ai-wrap.20260501T120000000000Z-5.bak",
+        "settings.json.ai-wrap.20260501T120000000000Z-6.bak",
+        "settings.json.ai-wrap.20260501T120000000000Z-7.bak",
+    ]
+
+
+def test_backup_number_is_one_above_the_highest_in_use(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "settings.json"
+    path.write_bytes(b'{"note": "x"}\n')
+    clock = _Clock(datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC))
+    monkeypatch.setattr(ide_wire, "datetime", clock)
+    wire_claude_hooks(path)
+    stamp = "20260501T120000000000Z"
+    for name in (f"{stamp}.bak", f"{stamp}-5.bak"):
+        (tmp_path / f"settings.json.ai-wrap.{name}").write_bytes(b"old")
+    result = wire_claude_hooks(path, shell_guard=True)
+    assert Path(result["backup"]).name == f"settings.json.ai-wrap.{stamp}-6.bak"
+
+
+def test_backups_keep_the_first_copy_and_the_newest_three(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "settings.json"
+    path.write_bytes(b'{"note": "x"}\n')
+    clock = _Clock(datetime(2026, 5, 1, tzinfo=UTC))
+    monkeypatch.setattr(ide_wire, "datetime", clock)
+    states: list[bytes] = []
+    for step in range(6):
+        clock.value += timedelta(milliseconds=1)
+        states.append(path.read_bytes())
+        wire_claude_hooks(path, shell_guard=step % 2 == 0)
+    assert _bak(path).read_bytes() == states[0]
+    assert [(tmp_path / name).read_bytes() for name in _timestamped(path)] == states[-3:]
+
+
+def test_backup_copies_bytes_that_are_not_utf8(tmp_path: Path) -> None:
+    path = tmp_path / "hooks.json"
+    raw = b"\xff\xfe{\x00}\r\n\x80"
+    path.write_bytes(b"{}")
+    first = ide_wire.backup_once(path, raw)
+    assert first.read_bytes() == raw
+    second = ide_wire.backup_once(path, b"\xc3\x28")
+    assert second.read_bytes() == b"\xc3\x28" and first.read_bytes() == raw
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")) == []
+
+
+def test_antigravity_hooks_file_that_is_not_utf8_is_backed_up_and_replaced(tmp_path: Path) -> None:
+    plugins = tmp_path / "plugins"
+    wire_antigravity_plugin(plugins)
+    hooks = plugins / "ai-wrap" / "hooks.json"
+    hooks.write_bytes(b'\xff\xfe{"x": 1}')
+    result = wire_antigravity_plugin(plugins, shell_guard=True)
+    assert result["changed"] is True
+    assert _bak(hooks).read_bytes() == b'\xff\xfe{"x": 1}'
+    assert "PreToolUse" in _read_json(hooks)["ai-wrap-handoff"]
+
+
+def test_hook_file_message_does_not_point_to_the_mcp_command(tmp_path: Path) -> None:
+    jsonc = tmp_path / "hooks.json"
+    jsonc.write_bytes(b'{\n  // mine\n  "hooks": {},\n}\n')
+    for wire in (wire_claude_hooks, wire_codex_hooks, wire_cursor_hooks):
+        with pytest.raises(ValueError) as excinfo:
+            wire(jsonc)
+        message = str(excinfo.value)
+        assert "ai-wrap mcp config" not in message and "\n" not in message
+        assert message.endswith("Remove comments or trailing commas, or add ai-wrap's hook entries by hand.")
+    with pytest.raises(ValueError, match="ai-wrap mcp config"):
+        wire_ide_mcp("cursor", tmp_path, config_path=jsonc)
+    with pytest.raises(ValueError, match="hook entries by hand"):
+        ide_wire.hooks_present(jsonc, "claude")
