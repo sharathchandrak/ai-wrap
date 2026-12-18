@@ -126,6 +126,10 @@
     {
       "description": "test: isolate git config, home and working directory in conftest",
       "commit": "7f44d0e"
+    },
+    {
+      "description": "docs: describe test-suite isolation",
+      "commit": "e3a626d"
     }
   ],
   "active_working_set": [],
@@ -134,8 +138,13 @@
   "active_provider": "local",
   "ai_brief": "",
   "branch": "fix/test-git-isolation",
-  "head_sha": "7f44d0e110e07153dfc22b69d82cacf3bf9eee6e",
+  "head_sha": "e3a626dc999e9b17d9b33a4f8add5257696f9504",
   "recent_commits": [
+    {
+      "sha": "e3a626d",
+      "subject": "docs: describe test-suite isolation",
+      "date": "2026-12-18"
+    },
     {
       "sha": "7f44d0e",
       "subject": "test: isolate git config, home and working directory in conftest",
@@ -155,26 +164,13 @@
       "sha": "6dc9be2",
       "subject": "fix(tier0,cli): credit compress_on_fail telemetry under tier0 and add init stack aliases (#18)",
       "date": "2026-12-13"
-    },
-    {
-      "sha": "9a1663c",
-      "subject": "chore: release v1.4.2 — Cycle 9 monorepo, warm-context & proxy failover fixes (#17)",
-      "date": "2026-12-13"
     }
   ],
   "working_tree_changes": [
     {
       "status": " M",
-      "path": ".ai-context/ARCHITECTURE.md"
-    },
-    {
-      "status": " M",
-      "path": "CHANGELOG.md"
-    },
-    {
-      "status": " M",
-      "path": "CONTRIBUTING.md"
+      "path": "tests/test_mcp_server.py"
     }
   ],
-  "updated_at": "2026-12-17T20:53:27.574773Z"
+  "updated_at": "2026-12-18T01:40:58.452905Z"
 }
