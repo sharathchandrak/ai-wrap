@@ -8,7 +8,7 @@ All notable changes to `ai-wrap` are documented in this file.
 - **Test-suite isolation (`tests/conftest.py`, `tests/test_suite_isolation.py`):** tests run with a private working directory, home directory and git configuration, independent of the developer's git config, environment and the directory pytest starts in.
 
 ### Fixed
-- **Handoff updates keep concurrent edits (`src/aiorch/state/store.py` `update_state`):** CLI, MCP, resume and archive writers reload `SESSION_STATE.json` under the state lock and change only their own fields; warm-context and shim refreshes run after the lock is released. `handoff generate` now records new commits in completed steps, so a following `handoff update` no longer misses them.
+- **Handoff updates keep concurrent edits (`src/aiorch/state/store.py` `update_state`):** CLI, MCP, resume and archive writers reload `SESSION_STATE.json` under the state lock and change only their own fields; warm-context and shim refreshes run after the lock is released. `handoff generate` now records new commits in completed steps, so a following `handoff update` no longer misses them. Writers on Windows and WSL sharing one checkout re-check the file inside a short exclusive section and redo the update when it changed; a commit made during a refresh is listed by the next one; commits made before the first refresh in a repository initialised without commits are listed; IDE shims are rendered under a lock so they match the newest saved state.
 
 ## [1.4.3] — 2026-12-13
 
