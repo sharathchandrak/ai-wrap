@@ -5,6 +5,13 @@ All notable changes to `ai-wrap` are documented in this file.
 ## [Unreleased]
 
 ### Changed
+- **Release workflow (`.github/workflows/release.yml`):** separate build and publish jobs, tests run on the release commit, approval-gated publishing environments (`pypi`, `vsix-publish`), prereleases no longer publish to PyPI or the extension marketplaces, an empty publishing token fails the job, and "Run workflow" runs a dry run that builds and checks everything without publishing.
+- **Pinned release tooling:** every GitHub Action is pinned by commit, the VS Code publishing tools (`@vscode/vsce`, `ovsx`) are locked `devDependencies`, PyInstaller and the workflow linters are locked dependency groups, `uv build` uses build constraints, and CI lints the workflows (`actionlint`, `zizmor`) and checks that the committed MCP App build is current. Dependabot tracks the actions.
+- **`scripts/bump_version.py`:** sets and checks every lockstep version field (lockfiles included); `tests/test_packaging.py` reads the fields through it. The two `package-lock.json` roots now carry the release version.
+- **Standalone archives:** `.zip` and `.tar.gz` bundles have stable file metadata (timestamps from `SOURCE_DATE_EPOCH`, no owner names).
+- **Standalone binary `serve` hint:** now points to `uvx --from 'ai-wrap[proxy]' ai-wrap serve`, since the binary cannot install the proxy dependencies.
+- **VS Code dashboard webview:** declares no local resource roots; `@types/vscode` follows the declared engine range (`~1.90.0`).
+- **Optional TestPyPI rehearsal workflow (`testpypi-rehearsal.yml`):** manual run of the PyPI publishing step against test.pypi.org.
 - **Test-suite isolation (`tests/conftest.py`, `tests/test_suite_isolation.py`):** tests run with a private working directory, home directory and git configuration, independent of the developer's git config, environment and the directory pytest starts in.
 
 ## [1.4.3] — 2026-12-13

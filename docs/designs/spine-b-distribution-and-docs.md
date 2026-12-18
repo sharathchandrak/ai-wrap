@@ -206,6 +206,7 @@ Update packaging/extension tests in Stage 2:
 *   **Pros:** Lockfile-pinned version inside `package-lock.json` without `npx --yes`.
 *   **Cons:** `@vscode/vsce` adds dozens of transitive npm dependencies into `extensions/vscode/node_modules` and `package-lock.json`, inflating installs and risking `.vsix` leakage if `.vscodeignore` regresses.
 *   **Reason for Rejection:** Execute exact pinned `npx --yes @vscode/vsce@4.1.1 package --no-dependencies` in workflows and validate `.vsix` ZIP entries via Python.
+*   **Superseded in v1.4.4 (D-0021):** the tools are exact devDependencies in the extension lockfile, run with `npm ci --ignore-scripts` and `npx --no-install`.
 
 ### Alternative C: Require `VSCE_PAT` and `OVSX_PAT` as Hard Failure Gates in `release.yml`
 *   **Pros:** Fails the release workflow unless PyPI, GitHub Release, VS Code Marketplace, and Open VSX uploads all succeed.
@@ -218,6 +219,7 @@ Update packaging/extension tests in Stage 2:
 
 *   **Missing `LICENSE`, non-PNG icon, or leaked source maps failing `vsce` / CI:** *Mitigation:* Ship exact MIT `extensions/vscode/LICENSE`, generate a valid 128×128 RGBA PNG (`extensions/vscode/media/icon.png`), use recursive `**/*.ts` and `**/*.map` rules in `.vscodeignore`, verify in `tests/test_packaging.py`, and run `@vscode/vsce@4.1.1` + Python `zipfile` checks on every PR in `ci.yml`.
 *   **Release workflow quoting, missing git context, or supply-chain drift:** *Mitigation:* Use top-level `permissions: { contents: read }`, consolidate packaging and publishing into `vsix-release` with `actions/checkout@v4`, `actions/setup-node@v4` (`node-version: "22"`), explicit `"$VSIX_PATH"` exported via `"$GITHUB_ENV"` (zero unquoted globs), `--repo "$GITHUB_REPOSITORY"` on `gh release upload`, step-level `env:` + `[ -n "${VAR:-}" ]` guards for `VSCE_PAT`/`OVSX_PAT`, and exact patch pins (`@vscode/vsce@4.1.1`, `ovsx@1.5.0`).
+    *Superseded in v1.4.4 (D-0021): the tools are exact devDependencies in the extension lockfile, run with `npm ci --ignore-scripts` and `npx --no-install`.*
 *   **Root `AGENTS.md` clobbering user instructions:** *Mitigation:* Opt-in only (excluded from `DEFAULT_TARGETS`), protected by `MANAGED_MARKER` checks across `sync_ide_shims()`, `ensure_default_shims()`, `hooks.py`, and `clean_ide_shims()`, and covered by negative tests.
 *   **Partial version bump breaking lockstep:** *Mitigation:* Keep `extensions/vscode/package.json` at `0.8.5` in Stage 1, execute the `0.9.0` bump atomically across all 7 manifests + rebuilt `status_app.html` in Stage 2, and assert all 7 + `status_app.html` in both `tests/test_packaging.py` and `release.yml`.
 
@@ -226,7 +228,7 @@ Update packaging/extension tests in Stage 2:
 ## Non-Functional Requirements
 
 ### Security & Privacy
-*   Set workflow-level `permissions: { contents: read }` in `.github/workflows/release.yml`, granting `contents: write` only on `vsix-release` and `id-token: write` only on `pypi-publish` (least privilege). Never commit registry PATs or print secrets; map tokens via step `env:`; keep `D5` isolation intact and exclude `.ai-context/local/` and `node_modules/` from all build archives.
+*   Set workflow-level `permissions: { contents: read }` in `.github/workflows/release.yml`, granting `contents: write` only on `vsix-release` and `id-token: write` only on `pypi-publish` (least privilege). *Superseded in v1.4.4 (D-0021): `contents: write` only on `release-assets`, `id-token: write` only on `pypi-publish`, tokens only in the `vsix-publish` environment.* Never commit registry PATs or print secrets; map tokens via step `env:`; keep `D5` isolation intact and exclude `.ai-context/local/` and `node_modules/` from all build archives.
 
 ### Performance & Cold-Start Budget
 *   `src/aiorch/hooks.py` remains pure stdlib with zero third-party imports and adds only one constant `(rel_path, requires_directory)` entry (`("AGENTS.md", False)`) to `_SHIM_CANDIDATES`.
