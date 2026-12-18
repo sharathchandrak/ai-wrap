@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
 import zipfile
 from pathlib import Path
@@ -160,20 +163,48 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest().lower()
 
 
+# 1980-01-01T00:00:00Z: the earliest time a zip entry can hold.
+_ZIP_EPOCH_FLOOR = 315532800
+
+
+def archive_mtime() -> int:
+    """Timestamp stored in archives: SOURCE_DATE_EPOCH when set (never before the zip floor), else the floor."""
+    raw = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
+    return max(int(raw), _ZIP_EPOCH_FLOOR) if raw.isdigit() else _ZIP_EPOCH_FLOOR
+
+
+def _normalized(info: tarfile.TarInfo, mtime: int) -> tarfile.TarInfo:
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    info.mtime = mtime
+    return info
+
+
 def package_bundle(bundle_dir: Path, out_archive: Path) -> str:
-    """Package `bundle_dir` into `.zip` or `.tar.gz` under top-level `ai-wrap/` and write `.sha256`."""
+    """Package `bundle_dir` into `.zip` or `.tar.gz` under top-level `ai-wrap/` and write `.sha256`.
+
+    Entry order, timestamps and owners are fixed, so the same bundle always yields the same archive.
+    """
     if not bundle_dir.is_dir():
         raise FileNotFoundError(f"Bundle directory does not exist: {bundle_dir}")
     out_archive.parent.mkdir(parents=True, exist_ok=True)
+    mtime = archive_mtime()
     if out_archive.suffix == ".zip":
         with zipfile.ZipFile(out_archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for item in sorted(bundle_dir.rglob("*")):
                 if item.is_file():
-                    arcname = f"ai-wrap/{item.relative_to(bundle_dir).as_posix()}"
-                    zf.write(item, arcname)
+                    info = zipfile.ZipInfo.from_file(item, f"ai-wrap/{item.relative_to(bundle_dir).as_posix()}")
+                    info.date_time = time.gmtime(mtime)[:6]
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    with item.open("rb") as src, zf.open(info, "w") as dst:
+                        shutil.copyfileobj(src, dst)
     elif out_archive.name.endswith(".tar.gz"):
-        with tarfile.open(out_archive, "w:gz") as tf:
-            tf.add(bundle_dir, arcname="ai-wrap")
+        with (
+            out_archive.open("wb") as raw,
+            gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=mtime) as gz,
+            tarfile.open(fileobj=gz, mode="w") as tf,
+        ):
+            tf.add(bundle_dir, arcname="ai-wrap", filter=lambda info: _normalized(info, mtime))
     else:
         raise ValueError(f"Unsupported archive format: {out_archive.name}")
 
