@@ -130,6 +130,42 @@
     {
       "description": "docs: describe test-suite isolation",
       "commit": "e3a626d"
+    },
+    {
+      "description": "test: isolate the suite from the host git config, home and working directory (#20)",
+      "commit": "54b859d"
+    },
+    {
+      "description": "build: add release and lint dependency groups and lock them",
+      "commit": "cc36d8e"
+    },
+    {
+      "description": "test(release): cover the release workflow, version tooling and archive metadata",
+      "commit": "f39eb88"
+    },
+    {
+      "description": "feat(scripts): add bump_version.py and align npm lockfile versions",
+      "commit": "75e0461"
+    },
+    {
+      "description": "ci(release): split build and publish, gate publishing, add a dry-run mode",
+      "commit": "b2c74dd"
+    },
+    {
+      "description": "ci: pin actions and tools, lint workflows, check the committed MCP App build",
+      "commit": "23ba6f6"
+    },
+    {
+      "description": "fix(vscode,cli): declare no local webview roots and give a working serve hint in the standalone binary",
+      "commit": "3836245"
+    },
+    {
+      "description": "docs: describe the release pipeline and version tooling",
+      "commit": "fd1bac5"
+    },
+    {
+      "description": "ci: add an optional TestPyPI publishing rehearsal",
+      "commit": "262d466"
     }
   ],
   "active_working_set": [],
@@ -137,40 +173,35 @@
   "next_action": "Plan v1.5.0 (Cycle 10) or monitor v1.4.3 release feedback.",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "fix/test-git-isolation",
-  "head_sha": "e3a626dc999e9b17d9b33a4f8add5257696f9504",
+  "branch": "fix/release-pipeline-hardening",
+  "head_sha": "262d46604ea46165d654efc45c21b293a18b3e91",
   "recent_commits": [
     {
-      "sha": "e3a626d",
-      "subject": "docs: describe test-suite isolation",
+      "sha": "262d466",
+      "subject": "ci: add an optional TestPyPI publishing rehearsal",
       "date": "2026-12-18"
     },
     {
-      "sha": "7f44d0e",
-      "subject": "test: isolate git config, home and working directory in conftest",
+      "sha": "fd1bac5",
+      "subject": "docs: describe the release pipeline and version tooling",
       "date": "2026-12-18"
     },
     {
-      "sha": "317f77c",
-      "subject": "test: check that the suite is isolated from the host environment",
+      "sha": "3836245",
+      "subject": "fix(vscode,cli): declare no local webview roots and give a working serve hint in the standalone binary",
       "date": "2026-12-18"
     },
     {
-      "sha": "05000f6",
-      "subject": "chore: release v1.4.3 — tier0 telemetry attribution, init stack aliases & handoff refresh (#19)",
-      "date": "2026-12-13"
+      "sha": "23ba6f6",
+      "subject": "ci: pin actions and tools, lint workflows, check the committed MCP App build",
+      "date": "2026-12-18"
     },
     {
-      "sha": "6dc9be2",
-      "subject": "fix(tier0,cli): credit compress_on_fail telemetry under tier0 and add init stack aliases (#18)",
-      "date": "2026-12-13"
+      "sha": "b2c74dd",
+      "subject": "ci(release): split build and publish, gate publishing, add a dry-run mode",
+      "date": "2026-12-18"
     }
   ],
-  "working_tree_changes": [
-    {
-      "status": " M",
-      "path": "tests/test_mcp_server.py"
-    }
-  ],
-  "updated_at": "2026-12-18T01:40:58.452905Z"
+  "working_tree_changes": [],
+  "updated_at": "2026-12-18T15:13:22.055167Z"
 }
