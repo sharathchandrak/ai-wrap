@@ -38,7 +38,7 @@ what models miss:
 ## State & Handoff Protocol
 
 1. **Session start:** run `ai-wrap status` (or MCP `get_handoff` / `get_architecture` / `get_decisions`).
-2. **During work:** log significant choices in `.ai-context/DECISIONS.md` (append-only, or MCP `record_decision`).
+2. **During work:** log significant choices in `.ai-context/DECISIONS.md` (by hand, or MCP `record_decision`).
 3. **Checkpoint:** run `ai-wrap handoff update` (or MCP `update_handoff`) — refreshes git facts,
    appends new commits to Completed Steps, and re-renders `HANDOFF.md`. Never edit `(auto)` sections by hand.
 4. **Switching IDE/provider:** hand the incoming agent `.ai-context/HANDOFF.md`,

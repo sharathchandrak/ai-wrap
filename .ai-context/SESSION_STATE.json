@@ -162,6 +162,18 @@
     {
       "description": "docs: describe the handoff write check, save marker and commit list cap (D-0020)",
       "commit": "8cf0e78"
+    },
+    {
+      "description": "test(context): cover decision entries that share an ID, concurrent records and non-UTF-8 logs",
+      "commit": "9c68057"
+    },
+    {
+      "description": "fix(context): keep every decision entry when archiving and recording decisions",
+      "commit": "c893947"
+    },
+    {
+      "description": "docs: describe how decision entries are archived and recorded (D-0022)",
+      "commit": "6d26ebb"
     }
   ],
   "active_working_set": [],
@@ -169,35 +181,35 @@
   "next_action": "Plan v1.5.0 (Cycle 10) or monitor v1.4.3 release feedback.",
   "active_provider": "local",
   "ai_brief": "",
-  "branch": "fix/state-update-lock",
-  "head_sha": "8cf0e782c36e519fe6e1919ac46d9eb6ffa8f6bf",
+  "branch": "fix/decisions-archive-integrity",
+  "head_sha": "6d26ebbb3a6317bc8127b195fe3117ef2288bbc4",
   "recent_commits": [
     {
-      "sha": "8cf0e78",
-      "subject": "docs: describe the handoff write check, save marker and commit list cap (D-0020)",
-      "date": "2026-12-18"
+      "sha": "6d26ebb",
+      "subject": "docs: describe how decision entries are archived and recorded (D-0022)",
+      "date": "2026-12-19"
     },
     {
-      "sha": "3de168d",
-      "subject": "fix(state): redo handoff updates when the file changed meanwhile and record commits made after init",
-      "date": "2026-12-18"
+      "sha": "c893947",
+      "subject": "fix(context): keep every decision entry when archiving and recording decisions",
+      "date": "2026-12-19"
     },
     {
-      "sha": "49490bc",
-      "subject": "test(state): cover the write check, the save marker and commit recording after init",
-      "date": "2026-12-18"
+      "sha": "9c68057",
+      "subject": "test(context): cover decision entries that share an ID, concurrent records and non-UTF-8 logs",
+      "date": "2026-12-19"
     },
     {
-      "sha": "259a657",
+      "sha": "2a2b769",
       "subject": "chore(context): refresh handoff",
       "date": "2026-12-18"
     },
     {
-      "sha": "01307de",
-      "subject": "docs: document update_state and commit recording (D-0020)",
+      "sha": "8cf0e78",
+      "subject": "docs: describe the handoff write check, save marker and commit list cap (D-0020)",
       "date": "2026-12-18"
     }
   ],
   "working_tree_changes": [],
-  "updated_at": "2026-12-18T16:54:32.633548Z"
+  "updated_at": "2026-12-18T19:11:53.209771Z"
 }
