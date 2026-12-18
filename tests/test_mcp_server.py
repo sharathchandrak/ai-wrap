@@ -356,6 +356,8 @@ def test_mcp_app_dashboard_and_app_only_tools(tmp_path: Path, monkeypatch: pytes
     assert cleared["result"]["structuredContent"]["providers"].get("claude") is None
 
 
+# doctor probes the GPU; on Windows without nvidia-smi it starts PowerShell, which writes under %APPDATA%.
+@pytest.mark.usefixtures("user_home")
 def test_mcp_repo_map_and_sync_ide_tools(git_repo: Path) -> None:
     from aiorch.state.store import init_context
 

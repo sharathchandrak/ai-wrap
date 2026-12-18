@@ -153,6 +153,8 @@ def test_setup_non_tty_dry_run_without_yes_and_no_use_llmfit(git_repo: Path, mon
     )
     monkeypatch.setattr("aiorch.cli.probe_machine", lambda root, **kw: fake_report)
     monkeypatch.setattr("aiorch.system.wizard.probe_machine", lambda root, **kw: fake_report)
+    # The fake report says llmfit is installed; never run a real llmfit from the developer's PATH.
+    monkeypatch.setattr("aiorch.system.recommender.query_llmfit", lambda *_args, **_kwargs: [])
 
     dry_no_yes = runner.invoke(app, ["setup", "--path", str(git_repo), "--dry-run", "--skip-ide"])
     assert dry_no_yes.exit_code == 0, dry_no_yes.output

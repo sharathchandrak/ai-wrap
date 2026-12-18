@@ -2,6 +2,11 @@
 
 All notable changes to `ai-wrap` are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- **Test-suite isolation (`tests/conftest.py`, `tests/test_suite_isolation.py`):** tests run with a private working directory, home directory and git configuration, independent of the developer's git config, environment and the directory pytest starts in.
+
 ## [1.4.3] — 2026-12-13
 
 ### Fixed

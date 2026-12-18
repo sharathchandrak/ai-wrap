@@ -15,6 +15,8 @@ uv run ai-wrap --help
 
 All tests **must run 100% offline** — never require a running Ollama server, network access, or cloud API keys in `tests/`. Mock HTTP/Ollama/provider boundaries with `httpx.MockTransport` (see `tests/conftest.py`).
 
+The suite isolates itself from your machine: `tests/conftest.py` gives every test its own temp working directory, an empty home directory and a fixed git config, and drops inherited `GIT_*`, `AI_WRAP_*` and `*_API_KEY` variables. Your `~/.gitconfig`, git hooks, API keys and the directory you start pytest from do not affect results, including when the suite runs from a git hook or a linked worktree. A test that writes under `~` must request the `user_home` fixture; to trace git inside a test, set `GIT_TRACE` in that test.
+
 ```bash
 uv run ruff check .
 uv run ruff format --check src tests scripts

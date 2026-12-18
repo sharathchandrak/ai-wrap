@@ -79,7 +79,9 @@ def test_stop_hook_refreshes_only_managed_shims_when_drifted(git_repo: Path) -> 
     assert "Working tree changes:" in cline_text and "new_file.py" in cline_text
 
 
-def test_entrypoint_hook_event_fast_path_skips_heavy_imports(tmp_path: Path) -> None:
+def test_entrypoint_hook_event_fast_path_skips_heavy_imports(tmp_path: Path, monkeypatch) -> None:
+    import io
+
     proc = subprocess.run(
         [
             sys.executable,
@@ -94,6 +96,7 @@ def test_entrypoint_hook_event_fast_path_skips_heavy_imports(tmp_path: Path) -> 
     )
     assert proc.returncode == 0
     assert proc.stdout.strip() == "{}"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"cwd": str(tmp_path)})))
     assert run_hook_cli(["session-start"]) == 0
 
 
