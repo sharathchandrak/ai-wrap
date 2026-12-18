@@ -1,0 +1,397 @@
+"""Handoff writers under concurrent use: each keeps the other's edits, commits are recorded once, lock scope."""
+
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+import aiorch.cli
+import aiorch.cli_monitors
+import aiorch.compress.service
+import aiorch.mcp.tools
+import aiorch.state.archive
+import aiorch.state.store
+from aiorch.cli import app
+from aiorch.compress.service import CompressionOutcome
+from aiorch.config import file_lock
+from aiorch.mcp.tools import _update_handoff
+from aiorch.state.archive import ARCHIVE_DIR, COMPLETED_STEPS_ARCHIVE_FILE, archive_completed_steps
+from aiorch.state.schema import CompletedStep
+from aiorch.state.store import context_dir, handoff_path, load_state, render_handoff, save_state, state_path
+from tests.conftest import run_git
+from tests.interleave import GIT_REFRESH, finish, run_writer_during
+
+runner = CliRunner()
+
+MERGE_NOTE = "Another session updated the handoff while this command ran; its changes were kept."
+NESTED_ERROR = "nested .ai-context update (internal error)"
+
+
+def _overlap_note(fields: str) -> str:
+    return f"Note: another session also changed {fields} while this command ran; your value was saved."
+
+
+def _init(repo: Path) -> None:
+    assert runner.invoke(app, ["init", "--path", str(repo)]).exit_code == 0
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-m", "chore: add context")
+    result = runner.invoke(app, ["handoff", "update", "--path", str(repo), "--yes"])
+    assert result.exit_code == 0, result.output
+
+
+def _commit(repo: Path, subject: str) -> None:
+    (repo / "app.py").write_text(f"print({subject!r})\n", encoding="utf-8")
+    run_git(repo, "commit", "-am", subject)
+
+
+def _lines(output: str) -> list[str]:
+    return [line.strip() for line in output.splitlines()]
+
+
+def _flat(output: str) -> str:
+    return " ".join(output.split())
+
+
+class _Tty:
+    """Stands in for an interactive stdin."""
+
+    def isatty(self) -> bool:
+        return True
+
+
+def _run_update_interactively(
+    monkeypatch: pytest.MonkeyPatch, repo: Path, during_first_prompt, answers: dict[str, str] | None = None
+) -> None:
+    """Call `handoff update` as an interactive session; each prompt returns its default unless `answers` names it."""
+    prompts: list[str] = []
+
+    def prompt(text: str, default: str | None = None, **_kwargs: object) -> str:
+        prompts.append(text)
+        if len(prompts) == 1:
+            during_first_prompt()
+        return (answers or {}).get(text, default)
+
+    monkeypatch.setattr("sys.stdin", _Tty())
+    monkeypatch.setattr("aiorch.cli.typer.prompt", prompt)
+    monkeypatch.setattr("aiorch.cli.typer.confirm", lambda *_args, **_kwargs: True)
+    aiorch.cli.handoff_update(
+        path=repo,
+        objective=None,
+        next_action=None,
+        guardrail=None,
+        add_guardrail=None,
+        clear_guardrails=False,
+        working_set=None,
+        clear_working_set=False,
+        issue=None,
+        add_issue=None,
+        clear_issues=False,
+        yes=False,
+        no_commits=False,
+    )
+    assert prompts == ["Current objective", "Immediate next action"]
+
+
+# --- two writers ------------------------------------------------------------------------------------------------
+
+
+def test_cli_update_keeps_concurrent_agent_edit(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _init(git_repo)
+    second = run_writer_during(
+        monkeypatch, lambda: _update_handoff(git_repo, {"append_known_issues": ["agent issue"]}), GIT_REFRESH
+    )
+    result = runner.invoke(app, ["handoff", "update", "--path", str(git_repo), "--yes", "-o", "cli objective"])
+    assert result.exit_code == 0, result.output
+    finish(second)
+    state = load_state(git_repo)
+    assert state.current_objective == "cli objective"
+    assert state.known_issues == ["agent issue"]
+
+
+def test_two_agent_updates_keep_both_edits(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _init(git_repo)
+    second = run_writer_during(
+        monkeypatch, lambda: _update_handoff(git_repo, {"next_action": "agent B next"}), GIT_REFRESH
+    )
+    _update_handoff(git_repo, {"objective": "agent A objective"})
+    finish(second)
+    state = load_state(git_repo)
+    assert state.current_objective == "agent A objective"
+    assert state.next_action == "agent B next"
+
+
+def test_generate_keeps_edit_made_during_generation(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _init(git_repo)
+    (git_repo / "app.py").write_text("print('changed')\n", encoding="utf-8")
+    second = run_writer_during(
+        monkeypatch,
+        lambda: _update_handoff(git_repo, {"objective": "agent objective", "append_known_issues": ["agent issue"]}),
+        [(aiorch.cli, "run_diff_compression")],
+    )
+    result = runner.invoke(app, ["handoff", "generate", "--path", str(git_repo), "--yes", "--deterministic"])
+    assert result.exit_code == 0, result.output
+    finish(second)
+    state = load_state(git_repo)
+    assert state.ai_brief
+    assert state.current_objective == "agent objective"
+    assert state.known_issues == ["agent issue"]
+    assert MERGE_NOTE in _lines(result.output)
+
+
+def test_commit_generate_update_records_each_commit_once(git_repo: Path) -> None:
+    _init(git_repo)
+    _commit(git_repo, "feat: work 1")
+    _commit(git_repo, "feat: work 2")
+    generated = runner.invoke(
+        app, ["handoff", "generate", "--path", str(git_repo), "--yes", "--deterministic", "--ref", "HEAD~2..HEAD"]
+    )
+    assert generated.exit_code == 0, generated.output
+    updated = runner.invoke(app, ["handoff", "update", "--path", str(git_repo), "--yes"])
+    assert updated.exit_code == 0, updated.output
+    state = load_state(git_repo)
+    subjects = [step.description for step in state.completed_steps]
+    assert subjects.count("feat: work 1") == 1
+    assert subjects.count("feat: work 2") == 1
+    assert state.ai_brief
+    assert "2 new commit(s) added to completed steps" in _flat(generated.output)
+    assert "0 commit(s) appended" in _flat(updated.output)
+
+
+def test_interactive_update_keeps_agent_edit_to_untouched_field(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _init(git_repo)
+    _update_handoff(git_repo, {"objective": "old objective", "next_action": "old next"})
+    capsys.readouterr()
+    _run_update_interactively(monkeypatch, git_repo, lambda: _update_handoff(git_repo, {"next_action": "agent next"}))
+    state = load_state(git_repo)
+    assert state.next_action == "agent next"
+    assert state.current_objective == "old objective"
+    out = capsys.readouterr().out
+    assert MERGE_NOTE in _lines(out)
+    assert "Note:" not in out
+
+
+@pytest.mark.parametrize("caller", ["cli_resume", "mcp_prepare_resume", "resume_distill"])
+def test_resume_refresh_keeps_concurrent_edit(git_repo: Path, monkeypatch: pytest.MonkeyPatch, caller: str) -> None:
+    _init(git_repo)
+
+    def agent_edit() -> None:
+        _update_handoff(git_repo, {"next_action": "agent next"})
+
+    warnings: list[str] = []
+    if caller == "cli_resume":
+        second = run_writer_during(monkeypatch, agent_edit, GIT_REFRESH)
+        aiorch.cli_monitors._sync_for_resume(git_repo, distill=False, warnings=warnings, as_json=True)
+    elif caller == "mcp_prepare_resume":
+        second = run_writer_during(monkeypatch, agent_edit, GIT_REFRESH)
+        aiorch.mcp.tools._app_prepare_resume(git_repo, {})
+    else:
+        outcome = CompressionOutcome(compact_brief="Fixed brief for the resume test")
+        monkeypatch.setattr("aiorch.compress.diff_compressor.run_diff_compression", lambda *_a, **_k: outcome)
+        second = run_writer_during(monkeypatch, agent_edit, [(aiorch.compress.service, "render_handoff_brief")])
+        aiorch.cli_monitors._maybe_distill_diff(git_repo, warnings, as_json=True)
+    finish(second)
+    assert warnings == []
+    state = load_state(git_repo)
+    assert state.next_action == "agent next"
+    if caller == "resume_distill":
+        assert state.ai_brief == "Fixed brief for the resume test"
+
+
+def test_archive_steps_keeps_concurrent_update(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _init(git_repo)
+    state = load_state(git_repo)
+    state.completed_steps = [CompletedStep(description=f"step {i}", commit=f"{i:07x}") for i in range(1, 5)]
+    save_state(git_repo, state)
+    _commit(git_repo, "feat: recorded by the other writer")  # the other writer's git refresh adds this step
+    second = run_writer_during(
+        monkeypatch,
+        lambda: _update_handoff(git_repo, {"append_known_issues": ["agent issue"]}),
+        [(aiorch.state.archive, "_merge_step_lines")],
+    )
+    report = archive_completed_steps(git_repo, keep=1)
+    finish(second)
+    assert report["archived_count"] == 3
+    assert report["kept_count"] == 1
+    state = load_state(git_repo)
+    assert state.known_issues == ["agent issue"]
+    assert [step.description for step in state.completed_steps] == ["step 4", "feat: recorded by the other writer"]
+    archived = (context_dir(git_repo) / ARCHIVE_DIR / COMPLETED_STEPS_ARCHIVE_FILE).read_text(encoding="utf-8")
+    for i in range(1, 4):
+        assert f"- [x] step {i} (`{i:07x}`)" in archived
+    assert "step 4" not in archived
+
+
+def test_interactive_update_notes_overlapping_edit(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _init(git_repo)
+    _update_handoff(git_repo, {"objective": "old objective", "next_action": "old next"})
+    capsys.readouterr()
+    _run_update_interactively(
+        monkeypatch,
+        git_repo,
+        lambda: _update_handoff(git_repo, {"objective": "agent objective"}),
+        answers={"Current objective": "user objective"},
+    )
+    state = load_state(git_repo)
+    assert state.current_objective == "user objective"
+    assert state.next_action == "old next"
+    out = capsys.readouterr().out
+    assert _overlap_note("objective") in _lines(out)
+    assert MERGE_NOTE not in out
+
+
+# --- lock scope and nested use ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("writer", ["update_handoff", "save_state"])
+def test_follow_up_refresh_runs_after_state_lock_released(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch, writer: str
+) -> None:
+    _init(git_repo)
+    lock_path = context_dir(git_repo) / "local" / "state.lock"
+    seen: dict[str, object] = {}
+    threads: list[threading.Thread] = []
+
+    def take_lock() -> None:
+        with file_lock(lock_path):
+            seen["got_lock"] = True
+
+    def refresh_warm_context(_root: Path, force: bool = False) -> None:
+        thread = threading.Thread(target=take_lock, daemon=True)
+        threads.append(thread)
+        thread.start()
+        thread.join(timeout=2)
+        seen.setdefault("within_2s", seen.get("got_lock", False))
+
+    monkeypatch.setattr("aiorch.state.warm_context.refresh_warm_context", refresh_warm_context)
+    if writer == "update_handoff":
+        _update_handoff(git_repo, {"objective": "x"})
+    else:
+        save_state(git_repo, load_state(git_repo))
+    for thread in threads:
+        thread.join(timeout=15)
+    assert threads, "the warm-context refresh did not run"
+    assert seen["within_2s"] is True, "another thread could not take the state lock during the follow-up refresh"
+
+
+def test_nested_state_update_fails_fast(git_repo: Path) -> None:
+    from aiorch.state.store import StateError, update_state
+
+    _init(git_repo)
+    seen: dict[str, object] = {}
+
+    def save_inside(state) -> None:
+        save_state(git_repo, state)
+
+    def set_objective(state) -> None:
+        state.current_objective = "after nested"
+
+    def nested() -> None:
+        started = time.monotonic()
+        try:
+            update_state(git_repo, save_inside, refresh_git=False)
+        except StateError as exc:
+            seen["error"] = str(exc)
+        except BaseException as exc:  # reported by the asserts below
+            seen["other"] = repr(exc)
+        seen["elapsed"] = time.monotonic() - started
+        update_state(git_repo, set_objective, refresh_git=False)  # same thread: the guard was cleared
+        seen["after"] = True
+
+    thread = threading.Thread(target=nested, daemon=True)
+    thread.start()
+    thread.join(timeout=15)
+    assert not thread.is_alive(), "nested update_state waited on its own lock"
+    assert seen.get("error") == NESTED_ERROR, seen
+    assert seen["elapsed"] < 5, seen
+    assert seen.get("after") is True, seen
+    assert load_state(git_repo).current_objective == "after nested"
+
+
+def test_failed_change_writes_nothing_and_releases_lock(git_repo: Path) -> None:
+    from aiorch.state.store import update_state
+
+    _init(git_repo)
+    files = (state_path(git_repo), handoff_path(git_repo))
+    before = [path.read_bytes() for path in files]
+
+    def failing_change(state) -> None:
+        state.current_objective = "never saved"
+        raise ValueError("change failed")
+
+    with pytest.raises(ValueError, match="change failed"):
+        update_state(git_repo, failing_change)
+    assert [path.read_bytes() for path in files] == before
+    for args in ({}, {"no_commits": True}, {"objective": "x", "known_issues": "not a list"}):
+        with pytest.raises(ValueError):
+            _update_handoff(git_repo, args)
+        assert [path.read_bytes() for path in files] == before, args
+
+    def set_objective(value: str):
+        def change(state) -> None:
+            state.current_objective = value
+
+        return change
+
+    other: dict[str, object] = {}
+
+    def from_other_thread() -> None:
+        started = time.monotonic()
+        update_state(git_repo, set_objective("other thread"), refresh_git=False)
+        other["elapsed"] = time.monotonic() - started
+
+    thread = threading.Thread(target=from_other_thread, daemon=True)
+    thread.start()
+    thread.join(timeout=15)
+    assert not thread.is_alive() and other["elapsed"] < 5, other
+    update_state(git_repo, set_objective("same thread"), refresh_git=False)
+    assert load_state(git_repo).current_objective == "same thread"
+
+
+# --- guards (unchanged behaviour) -------------------------------------------------------------------------------
+
+
+def test_update_without_commits_skips_them_and_moves_head(git_repo: Path) -> None:
+    _init(git_repo)
+    _commit(git_repo, "feat: skipped by cli")
+    result = runner.invoke(app, ["handoff", "update", "--path", str(git_repo), "--yes", "--no-commits"])
+    assert result.exit_code == 0, result.output
+    state = load_state(git_repo)
+    assert "feat: skipped by cli" not in [step.description for step in state.completed_steps]
+    assert state.head_sha == run_git(git_repo, "rev-parse", "HEAD").strip()
+
+    _commit(git_repo, "feat: skipped by agent")
+    payload = _update_handoff(git_repo, {"objective": "agent", "no_commits": True})
+    assert '"commits_appended": 0' in payload
+    state = load_state(git_repo)
+    subjects = [step.description for step in state.completed_steps]
+    assert "feat: skipped by agent" not in subjects
+    assert "feat: skipped by cli" not in subjects
+    assert state.head_sha == run_git(git_repo, "rev-parse", "HEAD").strip()
+
+
+def test_interrupted_paired_write_is_repaired_by_next_update(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _init(git_repo)
+    real_write = aiorch.state.store._atomic_write
+    failures: list[Path] = []
+
+    def write_failing_once(path: Path, text: str) -> None:
+        if path.name == "HANDOFF.md" and not failures:
+            failures.append(path)
+            raise OSError("disk full")
+        real_write(path, text)
+
+    monkeypatch.setattr(aiorch.state.store, "_atomic_write", write_failing_once)
+    with pytest.raises(OSError, match="disk full"):
+        _update_handoff(git_repo, {"objective": "written before the failure"})
+    assert failures
+    result = runner.invoke(app, ["handoff", "update", "--path", str(git_repo), "--yes"])
+    assert result.exit_code == 0, result.output
+    assert handoff_path(git_repo).read_text(encoding="utf-8") == render_handoff(load_state(git_repo))
