@@ -35,8 +35,8 @@ from aiorch.state.store import (
     init_context,
     install_post_commit_hook,
     load_state,
-    refresh_git_facts,
-    save_state,
+    state_fingerprint,
+    update_state,
     validate_context,
 )
 from aiorch.state.tier0 import available_checks, run_check
@@ -235,6 +235,45 @@ def _apply_handoff_list_flags(
     state.known_issues = _append_unique_items(state.known_issues, add_issues)
 
 
+# Fields `handoff update` can replace, with the names its overlap note uses.
+_HANDOFF_FIELD_LABELS = (
+    ("current_objective", "objective"),
+    ("next_action", "next action"),
+    ("guardrails", "guardrails"),
+    ("active_working_set", "working set"),
+    ("known_issues", "known issues"),
+)
+_HANDOFF_MERGE_NOTE = "Another session updated the handoff while this command ran; its changes were kept."
+
+
+def _value_to_set(interactive: bool, label: str, flag: str | None, saved: str) -> str | None:
+    """The flag value, or in an interactive run the answer when it differs from the value the prompt started from."""
+    if not interactive:
+        return flag
+    answer = typer.prompt(label, default=flag if flag is not None else saved)
+    return answer if answer != saved else None
+
+
+def _changed_meanwhile(read: SessionState, current: SessionState, replaced: dict[str, bool]) -> list[str]:
+    """Labels of the fields this command replaces that another session changed after `read` was loaded."""
+    return [
+        label
+        for name, label in _HANDOFF_FIELD_LABELS
+        if replaced[name] and getattr(current, name) != getattr(read, name)
+    ]
+
+
+def _print_concurrent_note(overlaps: list[str], changed_since_read: bool) -> None:
+    if overlaps:
+        console.print(
+            f"[yellow]Note:[/yellow] another session also changed {', '.join(overlaps)} while this command ran; "
+            "your value was saved.",
+            soft_wrap=True,
+        )
+    elif changed_since_read:
+        console.print(f"[dim]{_HANDOFF_MERGE_NOTE}[/dim]", soft_wrap=True)
+
+
 @handoff_app.command("update")
 def handoff_update(
     path: Path = typer.Option(Path("."), help="Repository root."),
@@ -262,38 +301,56 @@ def handoff_update(
     yes: bool = typer.Option(False, "--yes", "-y", help="Non-interactive: accept auto updates."),
     no_commits: bool = typer.Option(False, "--no-commits", help="Do not append new commits to completed steps."),
 ) -> None:
-    """Refresh git-derived facts and re-render HANDOFF.md. Human-owned text is preserved."""
+    """Refresh git facts, apply the given fields and re-render HANDOFF.md; fields you do not set keep their latest
+    saved values.
+    """
     root = path.resolve()
-    state = _load_or_exit(root)
+    read_fingerprint = state_fingerprint(root)
+    read = _load_or_exit(root)
     interactive = sys.stdin.isatty() and not yes
-    if objective is not None:
-        state.current_objective = objective
-    if next_action is not None:
-        state.next_action = next_action
-    _apply_handoff_list_flags(
-        state,
-        guardrails=guardrail,
-        add_guardrails=add_guardrail,
-        clear_guardrails=clear_guardrails,
-        working_set=working_set,
-        clear_working_set=clear_working_set,
-        issues=issue,
-        add_issues=add_issue,
-        clear_issues=clear_issues,
-    )
-    if interactive:
-        state.current_objective = typer.prompt("Current objective", default=state.current_objective)
-        state.next_action = typer.prompt("Immediate next action", default=state.next_action)
+    new_objective = _value_to_set(interactive, "Current objective", objective, read.current_objective)
+    new_next_action = _value_to_set(interactive, "Immediate next action", next_action, read.next_action)
     append = not no_commits
     if interactive and append:
         append = typer.confirm("Append new commits to completed steps?", default=True)
-    state, appended = refresh_git_facts(state, root, append_commits=append)
-    save_state(root, state)
+    replaced = {
+        "current_objective": new_objective is not None,
+        "next_action": new_next_action is not None,
+        "guardrails": clear_guardrails or guardrail is not None,
+        "active_working_set": clear_working_set or working_set is not None,
+        "known_issues": clear_issues or issue is not None,
+    }
+    overlaps: list[str] = []
+
+    def apply_fields(state: SessionState) -> None:
+        overlaps.extend(_changed_meanwhile(read, state, replaced))
+        if new_objective is not None:
+            state.current_objective = new_objective
+        if new_next_action is not None:
+            state.next_action = new_next_action
+        _apply_handoff_list_flags(
+            state,
+            guardrails=guardrail,
+            add_guardrails=add_guardrail,
+            clear_guardrails=clear_guardrails,
+            working_set=working_set,
+            clear_working_set=clear_working_set,
+            issues=issue,
+            add_issues=add_issue,
+            clear_issues=clear_issues,
+        )
+
+    try:
+        result = update_state(root, apply_fields, append_commits=append, expected_fingerprint=read_fingerprint)
+    except StateError as exc:
+        console.print(f"[red]{rich_escape(str(exc))}[/red]")
+        raise typer.Exit(1) from exc
     console.print(
         f"[green]Updated[/green] {handoff_path(root)}\n"
-        f"  {appended} commit(s) appended to completed steps | "
-        f"{len(state.working_tree_changes)} working tree change(s) captured."
+        f"  {result.appended} commit(s) appended to completed steps | "
+        f"{len(result.state.working_tree_changes)} working tree change(s) captured."
     )
+    _print_concurrent_note(overlaps, result.changed_since_read)
 
 
 @app.command()
@@ -537,11 +594,12 @@ def handoff_generate(
 ) -> None:
     """Draft an AI Diff Brief from a diff and store it in HANDOFF.md.
 
-    Human-owned fields are NEVER modified; the brief lands in the auto-owned
-    'AI Diff Brief' section. Interactive runs preview and confirm first.
+    Human-owned fields are not modified. New commits are added to completed steps, and the brief lands in the
+    auto-owned 'AI Diff Brief' section. Interactive runs preview and confirm first.
     """
     root = path.resolve()
-    state = _load_or_exit(root)
+    read_fingerprint = state_fingerprint(root)
+    _load_or_exit(root)
     try:
         outcome = run_diff_compression(
             root,
@@ -559,10 +617,18 @@ def handoff_generate(
     if sys.stdin.isatty() and not yes and not typer.confirm("Store this brief in HANDOFF.md?", default=True):
         console.print("Aborted; state unchanged.")
         return
-    state, _ = refresh_git_facts(state, root, append_commits=False)
-    state.ai_brief = brief
-    save_state(root, state)
-    console.print(f"[green]Stored[/green] AI Diff Brief in {handoff_path(root)} (human fields untouched).")
+    try:
+        result = update_state(
+            root, lambda state: setattr(state, "ai_brief", brief), expected_fingerprint=read_fingerprint
+        )
+    except StateError as exc:
+        console.print(f"[red]{rich_escape(str(exc))}[/red]")
+        raise typer.Exit(1) from exc
+    console.print(
+        f"[green]Stored[/green] AI Diff Brief in {handoff_path(root)} "
+        f"({result.appended} new commit(s) added to completed steps)."
+    )
+    _print_concurrent_note([], result.changed_since_read)
     _print_metrics(outcome)
 
 

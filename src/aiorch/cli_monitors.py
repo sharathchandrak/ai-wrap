@@ -20,7 +20,7 @@ from aiorch.state.archive import DEFAULT_KEEP_DECISIONS, DEFAULT_KEEP_STEPS, arc
 from aiorch.state.brief import build_handoff_prompt
 from aiorch.state.context_budget import DEFAULT_CONTEXT_WINDOW, analyze_context_budget
 from aiorch.state.ide_sync import ensure_default_shims
-from aiorch.state.store import StateError, context_dir, load_state, refresh_git_facts, save_state
+from aiorch.state.store import StateError, context_dir, update_state
 from aiorch.system.clipboard import copy_to_clipboard
 from aiorch.system.models import probe_local_models, switch_profile_models
 from aiorch.telemetry.db import clear_cooldown, list_active_cooldowns, set_cooldown
@@ -397,9 +397,10 @@ def _maybe_distill_diff(resolved: Path, warnings: list[str], *, as_json: bool) -
 
     try:
         outcome = run_diff_compression(resolved, write_capture_file=False)
-        state = load_state(resolved)
-        state.ai_brief = render_handoff_brief(outcome)
-        save_state(resolved, state, trigger="resume-distill")
+        brief = render_handoff_brief(outcome)
+        update_state(
+            resolved, lambda state: setattr(state, "ai_brief", brief), refresh_git=False, trigger="resume-distill"
+        )
     except (OllamaError, CompressorInputError, StateError) as exc:
         msg = f"Local diff distillation skipped: {exc}"
         warnings.append(msg)
@@ -415,9 +416,7 @@ def _maybe_distill_diff(resolved: Path, warnings: list[str], *, as_json: bool) -
 
 def _sync_for_resume(resolved: Path, *, distill: bool, warnings: list[str], as_json: bool) -> list[str]:
     try:
-        state = load_state(resolved)
-        updated, _ = refresh_git_facts(state, resolved)
-        save_state(resolved, updated, trigger="resume")
+        update_state(resolved, None, trigger="resume")
         if distill:
             _maybe_distill_diff(resolved, warnings, as_json=as_json)
         return ensure_default_shims(resolved)
