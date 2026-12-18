@@ -4,13 +4,23 @@
 facts; ``HANDOFF.md`` is rendered from it (single format owner, no drift).
 ``ARCHITECTURE.md`` / ``DECISIONS.md`` are human-owned and never overwritten
 after init.
+
+Writers change the state through ``update_state``, which holds
+``.ai-context/local/state.lock`` from the reload to the write, so edits made
+by other sessions in the meantime are kept.
 """
 
 from __future__ import annotations
 
+import hashlib
+import os
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from importlib.resources import files
 from pathlib import Path
+from typing import NamedTuple
 
 from pydantic import ValidationError
 
@@ -60,6 +70,14 @@ TIER0_PRESETS: dict[Stack, list[tuple[str, str]]] = {
 
 class StateError(RuntimeError):
     pass
+
+
+class StateUpdate(NamedTuple):
+    """What `update_state` saved."""
+
+    state: SessionState
+    appended: int  # new commits added to completed steps
+    changed_since_read: bool  # SESSION_STATE.json changed after `expected_fingerprint` was taken
 
 
 def context_dir(root: Path) -> Path:
@@ -233,26 +251,63 @@ def load_state(root: Path) -> SessionState:
         raise StateError(f"{path} is not valid JSON: {exc}") from exc
 
 
-def save_state(root: Path, state: SessionState, *, record_checkpoint: bool = True, trigger: str = "update") -> Path:
+def state_fingerprint(root: Path) -> str:
+    """SHA-256 of SESSION_STATE.json ("" when unreadable); compare two values to see whether another writer ran."""
+    try:
+        return hashlib.sha256(state_path(root).read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+_HELD_STATE_LOCKS = threading.local()  # per thread: the state lock files this thread holds
+
+
+@contextmanager
+def state_lock(root: Path) -> Iterator[None]:
+    """Hold `.ai-context/local/state.lock` for one read-modify-write.
+
+    Nested use in one thread raises StateError at once instead of waiting on its own lock.
+    """
+    lock_path = context_dir(root) / LOCAL_DIR / "state.lock"
+    key = os.path.normcase(str(lock_path.resolve()))
+    held: set[str] | None = getattr(_HELD_STATE_LOCKS, "paths", None)
+    if held is None:
+        held = _HELD_STATE_LOCKS.paths = set()
+    if key in held:
+        raise StateError("nested .ai-context update (internal error)")
+    held.add(key)
+    try:
+        with file_lock(lock_path):
+            yield
+    finally:
+        held.discard(key)
+
+
+def _write_state(root: Path, state: SessionState) -> tuple[str, str]:
+    """Write SESSION_STATE.json, then HANDOFF.md rendered from it (the caller holds `state_lock`)."""
     state_json = state.model_dump_json(indent=2) + "\n"
     handoff_md = render_handoff(state)
-    lock_path = context_dir(root) / LOCAL_DIR / "state.lock"
-    with file_lock(lock_path):
-        _atomic_write(state_path(root), state_json)
-        out_path = handoff_path(root)
-        _atomic_write(out_path, handoff_md)
-        try:
-            from aiorch.state.warm_context import refresh_warm_context
+    _atomic_write(state_path(root), state_json)
+    _atomic_write(handoff_path(root), handoff_md)
+    return state_json, handoff_md
 
-            refresh_warm_context(root, force=True)
-        except Exception:
-            pass
-        try:
-            from aiorch.state.ide_sync import refresh_existing_shims
 
-            refresh_existing_shims(root)
-        except Exception:
-            pass
+def _after_write(
+    root: Path, state: SessionState, state_json: str, handoff_md: str, *, record_checkpoint: bool, trigger: str
+) -> None:
+    """Refresh warm context and existing IDE shims, then record a checkpoint; each step is best effort."""
+    try:
+        from aiorch.state.warm_context import refresh_warm_context
+
+        refresh_warm_context(root, force=True)
+    except Exception:
+        pass
+    try:
+        from aiorch.state.ide_sync import refresh_existing_shims
+
+        refresh_existing_shims(root)
+    except Exception:
+        pass
     if record_checkpoint:
         try:
             from aiorch.telemetry.db import record_handoff_checkpoint
@@ -269,7 +324,46 @@ def save_state(root: Path, state: SessionState, *, record_checkpoint: bool = Tru
             )
         except Exception:
             pass
-    return out_path
+
+
+def save_state(root: Path, state: SessionState, *, record_checkpoint: bool = True, trigger: str = "update") -> Path:
+    """Replace the whole state (init, history restore). Writers that change some fields use `update_state`."""
+    with state_lock(root):
+        state_json, handoff_md = _write_state(root, state)
+    _after_write(root, state, state_json, handoff_md, record_checkpoint=record_checkpoint, trigger=trigger)
+    return handoff_path(root)
+
+
+def update_state(
+    root: Path,
+    mutate: Callable[[SessionState], object] | None,
+    *,
+    refresh_git: bool = True,
+    append_commits: bool = True,
+    expected_fingerprint: str | None = None,
+    record_checkpoint: bool = True,
+    trigger: str = "update",
+) -> StateUpdate:
+    """Change the saved state in one locked read-modify-write and re-render HANDOFF.md.
+
+    Under `state_lock`: reload SESSION_STATE.json, refresh git facts (unless `refresh_git` is False), apply `mutate`
+    to the fresh state, then write SESSION_STATE.json and HANDOFF.md. If `mutate` raises, nothing is written.
+    Warm-context and shim refreshes and the checkpoint run after the lock is released. Run prompts and model calls
+    before calling this, and pass the `state_fingerprint` taken when the caller read the state as
+    `expected_fingerprint` to learn whether another session wrote in between.
+    """
+    with state_lock(root):
+        changed = expected_fingerprint is not None and state_fingerprint(root) != expected_fingerprint
+        state = load_state(root)
+        appended = 0
+        if refresh_git:
+            state, appended = refresh_git_facts(state, root, append_commits=append_commits)
+        if mutate is not None:
+            mutate(state)  # after the git refresh, so a brief set here is not cleared by it
+        state.touch()
+        state_json, handoff_md = _write_state(root, state)
+    _after_write(root, state, state_json, handoff_md, record_checkpoint=record_checkpoint, trigger=trigger)
+    return StateUpdate(state, appended, changed)
 
 
 def _append_unique_commits(state: SessionState, commits: list) -> int:
