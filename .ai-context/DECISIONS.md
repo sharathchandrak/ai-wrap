@@ -1,8 +1,10 @@
 # Decisions — ai-wrap
 
-Append-only ADR-lite log. Purpose: prevent a newly switched-in model or IDE from
-reverting prior work because it cannot see *why* a choice was made. One entry per
-significant decision; never rewrite history — supersede with a new entry instead.
+ADR-lite log. Purpose: prevent a newly switched-in model or IDE from reverting prior
+work because it cannot see *why* a choice was made. Add one entry per significant
+decision (MCP `record_decision` or by hand); supersede an entry with a new one rather
+than editing it. `ai-wrap context archive` moves old entries to
+`.ai-context/archive/DECISIONS-archive.md`.
 
 Format:
 
@@ -111,3 +113,11 @@ Full history: `.ai-context/archive/DECISIONS-archive.md`.
 - Decision: Every change to `SESSION_STATE.json` goes through `store.update_state(root, mutate, …)`: take `.ai-context/local/state.lock`, reload, refresh git facts, apply `mutate`, write `SESSION_STATE.json` and `HANDOFF.md`, release. Warm-context, shim refresh and checkpoints run after the release; prompts and LLM calls run before the lock. Nested use in one thread raises `StateError` at once. `state_fingerprint()` (SHA-256 of `SESSION_STATE.json`) tells a caller whether another session wrote in between. `handoff generate` records new commits like `handoff update`; `--no-commits` / `no_commits` is the explicit skip. `save_state` remains for whole-state writes (init, history restore). The state lock is an OS lock, and Windows and WSL processes on one checkout do not see each other's. So just before writing, `update_state` takes a short exclusive marker file (`.ai-context/local/state.write`, created with `O_EXCL`, which both OSes honour), checks that `SESSION_STATE.json` is still the content it read, and writes; if the file changed it starts over from the new content (at most five attempts, then a `StateError` and nothing is written). `mutate` may therefore run more than once and changes only the state it is given; side effects go in `before_write`, which runs once, after the check. A marker older than 30 seconds is treated as left by a stopped process and removed.
 - Rationale: Saving a whole snapshot loaded before a prompt or an LLM call reverted other sessions' edits; `handoff generate` moved the recorded head without recording commits.
 - Consequences: A later state-repository refactor can move the lock, `update_state` and the fingerprint check into one class without changing callers.
+
+## D-0022 — Decision log integrity: same-ID entries, one lock, UTF-8
+
+- Date: 2026-12-18
+- Status: accepted
+- Decision: `context archive` merges identical copies of an entry and stops, changing nothing, when different entries share an ID; `--renumber` gives later copies the next free ID and notes the old one. `record_decision` and `context archive` read and write `DECISIONS.md` under `.ai-context/local/state.lock`. Multi-line fields are indented under their list item, so `## ` lines and code fences stay inside the entry. Context files that are not valid UTF-8 are left unchanged with a message.
+- Rationale: Entries from different branches can share an ID; merging by ID alone dropped text; separate MCP processes lost entries; replacement characters corrupted non-UTF-8 files.
+- Consequences: `DECISIONS.md` is no longer described as append-only: entries are appended, and `context archive` moves old ones to `.ai-context/archive/`.

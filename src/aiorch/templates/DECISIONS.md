@@ -1,8 +1,10 @@
 # Decisions — {{project_name}}
 
-Append-only ADR-lite log. Purpose: prevent a newly switched-in model or IDE from
-reverting prior work because it cannot see *why* a choice was made. One entry per
-significant decision; never rewrite history — supersede with a new entry instead.
+ADR-lite log. Purpose: prevent a newly switched-in model or IDE from reverting prior
+work because it cannot see *why* a choice was made. Add one entry per significant
+decision (MCP `record_decision` or by hand); supersede an entry with a new one rather
+than editing it. `ai-wrap context archive` moves old entries to
+`.ai-context/archive/DECISIONS-archive.md`.
 
 Format:
 

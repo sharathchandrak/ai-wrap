@@ -2,8 +2,9 @@
 
 ``SESSION_STATE.json`` is the machine-readable source of truth for session
 facts; ``HANDOFF.md`` is rendered from it (single format owner, no drift).
-``ARCHITECTURE.md`` / ``DECISIONS.md`` are human-owned and never overwritten
-after init.
+``ARCHITECTURE.md`` / ``DECISIONS.md`` are human-owned: ai-wrap only appends
+decision entries and, on ``context archive``, moves old entries to
+``.ai-context/archive/``.
 
 Writers change the state through ``update_state``, which holds
 ``.ai-context/local/state.lock`` from the reload to the write, so edits made
