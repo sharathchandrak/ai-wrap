@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import os
 import sys
 import tarfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -94,6 +96,43 @@ def test_build_binary_helpers_and_archive_packaging(tmp_path: Path) -> None:
     with tarfile.open(out_tgz, "r:gz") as tf:
         names = tf.getnames()
         assert "ai-wrap/ai-wrap.exe" in names
+
+
+def test_package_bundle_is_reproducible(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mod = _load_script("build_binary")
+    epoch = 1700000000
+    bundle = tmp_path / "bundle"
+    (bundle / "sub").mkdir(parents=True)
+    (bundle / "ai-wrap.exe").write_bytes(b"binary-bytes")
+    (bundle / "sub" / "a.txt").write_text("a", encoding="utf-8")
+
+    def package(name: str, suffix: str, mtime: int) -> tuple[str, Path]:
+        for item in (bundle, *bundle.rglob("*")):
+            os.utime(item, (mtime, mtime))
+        out = tmp_path / name / f"ai-wrap-1.4.0-x{suffix}"
+        return mod.package_bundle(bundle, out), out
+
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", str(epoch))
+    for suffix in (".zip", ".tar.gz"):
+        first, out = package("one", suffix, 1_500_000_000)
+        time.sleep(1.1)  # the second run starts at a later wall-clock time
+        second, _ = package("two", suffix, 1_600_000_000)
+        assert first == second, suffix
+        assert out.with_name(out.name + ".sha256").read_text(encoding="utf-8") == f"{first}  {out.name}\n"
+
+    with zipfile.ZipFile(tmp_path / "one" / "ai-wrap-1.4.0-x.zip") as zf:
+        assert {info.date_time for info in zf.infolist()} == {time.gmtime(epoch)[:6]}
+    with tarfile.open(tmp_path / "one" / "ai-wrap-1.4.0-x.tar.gz", "r:gz") as tf:
+        members = tf.getmembers()
+        assert {m.name for m in members} >= {"ai-wrap", "ai-wrap/ai-wrap.exe", "ai-wrap/sub/a.txt"}
+        for member in members:
+            assert (member.mtime, member.uid, member.gid, member.uname, member.gname) == (epoch, 0, 0, "", "")
+
+    monkeypatch.delenv("SOURCE_DATE_EPOCH")  # unset: still identical (the zip format's 1980 floor)
+    first, _ = package("three", ".tar.gz", 1_500_000_000)
+    time.sleep(1.1)
+    second, _ = package("four", ".tar.gz", 1_600_000_000)
+    assert first == second
 
 
 def test_gen_manifests_validation_and_generation(tmp_path: Path) -> None:

@@ -1,41 +1,37 @@
 from __future__ import annotations
 
-import json
-import re
-import tomllib
+import importlib.util
+import sys
 from pathlib import Path
 
-from aiorch import __version__
+from typer.testing import CliRunner
 
-EXPECTED_VERSION = "1.4.3"
+from aiorch import __version__
+from aiorch.cli import app
+
+ROOT = Path(__file__).resolve().parents[1]
+runner = CliRunner()
+
+
+def _load_bump_version():
+    path = ROOT / "scripts" / "bump_version.py"
+    assert path.is_file(), "scripts/bump_version.py is missing"
+    spec = importlib.util.spec_from_file_location("_test_script_bump_version", path)
+    assert spec is not None and spec.loader is not None
+    module = sys.modules.get(spec.name) or importlib.util.module_from_spec(spec)
+    if spec.name not in sys.modules:
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+    return module
 
 
 def test_versions_are_in_lockstep() -> None:
-    root = Path(__file__).resolve().parents[1]
-
-    def load_json(rel: str) -> dict:
-        return json.loads((root / rel).read_text(encoding="utf-8"))
-
-    app_ts = (root / "ui" / "mcp-app" / "src" / "app.ts").read_text(encoding="utf-8")
-    app_match = re.search(r'new App\(\{ name: "ai-wrap-status", version: "([^"]+)" \}\)', app_ts)
-    assert app_match, "ui/mcp-app/src/app.ts App(...) version literal not found"
-
-    versions = {
-        "pyproject.toml": tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"],
-        "aiorch.__version__": __version__,
-        "plugins/antigravity/plugin.json": load_json("plugins/antigravity/plugin.json")["version"],
-        "src/aiorch/plugins/antigravity/plugin.json": load_json("src/aiorch/plugins/antigravity/plugin.json")[
-            "version"
-        ],
-        "extensions/vscode/package.json": load_json("extensions/vscode/package.json")["version"],
-        "ui/mcp-app/package.json": load_json("ui/mcp-app/package.json")["version"],
-        "ui/mcp-app/src/app.ts": app_match.group(1),
-    }
-    assert len(set(versions.values())) == 1, f"Version mismatch: {versions}"
-    assert __version__ == EXPECTED_VERSION
-
-    html = (root / "src" / "aiorch" / "mcp" / "assets" / "status_app.html").read_text(encoding="utf-8")
-    assert f'version:"{EXPECTED_VERSION}"' in html, "status_app.html was not rebuilt for this version"
+    versions = _load_bump_version().read_versions(ROOT)
+    expected = versions["pyproject.toml (project.version)"]
+    assert set(versions.values()) == {expected}, (
+        f"Version mismatch: {versions}. Fix: python scripts/bump_version.py set {expected}"
+    )
+    assert __version__ == expected
 
 
 def test_packaged_assets_and_ci_d5_boundary() -> None:
@@ -76,7 +72,33 @@ def test_packaged_assets_and_ci_d5_boundary() -> None:
     assert (root / "scripts" / "install.ps1").is_file()
 
     release = (root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-    assert "status_app.html" in release
-    assert "@vscode/vsce" in ci
-    for needle in (".vsix", "gh release upload", "--repo", "VSCE_PAT", "OVSX_PAT", "GITHUB_ENV"):
+    assert "scripts/bump_version.py check" in release
+    assert "npx --no-install vsce package" in ci
+    for needle in (".vsix", "gh release upload", "--repo", "VSCE_PAT", "OVSX_PAT"):
         assert needle in release, needle
+
+
+def test_frozen_binary_serve_hint_points_to_the_python_package(tmp_path: Path, monkeypatch) -> None:
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "uvicorn" or name.startswith("aiorch.proxy"):
+            raise ImportError("no uvicorn")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    result = runner.invoke(app, ["serve", "--path", str(tmp_path)])
+    assert result.exit_code == 1
+    output = " ".join(result.output.split())  # Rich wraps at 80 columns
+    assert "uvx --from 'ai-wrap[proxy]' ai-wrap serve" in output
+    assert "pip install" not in output
+
+
+def test_dashboard_webview_sets_no_local_resource_roots() -> None:
+    source = (ROOT / "extensions" / "vscode" / "src" / "extension.ts").read_text(encoding="utf-8")
+    start = source.index('createWebviewPanel("aiWrapDashboard"')
+    options = source[start : source.index("});", start)]
+    assert "localResourceRoots: []" in options
