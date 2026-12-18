@@ -324,3 +324,14 @@ def test_dependabot_tracks_github_actions() -> None:
     assert config.is_file(), ".github/dependabot.yml is missing"
     updates = yaml.safe_load(config.read_text(encoding="utf-8"))["updates"]
     assert any(u["package-ecosystem"] == "github-actions" and u["directory"] == "/" for u in updates)
+
+
+def test_testpypi_rehearsal_mirrors_the_release_publish_step() -> None:
+    wf = _wf("testpypi-rehearsal.yml")
+    assert set(wf["on"]) == {"workflow_dispatch"}
+    job = _job(wf, "publish")
+    assert job["environment"]["name"] == "testpypi"
+    (step,) = _uses(wf, "pypa/gh-action-pypi-publish@")
+    assert step["with"]["repository-url"] == "https://test.pypi.org/legacy/"
+    (release_step,) = _uses(_wf("release.yml"), "pypa/gh-action-pypi-publish@")
+    assert step["uses"] == release_step["uses"]
