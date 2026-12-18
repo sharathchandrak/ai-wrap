@@ -103,3 +103,11 @@ Full history: `.ai-context/archive/DECISIONS-archive.md`.
 - Decision: Archive older `DECISIONS.md` entries and `completed_steps` via `ai-wrap context archive` (`state/archive.py`) into `.ai-context/archive/` while scanning both active and archived decisions in `next_decision_id()`. Package Homebrew (`Formula/ai-wrap.rb`) and WinGet `1.10.0` (`sharathchandrak.ai-wrap`) from PyInstaller `--onedir` standalone core bundles (`windows-x64`, `macos-arm64`, `linux-x64`) built in `release.yml` via `scripts/build_binary.py` and `scripts/gen_manifests.py`, with frozen-binary guards in `ide_wire.py`/`hooks.py` and optional `HOMEBREW_TAP_TOKEN` tap sync.
 - Rationale: Keeps long-lived `.ai-context/` green without losing history and lets Homebrew/WinGet users install zero-dependency standalone binaries without bundling FastAPI/uvicorn into core.
 - Consequences: Every PR must update relevant docs, architecture/design diagrams, and `.ai-context/` handoff state alongside code changes; standalone bundles carry core (`state`, `compress`, `mcp`) while `[proxy]` stays on `uv tool install "ai-wrap[proxy]"`.
+
+## D-0020 — `update_state` write path and lock scope
+
+- Date: 2026-12-18
+- Status: accepted
+- Decision: Every change to `SESSION_STATE.json` goes through `store.update_state(root, mutate, …)`: take `.ai-context/local/state.lock`, reload, refresh git facts, apply `mutate`, write `SESSION_STATE.json` and `HANDOFF.md`, release. Warm-context, shim refresh and checkpoints run after the release; prompts and LLM calls run before the lock. Nested use in one thread raises `StateError` at once. `state_fingerprint()` (SHA-256 of `SESSION_STATE.json`) tells a caller whether another session wrote in between. `handoff generate` records new commits like `handoff update`; `--no-commits` / `no_commits` is the explicit skip. `save_state` remains for whole-state writes (init, history restore).
+- Rationale: Saving a whole snapshot loaded before a prompt or an LLM call reverted other sessions' edits; `handoff generate` moved the recorded head without recording commits.
+- Consequences: A later state-repository refactor can move the lock, `update_state` and the fingerprint check into one class without changing callers.

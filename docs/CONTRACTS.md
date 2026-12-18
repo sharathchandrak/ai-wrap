@@ -20,7 +20,7 @@ Source: [`src/aiorch/state/schema.py`](../src/aiorch/state/schema.py).
 | `project` | `{name: str, stack: Stack}` | — | Init | `Stack`: `"ts-next" \| "python" \| "mixed" \| "generic"` (default `"mixed"`). |
 | `current_objective` | `str` | `""` | Human | Preserved by `handoff update` unless explicitly passed. |
 | `guardrails` | `list[str]` | `[]` | Human | Preserved unless explicitly updated or cleared. |
-| `completed_steps` | `list[{description: str, commit: str \| null}]` | `[]` | Human / Git | New git commits append here during `handoff update`. |
+| `completed_steps` | `list[{description: str, commit: str \| null}]` | `[]` | Human / Git | New git commits append here whenever the handoff is refreshed (`handoff update`, `handoff generate`, `resume`, MCP `update_handoff`), unless `--no-commits` / `no_commits` is set. |
 | `active_working_set` | `list[{path: str, purpose: str}]` | `[]` | Human | Prioritized in repo map and diff filtering. |
 | `known_issues` | `list[str]` | `[]` | Human | Preserved unless explicitly updated or cleared. |
 | `next_action` | `str` | `""` | Human | Preserved unless explicitly updated. |

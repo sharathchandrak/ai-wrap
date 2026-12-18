@@ -109,7 +109,7 @@ ai-wrap compress diff --ref HEAD~1..HEAD # any git ref range
 ai-wrap compress diff --deterministic    # skip the local model; emit only the skeleton
 ai-wrap compress diff --profile 12gb     # override model profile for one run
 ai-wrap compress log build.log           # build/test log -> root causes + fix options
-ai-wrap handoff generate --yes           # store an AI Diff Brief in HANDOFF.md (human fields untouched)
+ai-wrap handoff generate --yes           # store an AI Diff Brief in HANDOFF.md (records new commits; human fields untouched)
 ai-wrap hook install                     # optional non-blocking post-commit staleness reminder
 ```
 

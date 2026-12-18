@@ -191,7 +191,7 @@ what models miss:
 - **D9 Fixed Point:** `.ai-context/`-only commits are excluded from staleness checks (`:(exclude).ai-context/`).
 - **`.ai-context/local/`** is machine-local runtime state (SQLite telemetry, caches, logs) and must never be committed.
 - **Metadata-only telemetry:** SQLite tables never store prompts, message payloads, diffs, or API keys.
-- **Human ownership:** `ARCHITECTURE.md`, `DECISIONS.md`, and human-owned fields of `SESSION_STATE.json` are never silently overwritten.
+- **Human ownership:** `ARCHITECTURE.md`, `DECISIONS.md`, and human-owned fields of `SESSION_STATE.json` are never silently overwritten: every writer reloads `SESSION_STATE.json` under `.ai-context/local/state.lock` and changes only its own fields (`store.update_state`, D-0020).
 - **Practical viability (D-0007):** Every feature must pass a no-nonsense developer viability check — passive/zero-token observability (no fragile IDE-internal scraping or token-burning agent bookkeeping), no double-entry busywork, and clear daily-driver value.
 
 ## State & Handoff Protocol
