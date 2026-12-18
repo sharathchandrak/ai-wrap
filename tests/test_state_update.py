@@ -64,7 +64,11 @@ class _Tty:
 
 
 def _run_update_interactively(
-    monkeypatch: pytest.MonkeyPatch, repo: Path, during_first_prompt, answers: dict[str, str] | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    repo: Path,
+    during_first_prompt,
+    answers: dict[str, str] | None = None,
+    objective: str | None = None,
 ) -> None:
     """Call `handoff update` as an interactive session; each prompt returns its default unless `answers` names it."""
     prompts: list[str] = []
@@ -80,7 +84,7 @@ def _run_update_interactively(
     monkeypatch.setattr("aiorch.cli.typer.confirm", lambda *_args, **_kwargs: True)
     aiorch.cli.handoff_update(
         path=repo,
-        objective=None,
+        objective=objective,
         next_action=None,
         guardrail=None,
         add_guardrail=None,
@@ -395,3 +399,318 @@ def test_interrupted_paired_write_is_repaired_by_next_update(git_repo: Path, mon
     result = runner.invoke(app, ["handoff", "update", "--path", str(git_repo), "--yes"])
     assert result.exit_code == 0, result.output
     assert handoff_path(git_repo).read_text(encoding="utf-8") == render_handoff(load_state(git_repo))
+
+
+# --- interactive answers, overlap notes, timestamps -------------------------------------------------------------
+
+
+def test_interactive_update_saves_objective_given_by_flag(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _init(git_repo)
+    _update_handoff(git_repo, {"objective": "old objective"})
+    _run_update_interactively(monkeypatch, git_repo, lambda: None, objective="objective from the flag")
+    assert load_state(git_repo).current_objective == "objective from the flag"
+
+
+@pytest.mark.parametrize(
+    ("flag", "agent_args", "label"),
+    [
+        ("--guardrail", {"guardrails": ["agent guardrail"]}, "guardrails"),
+        ("--issue", {"known_issues": ["agent issue"]}, "known issues"),
+    ],
+)
+def test_replaced_list_notes_overlapping_edit(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch, flag: str, agent_args: dict, label: str
+) -> None:
+    _init(git_repo)
+    # The agent saves its change after the command read the state and before the command takes the lock.
+    second = run_writer_during(
+        monkeypatch, lambda: _update_handoff(git_repo, agent_args), [(aiorch.cli, "_value_to_set")]
+    )
+    result = runner.invoke(app, ["handoff", "update", "--path", str(git_repo), "--yes", flag, "my value"])
+    assert result.exit_code == 0, result.output
+    finish(second)
+    assert _overlap_note(label) in _flat(result.output)
+    state = load_state(git_repo)
+    assert (state.guardrails if flag == "--guardrail" else state.known_issues) == ["my value"]
+
+
+def test_update_without_git_refresh_still_bumps_updated_at(git_repo: Path) -> None:
+    from aiorch.state.store import update_state
+
+    _init(git_repo)
+    before = load_state(git_repo).updated_at
+    time.sleep(0.05)
+    update_state(git_repo, lambda state: setattr(state, "current_objective", "x"), refresh_git=False)
+    assert load_state(git_repo).updated_at > before
+
+
+def test_archive_plan_keeps_all_steps_when_fewer_than_keep() -> None:
+    from aiorch.state.archive import _plan_steps_archive
+    from aiorch.state.schema import ProjectIdentity, SessionState
+
+    state = SessionState(project=ProjectIdentity(name="demo"))
+    state.completed_steps = [CompletedStep(description=f"step {i}") for i in range(3)]
+    _text, to_keep, plan = _plan_steps_archive(state, Path("unused-archive.md"), 5, dry_run=False)
+    assert plan["archived_count"] == 0
+    assert [s.description for s in to_keep] == ["step 0", "step 1", "step 2"]
+
+
+def test_archive_splits_steps_saved_after_its_first_read(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _init(git_repo)
+    state = load_state(git_repo)
+    state.completed_steps = [CompletedStep(description=f"step {i}", commit=f"{i:07x}") for i in range(1, 5)]
+    save_state(git_repo, state)
+    _commit(git_repo, "feat: saved before the archive lock")
+    # The other writer runs (and saves its extra step) when the archive has read the state but not yet locked it.
+    second = run_writer_during(
+        monkeypatch,
+        lambda: _update_handoff(git_repo, {"append_known_issues": ["agent issue"]}),
+        [(aiorch.state.archive, "render_handoff")],
+    )
+    report = archive_completed_steps(git_repo, keep=1)
+    finish(second)
+    assert report["archived_count"] == 4
+    state = load_state(git_repo)
+    assert [step.description for step in state.completed_steps] == ["feat: saved before the archive lock"]
+    assert state.known_issues == ["agent issue"]
+    archived = (context_dir(git_repo) / ARCHIVE_DIR / COMPLETED_STEPS_ARCHIVE_FILE).read_text(encoding="utf-8")
+    for i in range(1, 5):
+        assert f"- [x] step {i} (`{i:07x}`)" in archived
+
+
+def test_distill_keeps_edit_made_just_before_the_write(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _init(git_repo)
+    outcome = CompressionOutcome(compact_brief="Fixed brief for the resume test")
+    monkeypatch.setattr("aiorch.compress.diff_compressor.run_diff_compression", lambda *_a, **_k: outcome)
+    second = run_writer_during(monkeypatch, lambda: _update_handoff(git_repo, {"next_action": "agent next"}), [])
+
+    def start_after(real):
+        def read_then_start_other_writer(*args, **kwargs):
+            out = real(*args, **kwargs)
+            if threading.current_thread() is not second.thread:
+                second.start_once()  # the other writer saves right after this writer read the state
+            return out
+
+        return read_then_start_other_writer
+
+    for name in ("load_state", "_read_state"):
+        monkeypatch.setattr(aiorch.state.store, name, start_after(getattr(aiorch.state.store, name)))
+    warnings: list[str] = []
+    aiorch.cli_monitors._maybe_distill_diff(git_repo, warnings, as_json=True)
+    finish(second)
+    assert warnings == []
+    state = load_state(git_repo)
+    assert state.ai_brief == "Fixed brief for the resume test"
+    assert state.next_action == "agent next"
+
+
+# --- IDE shims follow the newest saved state ---------------------------------------------------------------------
+
+
+def test_slow_shim_render_does_not_leave_older_state_in_shims(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import aiorch.state.ide_sync as ide_sync
+
+    _init(git_repo)
+    ide_sync.sync_ide_shims(git_repo, targets=["claude"])
+    shim = git_repo / ".claude" / "CLAUDE.local.md"
+    real_prompt = ide_sync.build_handoff_prompt
+    first_render = threading.Event()
+    second_done = threading.Event()
+
+    def slow_prompt(root: Path, **kwargs: object) -> str:
+        text = real_prompt(root, **kwargs)
+        if not first_render.is_set():
+            first_render.set()  # this writer has read its state; the other one saves and refreshes before it writes
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                try:
+                    if load_state(root).current_objective == "objective from B":
+                        break
+                except Exception:  # the file is being replaced
+                    pass
+                time.sleep(0.05)
+            second_done.wait(timeout=3)  # without the shim lock the other writer is done by now
+        return text
+
+    monkeypatch.setattr(ide_sync, "build_handoff_prompt", slow_prompt)
+    first = threading.Thread(target=lambda: _update_handoff(git_repo, {"objective": "objective from A"}))
+    second = threading.Thread(
+        target=lambda: (_update_handoff(git_repo, {"objective": "objective from B"}), second_done.set())
+    )
+    first.start()
+    assert first_render.wait(timeout=30)
+    second.start()
+    second.join(timeout=60)
+    first.join(timeout=60)
+    assert not first.is_alive() and not second.is_alive()
+    assert load_state(git_repo).current_objective == "objective from B"
+    assert "objective from B" in shim.read_text(encoding="utf-8")
+    assert "objective from A" not in shim.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("caller", ["cli_resume", "mcp_prepare_resume"])
+def test_resume_creates_default_shims_under_shim_lock(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch, caller: str
+) -> None:
+    from aiorch.state.store import shim_lock
+
+    _init(git_repo)
+    held: list[bool] = []
+
+    def probe(root: Path, **_kwargs: object) -> list[str]:
+        def take() -> None:
+            with shim_lock(root):
+                pass
+
+        thread = threading.Thread(target=take, daemon=True)
+        thread.start()
+        thread.join(timeout=0.5)
+        held.append(thread.is_alive())
+        return []
+
+    monkeypatch.setattr(aiorch.cli_monitors, "ensure_default_shims", probe)
+    monkeypatch.setattr(aiorch.mcp.tools, "ensure_default_shims", probe)
+    if caller == "cli_resume":
+        aiorch.cli_monitors._sync_for_resume(git_repo, distill=False, warnings=[], as_json=True)
+    else:
+        aiorch.mcp.tools._app_prepare_resume(git_repo, {})
+    assert held == [True]
+
+
+# --- commit recording edge cases --------------------------------------------------------------------------------
+
+
+def _fresh_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "fresh"
+    repo.mkdir()
+    run_git(repo, "init", "-b", "main")
+    return repo
+
+
+def _commit_file(repo: Path, subject: str) -> None:
+    (repo / "work.txt").write_text(subject + "\n", encoding="utf-8")
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-m", subject)
+
+
+def test_commits_made_after_init_in_empty_repo_are_recorded_once(tmp_path: Path) -> None:
+    repo = _fresh_repo(tmp_path)
+    assert runner.invoke(app, ["init", "--path", str(repo)]).exit_code == 0
+    assert load_state(repo).head_sha is None
+    _commit_file(repo, "feat: h1")
+    _commit_file(repo, "feat: h2")
+    for _ in range(2):
+        result = runner.invoke(app, ["handoff", "update", "--path", str(repo), "--yes"])
+        assert result.exit_code == 0, result.output
+        assert [step.description for step in load_state(repo).completed_steps] == ["feat: h1", "feat: h2"]
+
+
+def test_init_with_history_records_head_and_lists_no_old_commits(git_repo: Path) -> None:
+    assert runner.invoke(app, ["init", "--path", str(git_repo)]).exit_code == 0
+    assert load_state(git_repo).head_sha == run_git(git_repo, "rev-parse", "HEAD").strip()
+    result = runner.invoke(app, ["handoff", "update", "--path", str(git_repo), "--yes"])
+    assert result.exit_code == 0, result.output
+    assert load_state(git_repo).completed_steps == []
+
+
+def test_commits_since_without_recorded_head_lists_the_newest_twenty(tmp_path: Path) -> None:
+    from aiorch.state import gitinfo
+
+    repo = _fresh_repo(tmp_path)
+    for i in range(1, 23):
+        _commit_file(repo, f"feat: c{i}")
+    listed = [c.subject for c in gitinfo.commits_since(repo, None)]
+    assert listed == [f"feat: c{i}" for i in range(3, 23)]
+
+
+def test_commits_since_stops_at_the_given_head(git_repo: Path) -> None:
+    from aiorch.state import gitinfo
+
+    first = run_git(git_repo, "rev-parse", "HEAD").strip()
+    _commit(git_repo, "feat: inside the range")
+    tip = run_git(git_repo, "rev-parse", "HEAD").strip()
+    _commit(git_repo, "feat: after the range")
+    assert [c.subject for c in gitinfo.commits_since(git_repo, first, head=tip)] == ["feat: inside the range"]
+    assert [c.subject for c in gitinfo.commits_since(git_repo, first)] == [
+        "feat: inside the range",
+        "feat: after the range",
+    ]
+
+
+def test_mcp_null_objective_and_next_action_count_as_not_given(git_repo: Path) -> None:
+    _init(git_repo)
+    _update_handoff(git_repo, {"objective": "kept objective", "next_action": "kept next"})
+    payload = _update_handoff(git_repo, {"objective": None, "next_action": "new next"})
+    assert '"updated": ["next_action"]' in payload
+    state = load_state(git_repo)
+    assert state.current_objective == "kept objective"
+    assert state.next_action == "new next"
+    with pytest.raises(ValueError, match="Provide at least one of"):
+        _update_handoff(git_repo, {"objective": None, "next_action": None})
+    assert load_state(git_repo).current_objective == "kept objective"
+
+
+# --- a change that runs again after the state file changed ------------------------------------------------------
+
+
+def _foreign_edit(repo: Path, change) -> None:
+    """Change SESSION_STATE.json directly, without the state lock, as a writer on the other OS would."""
+    state = load_state(repo)
+    change(state)
+    aiorch.state.store._atomic_write(state_path(repo), state.model_dump_json(indent=2) + "\n")
+
+
+def test_overlap_note_is_not_repeated_when_the_change_runs_again(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _init(git_repo)
+    real_flags = aiorch.cli._apply_handoff_list_flags
+    calls: list[int] = []
+
+    def flags_then_foreign_edit(state, **kwargs) -> None:
+        calls.append(1)
+        real_flags(state, **kwargs)
+        if len(calls) == 1:
+            _foreign_edit(git_repo, lambda s: s.known_issues.append("other os issue"))
+
+    monkeypatch.setattr(aiorch.cli, "_apply_handoff_list_flags", flags_then_foreign_edit)
+    second = run_writer_during(
+        monkeypatch,
+        lambda: _update_handoff(git_repo, {"guardrails": ["agent guardrail"]}),
+        [(aiorch.cli, "_value_to_set")],
+    )
+    result = runner.invoke(app, ["handoff", "update", "--path", str(git_repo), "--yes", "--guardrail", "mine"])
+    assert result.exit_code == 0, result.output
+    finish(second)
+    assert len(calls) == 2
+    assert _overlap_note("guardrails") in _flat(result.output)
+    state = load_state(git_repo)
+    assert state.guardrails == ["mine"]
+    assert state.known_issues == ["other os issue"]
+
+
+def test_archive_writes_only_the_final_split_when_the_state_changed(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _init(git_repo)
+    state = load_state(git_repo)
+    state.completed_steps = [CompletedStep(description=f"step {i}", commit=f"{i:07x}") for i in range(1, 5)]
+    save_state(git_repo, state)
+    real_plan = aiorch.state.archive._plan_steps_archive
+    plans: list[int] = []
+
+    def plan_then_foreign_edit(*args, **kwargs):
+        plans.append(1)
+        out = real_plan(*args, **kwargs)
+        if len(plans) == 1:  # a hand edit removes step 2 after this plan was made
+            _foreign_edit(git_repo, lambda s: s.completed_steps.pop(1))
+        return out
+
+    monkeypatch.setattr(aiorch.state.archive, "_plan_steps_archive", plan_then_foreign_edit)
+    report = archive_completed_steps(git_repo, keep=1)
+    assert len(plans) == 2
+    assert report["archived_count"] == 2
+    assert [step.description for step in load_state(git_repo).completed_steps] == ["step 4"]
+    archived = (context_dir(git_repo) / ARCHIVE_DIR / COMPLETED_STEPS_ARCHIVE_FILE).read_text(encoding="utf-8")
+    assert "step 1" in archived and "step 3" in archived
+    assert "step 2" not in archived
