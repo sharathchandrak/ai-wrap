@@ -1,6 +1,8 @@
 name: Release
 
-# Publishing a GitHub Release that is not a prerelease builds, tests and publishes every channel.
+# Publishing a GitHub Release that is not a prerelease builds, tests and publishes every channel, each one
+# after only the jobs it needs, and attaches the release assets.
+# A prerelease runs the build-side jobs only: it publishes and attaches nothing.
 # "Run workflow" (workflow_dispatch) is a dry run: it builds and checks everything and publishes nothing.
 # Pull requests that change the release tooling run the same build-only jobs.
 
@@ -252,7 +254,7 @@ jobs:
 
   pypi-publish:
     name: Publish to PyPI (Trusted Publishing)
-    needs: [build, test, binaries, vsix-build, manifests]
+    needs: [build, test]
     if: github.event_name == 'release' && !github.event.release.prerelease
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -275,7 +277,7 @@ jobs:
 
   vsix-publish:
     name: Publish VS Code extension
-    needs: [build, test, binaries, vsix-build, manifests]
+    needs: [build, test, vsix-build]
     if: github.event_name == 'release' && !github.event.release.prerelease
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -322,19 +324,19 @@ jobs:
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
           RELEASE_VERSION: ${{ needs.build.outputs.version }}
-        run: npx --no-install vsce publish --packagePath "$GITHUB_WORKSPACE/dist/vsix/ai-wrap-vscode-${RELEASE_VERSION}.vsix" --no-dependencies --skip-duplicate
+        run: node node_modules/@vscode/vsce/vsce publish --packagePath "$GITHUB_WORKSPACE/dist/vsix/ai-wrap-vscode-${RELEASE_VERSION}.vsix" --no-dependencies --skip-duplicate
 
       - name: Publish to Open VSX
         working-directory: extensions/vscode
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
           RELEASE_VERSION: ${{ needs.build.outputs.version }}
-        run: npx --no-install ovsx publish "$GITHUB_WORKSPACE/dist/vsix/ai-wrap-vscode-${RELEASE_VERSION}.vsix" --skip-duplicate
+        run: node node_modules/ovsx/bin/ovsx publish "$GITHUB_WORKSPACE/dist/vsix/ai-wrap-vscode-${RELEASE_VERSION}.vsix" --skip-duplicate
 
   release-assets:
     name: Attach release assets
     needs: [build, test, binaries, vsix-build, manifests]
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' && !github.event.release.prerelease
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

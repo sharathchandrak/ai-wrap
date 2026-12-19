@@ -22,8 +22,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-_VERSION_RE = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
-_TAG_RE = re.compile(r"v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))")
+_NUM = r"(?:0|[1-9][0-9]*)"  # ASCII digits only, no leading zeros
+_VERSION_RE = re.compile(rf"{_NUM}\.{_NUM}\.{_NUM}")
+_TAG_RE = re.compile(rf"v({_NUM}\.{_NUM}\.{_NUM})")
 _V = r'(?P<v>[^"\r\n]*)'
 
 
@@ -56,7 +57,10 @@ def _toml_project(text: str) -> str:
 
 
 def _uv_lock_project(text: str) -> str:
-    return next(str(p["version"]) for p in tomllib.loads(text)["package"] if p["name"] == "ai-wrap")
+    version = next((str(p["version"]) for p in tomllib.loads(text)["package"] if p["name"] == "ai-wrap"), None)
+    if version is None:
+        raise KeyError("no ai-wrap package")
+    return version
 
 
 def _m(regex: str) -> re.Pattern[str]:
@@ -90,9 +94,26 @@ FIELDS: tuple[Field, ...] = (
 
 def _read(root: Path, rel: str) -> str:
     try:
-        return (root / rel).read_bytes().decode("utf-8")
+        data = (root / rel).read_bytes()
     except FileNotFoundError:
         raise LockstepError(f"{rel}: file not found under {root}") from None
+    if data.startswith(b"\xef\xbb\xbf"):
+        raise LockstepError(f"{rel}: starts with a byte order mark; save it as UTF-8 without one")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise LockstepError(f"{rel}: cannot parse (not valid UTF-8)") from None
+
+
+def _parse(rel: str, parse: Callable[[str], str], text: str) -> str:
+    """Run a parser from this file and turn any failure into a LockstepError that names the file."""
+    try:
+        return parse(text)
+    except KeyError as exc:
+        reason = f"missing key {exc}"
+    except (ValueError, TypeError, IndexError) as exc:  # includes JSONDecodeError and TOMLDecodeError
+        reason = " ".join(str(exc).split()) or type(exc).__name__
+    raise LockstepError(f"{rel}: cannot parse ({reason})")
 
 
 def _one_match(text: str, field: Field) -> re.Match[str]:
@@ -107,7 +128,7 @@ def _one_match(text: str, field: Field) -> re.Match[str]:
 
 def _value(text: str, field: Field) -> str:
     value = _one_match(text, field).group("v")
-    if field.parsed is not None and field.parsed(text) != value:
+    if field.parsed is not None and _parse(field.path, field.parsed, text) != value:
         raise LockstepError(f"{field.key}: the version line and the parsed file disagree; fix the file by hand")
     return value
 
@@ -146,7 +167,7 @@ def mismatches(root: Path, expected: str) -> list[str]:
 
 
 def project_version(root: Path = REPO_ROOT) -> str:
-    return validate_version(_toml_project(_read(root, "pyproject.toml")))
+    return validate_version(_parse("pyproject.toml", _toml_project, _read(root, "pyproject.toml")))
 
 
 def _version_from_tag(tag: str, source: str) -> str:

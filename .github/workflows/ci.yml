@@ -81,7 +81,7 @@ jobs:
       - name: Lint GitHub workflows
         run: |
           uv run --locked --only-group lint actionlint -color
-          uv run --locked --only-group lint zizmor --offline --min-severity medium .github/workflows
+          uv run --locked --only-group lint zizmor --offline --min-severity medium .github
 
       - name: Build sdist and wheel
         run: uv build --build-constraints .github/build-constraints.txt
