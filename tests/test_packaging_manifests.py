@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import os
 import sys
 import tarfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -96,6 +98,43 @@ def test_build_binary_helpers_and_archive_packaging(tmp_path: Path) -> None:
         assert "ai-wrap/ai-wrap.exe" in names
 
 
+def test_package_bundle_is_reproducible(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mod = _load_script("build_binary")
+    epoch = 1700000000
+    bundle = tmp_path / "bundle"
+    (bundle / "sub").mkdir(parents=True)
+    (bundle / "ai-wrap.exe").write_bytes(b"binary-bytes")
+    (bundle / "sub" / "a.txt").write_text("a", encoding="utf-8")
+
+    def package(name: str, suffix: str, mtime: int) -> tuple[str, Path]:
+        for item in (bundle, *bundle.rglob("*")):
+            os.utime(item, (mtime, mtime))
+        out = tmp_path / name / f"ai-wrap-1.4.0-x{suffix}"
+        return mod.package_bundle(bundle, out), out
+
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", str(epoch))
+    for suffix in (".zip", ".tar.gz"):
+        first, out = package("one", suffix, 1_500_000_000)
+        time.sleep(1.1)  # the second run starts at a later wall-clock time
+        second, _ = package("two", suffix, 1_600_000_000)
+        assert first == second, suffix
+        assert out.with_name(out.name + ".sha256").read_text(encoding="utf-8") == f"{first}  {out.name}\n"
+
+    with zipfile.ZipFile(tmp_path / "one" / "ai-wrap-1.4.0-x.zip") as zf:
+        assert {info.date_time for info in zf.infolist()} == {time.gmtime(epoch)[:6]}
+    with tarfile.open(tmp_path / "one" / "ai-wrap-1.4.0-x.tar.gz", "r:gz") as tf:
+        members = tf.getmembers()
+        assert {m.name for m in members} >= {"ai-wrap", "ai-wrap/ai-wrap.exe", "ai-wrap/sub/a.txt"}
+        for member in members:
+            assert (member.mtime, member.uid, member.gid, member.uname, member.gname) == (epoch, 0, 0, "", "")
+
+    monkeypatch.delenv("SOURCE_DATE_EPOCH")  # unset: still identical (the zip format's 1980 floor)
+    first, _ = package("three", ".tar.gz", 1_500_000_000)
+    time.sleep(1.1)
+    second, _ = package("four", ".tar.gz", 1_600_000_000)
+    assert first == second
+
+
 def test_gen_manifests_validation_and_generation(tmp_path: Path) -> None:
     mod = _load_script("gen_manifests")
 
@@ -161,3 +200,26 @@ def test_gen_manifests_validation_and_generation(tmp_path: Path) -> None:
     assert f"InstallerSha256: {win_sha.upper()}" in inst_text
     assert "ReleaseDate: 2026-12-12" in inst_text
     assert "License: MIT" in loc_text
+
+
+def test_zip_entries_are_sorted_whatever_order_the_directory_walk_returns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_script("build_binary")
+    bundle = tmp_path / "bundle"
+    for rel in ("a.txt", "b/c.txt", "b/d.txt", "e.txt"):
+        (bundle / rel).parent.mkdir(parents=True, exist_ok=True)
+        (bundle / rel).write_text(rel, encoding="utf-8")
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")
+    normal = tmp_path / "normal" / "ai-wrap-1.4.0-x.zip"
+    mod.package_bundle(bundle, normal)
+
+    real_rglob = Path.rglob
+    monkeypatch.setattr(Path, "rglob", lambda self, pattern: iter(reversed(list(real_rglob(self, pattern)))))
+    walked = tmp_path / "reversed" / "ai-wrap-1.4.0-x.zip"
+    mod.package_bundle(bundle, walked)
+
+    with zipfile.ZipFile(walked) as zf:
+        names = zf.namelist()
+    assert names == sorted(names) and len(names) == 4
+    assert walked.read_bytes() == normal.read_bytes()

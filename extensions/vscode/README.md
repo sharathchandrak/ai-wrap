@@ -35,10 +35,11 @@ npm run typecheck
 npm run compile
 ```
 
-Package a `.vsix` locally (the same pinned tool the release workflow uses):
+Package a `.vsix` locally (the same locked tool the release workflow uses; `npm ci --ignore-scripts` installs it):
 
 ```bash
-npx --yes @vscode/vsce@4.1.1 package --no-dependencies
+npm ci --ignore-scripts
+npx --no-install vsce package --no-dependencies
 ```
 
 ## Settings

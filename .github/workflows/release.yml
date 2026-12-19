@@ -1,132 +1,122 @@
-name: Publish to PyPI
+name: Release
+
+# Publishing a GitHub Release that is not a prerelease builds, tests and publishes every channel, each one
+# after only the jobs it needs, and attaches the release assets.
+# A prerelease runs the build-side jobs only: it publishes and attaches nothing.
+# "Run workflow" (workflow_dispatch) is a dry run: it builds and checks everything and publishes nothing.
+# Pull requests that change the release tooling run the same build-only jobs.
 
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Dry run only: the tag to check every version field against, for example v1.4.3. Empty: the pyproject.toml version."
+        required: false
+        default: ""
+        type: string
+  pull_request:
+    branches: ["main"]
+    paths:
+      - ".github/workflows/release.yml"
+      - ".github/build-constraints.txt"
+      - "scripts/build_binary.py"
+      - "scripts/bump_version.py"
+      - "scripts/gen_manifests.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "extensions/vscode/package.json"
+      - "extensions/vscode/package-lock.json"
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
     name: Build sdist and wheel
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          enable-cache: true
+          version: "0.9.30"
+          enable-cache: false
 
       - name: Set up Python
         run: uv python install 3.12
 
+      - name: Resolve the release version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: python3 scripts/bump_version.py resolve
+
+      - name: Check every version field
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: python3 scripts/bump_version.py check "$RELEASE_VERSION"
+
       - name: Build package
-        run: uv build
+        run: uv build --build-constraints .github/build-constraints.txt
 
       - name: Verify wheel and sdist integrity
         run: |
           python3 -c "import glob, tarfile, zipfile; whls=glob.glob('dist/*.whl'); sdists=glob.glob('dist/*.tar.gz'); assert len(whls)==1 and len(sdists)==1; wnames=zipfile.ZipFile(whls[0]).namelist(); snames=tarfile.open(sdists[0]).getnames(); assert 'aiorch/mcp/assets/status_app.html' in wnames and 'aiorch/py.typed' in wnames and 'aiorch/plugins/antigravity/hooks.json' in wnames and 'aiorch/plugins/antigravity/plugin.json' in wnames; assert not any('node_modules' in n or '.ai-context/local' in n for n in wnames + snames); print('Verified release artifacts:', whls[0], sdists[0])"
 
-      - name: Verify tag matches all version manifests
-        run: |
-          python3 - <<'PY'
-          import json, os, re, tomllib
-          from pathlib import Path
-
-          tag = os.environ["GITHUB_REF_NAME"].removeprefix("v")
-          versions = {
-              "pyproject.toml": tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"],
-              "src/aiorch/__init__.py": re.search(r'__version__\s*=\s*"([^"]+)"', Path("src/aiorch/__init__.py").read_text(encoding="utf-8")).group(1),
-              "plugins/antigravity/plugin.json": json.loads(Path("plugins/antigravity/plugin.json").read_text(encoding="utf-8"))["version"],
-              "src/aiorch/plugins/antigravity/plugin.json": json.loads(Path("src/aiorch/plugins/antigravity/plugin.json").read_text(encoding="utf-8"))["version"],
-              "extensions/vscode/package.json": json.loads(Path("extensions/vscode/package.json").read_text(encoding="utf-8"))["version"],
-              "ui/mcp-app/package.json": json.loads(Path("ui/mcp-app/package.json").read_text(encoding="utf-8"))["version"],
-              "ui/mcp-app/src/app.ts": re.search(r'version:\s*"([^"]+)"', Path("ui/mcp-app/src/app.ts").read_text(encoding="utf-8")).group(1),
-          }
-          bad = {k: v for k, v in versions.items() if v != tag}
-          assert not bad, f"Tag {tag} does not match manifests: {bad}"
-          html = Path("src/aiorch/mcp/assets/status_app.html").read_text(encoding="utf-8")
-          assert f'version:"{tag}"' in html, "status_app.html is not rebuilt for this version"
-          print("Verified tag", tag, "against", len(versions), "manifests + status_app.html")
-          PY
-
       - name: Upload distribution artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-package-distributions
           path: dist/
+          if-no-files-found: error
+          overwrite: true
 
-  pypi-publish:
-    name: Publish to PyPI (Trusted Publishing)
-    needs: [build]
+  test:
+    name: Test the release commit
     runs-on: ubuntu-latest
-    environment:
-      name: pypi
-      url: https://pypi.org/p/ai-wrap
-    permissions:
-      id-token: write
+    timeout-minutes: 45
     steps:
-      - name: Download distribution artifacts
-        uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: python-package-distributions
-          path: dist/
+          persist-credentials: false
 
-      - name: Publish distribution to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
-
-  vsix-release:
-    name: Package & publish VS Code extension
-    needs: [build]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up Node 22
-        uses: actions/setup-node@v7
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          node-version: "22"
+          version: "0.9.30"
+          enable-cache: false
 
-      - name: Build & verify .vsix
-        working-directory: extensions/vscode
-        run: |
-          npm ci
-          npm run typecheck
-          npm run compile
-          VSIX="ai-wrap-vscode-${GITHUB_REF_NAME#v}.vsix"
-          npx --yes @vscode/vsce@4.1.1 package --no-dependencies -o "$VSIX"
-          test -f "$VSIX"
-          VSIX="$VSIX" python3 -c "import os, zipfile; p=os.environ['VSIX']; assert os.path.getsize(p) < 500*1024, os.path.getsize(p); names=[n.lower() for n in zipfile.ZipFile(p).namelist()]; req=['extension/package.json','extension/out/extension.js','extension/out/dashboard.js','extension/readme.md','extension/license.txt','extension/media/icon.png']; missing=[r for r in req if r not in names]; assert not missing, missing; bad=[n for n in names if 'node_modules/' in n or '/src/' in n or n.endswith('.map') or n.endswith('package-lock.json') or n.endswith('tsconfig.json')]; assert not bad, bad; print('Verified .vsix entries:', len(names))"
-          echo "VSIX_PATH=extensions/vscode/$VSIX" >> "$GITHUB_ENV"
+      - name: Set up Python
+        run: uv python install 3.12
 
-      - name: Attach .vsix to GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" "$VSIX_PATH" --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Install dependencies
+        run: uv sync --locked --group dev
 
-      - name: Publish to VS Code Marketplace (if VSCE_PAT is set)
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: |
-          if [ -n "${VSCE_PAT:-}" ]; then
-            npx --yes @vscode/vsce@4.1.1 publish --packagePath "$VSIX_PATH" --no-dependencies --skip-duplicate
-          else
-            echo "VSCE_PAT not configured; skipping VS Code Marketplace publish."
-          fi
+      - name: Lint with Ruff
+        run: uv run --locked ruff check .
 
-      - name: Publish to Open VSX (if OVSX_PAT is set)
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
-        run: |
-          if [ -n "${OVSX_PAT:-}" ]; then
-            npx --yes ovsx@1.5.0 publish "$VSIX_PATH" --skip-duplicate
-          else
-            echo "OVSX_PAT not configured; skipping Open VSX publish."
-          fi
+      - name: Check formatting with Ruff
+        run: uv run --locked ruff format --check src tests scripts
+
+      - name: Validate repository context
+        run: uv run --locked ai-wrap validate
+
+      - name: Run offline test suite
+        run: uv run --locked pytest
 
   binaries:
     name: Build standalone (${{ matrix.target }})
@@ -142,60 +132,109 @@ jobs:
           - os: ubuntu-latest
             target: linux-x64
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          enable-cache: true
+          version: "0.9.30"
+          enable-cache: false
 
       - name: Set up Python
         run: uv python install 3.12
 
       - name: Build & smoke-test standalone binary
-        run: uv run --python 3.12 --with pyinstaller python scripts/build_binary.py --target "${{ matrix.target }}" --output-dir dist/binaries
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          uv run --locked --python 3.12 --group release python scripts/build_binary.py --target "$TARGET" --version "$RELEASE_VERSION" --output-dir dist/binaries
 
       - name: Upload standalone binary artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: standalone-binary-${{ matrix.target }}
           path: dist/binaries/
+          if-no-files-found: error
+          overwrite: true
 
-  package-managers:
-    name: Publish binaries, Homebrew & Winget manifests
+  vsix-build:
+    name: Build VS Code extension
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Build & verify .vsix
+        working-directory: extensions/vscode
+        env:
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          npm ci --ignore-scripts
+          npm run typecheck
+          npm run compile
+          npx --no-install vsce --version
+          npx --no-install ovsx --version
+          VSIX="ai-wrap-vscode-${RELEASE_VERSION}.vsix"
+          npx --no-install vsce package --no-dependencies -o "$VSIX"
+          test -f "$VSIX"
+          VSIX="$VSIX" python3 -c "import os, zipfile; p=os.environ['VSIX']; assert os.path.getsize(p) < 500*1024, os.path.getsize(p); names=[n.lower() for n in zipfile.ZipFile(p).namelist()]; req=['extension/package.json','extension/out/extension.js','extension/out/dashboard.js','extension/readme.md','extension/license.txt','extension/media/icon.png']; missing=[r for r in req if r not in names]; assert not missing, missing; bad=[n for n in names if 'node_modules/' in n or '/src/' in n or n.endswith('.map') or n.endswith('package-lock.json') or n.endswith('tsconfig.json')]; assert not bad, bad; print('Verified .vsix entries:', len(names))"
+
+      - name: Upload .vsix artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vsix
+          path: extensions/vscode/ai-wrap-vscode-${{ needs.build.outputs.version }}.vsix
+          if-no-files-found: error
+          overwrite: true
+
+  manifests:
+    name: Generate package-manager manifests
     needs: [build, binaries]
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Download standalone binaries
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: standalone-binary-*
           merge-multiple: true
           path: dist/binaries
 
-      - name: Upload standalone archives to GitHub Release
+      - name: Generate WinGet & Homebrew manifests
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" dist/binaries/* --repo "$GITHUB_REPOSITORY" --clobber
-
-      - name: Generate Homebrew & Winget manifests
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
         run: |
-          VER="${GITHUB_REF_NAME#v}"
           python3 scripts/gen_manifests.py \
-            --version "$VER" \
+            --version "$RELEASE_VERSION" \
             --checksums-dir dist/binaries \
             --out-formula dist/manifests/Formula/ai-wrap.rb \
             --out-winget dist/manifests/winget
-          VER="$VER" python3 - <<'PY'
+          python3 - <<'PY'
           import os, zipfile
           from pathlib import Path
 
-          ver = os.environ["VER"]
+          ver = os.environ["RELEASE_VERSION"]
           out_zip = Path(f"dist/ai-wrap-{ver}-package-manifests.zip")
           base = Path("dist/manifests")
           with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -205,32 +244,131 @@ jobs:
           print("Packaged", out_zip)
           PY
 
-      - name: Attach package manifests zip to GitHub Release
+      - name: Upload manifests artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-manifests
+          path: dist/ai-wrap-${{ needs.build.outputs.version }}-package-manifests.zip
+          if-no-files-found: error
+          overwrite: true
+
+  pypi-publish:
+    name: Publish to PyPI (Trusted Publishing)
+    needs: [build, test]
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/p/ai-wrap
+    permissions:
+      id-token: write # PyPI Trusted Publishing (OIDC)
+    steps:
+      - name: Download distribution artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Publish distribution to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
+
+  vsix-publish:
+    name: Publish VS Code extension
+    needs: [build, test, vsix-build]
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: vsix-publish
+      url: https://marketplace.visualstudio.com/items?itemName=ai-wrap.ai-wrap-vscode
+    steps:
+      - name: Require publishing tokens
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          missing=""
+          if [ -z "${VSCE_PAT:-}" ]; then missing="$missing VSCE_PAT"; fi
+          if [ -z "${OVSX_PAT:-}" ]; then missing="$missing OVSX_PAT"; fi
+          if [ -n "$missing" ]; then
+            echo "::error title=Missing publishing token::Empty in environment vsix-publish:${missing}. Add the token under Settings > Environments > vsix-publish > Environment secrets, then re-run this job."
+            exit 1
+          fi
+          echo "Both publishing tokens are present."
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Install the locked publishing tools
+        working-directory: extensions/vscode
+        run: npm ci --ignore-scripts
+
+      - name: Download .vsix artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vsix
+          path: dist/vsix
+
+      - name: Publish to VS Code Marketplace
+        working-directory: extensions/vscode
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+        run: node node_modules/@vscode/vsce/vsce publish --packagePath "$GITHUB_WORKSPACE/dist/vsix/ai-wrap-vscode-${RELEASE_VERSION}.vsix" --no-dependencies --skip-duplicate
+
+      - name: Publish to Open VSX
+        working-directory: extensions/vscode
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+        run: node node_modules/ovsx/bin/ovsx publish "$GITHUB_WORKSPACE/dist/vsix/ai-wrap-vscode-${RELEASE_VERSION}.vsix" --skip-duplicate
+
+  release-assets:
+    name: Attach release assets
+    needs: [build, test, binaries, vsix-build, manifests]
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # attach assets to the GitHub Release
+    steps:
+      - name: Download standalone binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: standalone-binary-*
+          merge-multiple: true
+          path: dist/binaries
+
+      - name: Download .vsix artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vsix
+          path: dist/vsix
+
+      - name: Download manifests artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-manifests
+          path: dist/manifests
+
+      - name: Upload assets to the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" "dist/ai-wrap-${GITHUB_REF_NAME#v}-package-manifests.zip" --repo "$GITHUB_REPOSITORY" --clobber
-
-      - name: Sync Homebrew tap formula (if HOMEBREW_TAP_TOKEN is set)
-        env:
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO }}
-        run: |
-          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
-            echo "HOMEBREW_TAP_TOKEN not configured; skipping Homebrew tap sync."
-            exit 0
-          fi
-          TARGET_REPO="${TAP_REPO:-sharathchandrak/homebrew-tap}"
-          TAP_DIR="$(mktemp -d)"
-          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${TARGET_REPO}.git" "$TAP_DIR"
-          mkdir -p "$TAP_DIR/Formula"
-          cp dist/manifests/Formula/ai-wrap.rb "$TAP_DIR/Formula/ai-wrap.rb"
-          cd "$TAP_DIR"
-          if [ -n "$(git status --porcelain)" ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add Formula/ai-wrap.rb
-            git commit -m "chore: update ai-wrap formula to ${GITHUB_REF_NAME}"
-            git push origin HEAD
-          else
-            echo "Homebrew tap already up to date."
-          fi
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+        run: >-
+          gh release upload "$RELEASE_TAG"
+          dist/binaries/*
+          "dist/vsix/ai-wrap-vscode-${RELEASE_VERSION}.vsix"
+          "dist/manifests/ai-wrap-${RELEASE_VERSION}-package-manifests.zip"
+          --repo "$GITHUB_REPOSITORY" --clobber
