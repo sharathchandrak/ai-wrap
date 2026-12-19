@@ -43,4 +43,5 @@ When modifying `ui/mcp-app/` or `extensions/vscode/`, also rebuild and type-chec
 - [ ] User-facing docs (`README.md`, `CHANGELOG.md`) and version fields (`python scripts/bump_version.py set X.Y.Z`, then `check`) updated on releases.
 - [ ] Architecture/design docs & diagrams (`.ai-context/ARCHITECTURE.md`, `docs/ROADMAP.md`, `.ai-context/DECISIONS.md`) and `.ai-context/HANDOFF.md` + `SESSION_STATE.json` updated to reflect every PR's changes.
 - [ ] PRs that change release tooling run the Release workflow's build jobs; it must be green before merge.
+- [ ] Publish the final release directly from its `vX.Y.Z` tag; turning a prerelease into a release publishes nothing.
 - [ ] All changes land via PRs against `main` (`main` branch protection enforces linear history and all 7 CI checks).
