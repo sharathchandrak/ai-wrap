@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
 import sys
 import tomllib
@@ -115,7 +116,9 @@ def test_set_refuses_before_writing_anything(tree: Path, damage: str, capsys: py
     assert capsys.readouterr().err.startswith("error: ")
 
 
-@pytest.mark.parametrize("bad", ["1.4", "v1.4.4", "1.4.4rc1", "01.4.4", "1.4.4 ", ""])
+@pytest.mark.parametrize(
+    "bad", ["1.4", "v1.4.4", "1.4.4rc1", "01.4.4", "1.4.4 ", "", "1.4.4\u0663", "1.4.1\uff10", "1\u0660.4.4"]
+)
 def test_set_refuses_versions_that_are_not_major_minor_patch(
     tree: Path, bad: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -152,3 +155,107 @@ def test_resolve_writes_github_output(tree: Path, tmp_path: Path, monkeypatch: p
     monkeypatch.delenv("RELEASE_TAG", raising=False)
     assert _mod().main(["--root", str(tree), "resolve"]) == 0
     assert out.read_text(encoding="utf-8") == "version=7.8.9\n"
+
+
+@pytest.mark.parametrize("tag", ["v01.4.4", "V1.4.4", "v1.04.4", "v1.4.4\u0663", "v1.4.4rc1", "1.4.4"])
+def test_resolve_refuses_tags_that_are_not_exactly_vmajor_minor_patch(
+    tree: Path, tag: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("EVENT_NAME", "release")
+    monkeypatch.setenv("RELEASE_TAG", tag)
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    assert _mod().main(["--root", str(tree), "resolve"]) == 1
+    assert "is not of the form vMAJOR.MINOR.PATCH" in capsys.readouterr().err
+
+
+def _break_json_duplicate(tree: Path) -> str:
+    """A second, deeper-indented "version" key: the line pattern still sees one field, the JSON parser the last key."""
+    rel = "ui/mcp-app/package.json"
+    path = tree / rel
+    text = path.read_bytes().decode("utf-8")
+    line = next(ln for ln in text.splitlines(keepends=True) if ln.startswith('  "version": '))
+    eol = "\r\n" if line.endswith("\r\n") else "\n"
+    path.write_bytes(text.replace(line, f'{line}    "version": "7.7.7",{eol}', 1).encode("utf-8"))
+    return rel
+
+
+def _break_lock_root_duplicate(tree: Path) -> str:
+    """The lock root block still matches the line pattern once; a deeper-indented duplicate key wins in the parser."""
+    rel = "extensions/vscode/package-lock.json"
+    path = tree / rel
+    text = path.read_bytes().decode("utf-8")
+    marker = '      "name": "ai-wrap-vscode",'
+    eol = "\r\n" if "\r\n" in text else "\n"
+    head, sep, tail = text.partition(marker + eol)
+    assert sep and tail.lstrip().startswith('"version"'), "unexpected package-lock layout"
+    line_end = tail.index(eol) + len(eol)
+    path.write_bytes(
+        (head + sep + tail[:line_end] + f'        "version": "7.7.7",{eol}' + tail[line_end:]).encode("utf-8")
+    )
+    return rel
+
+
+def _break_toml_other_table(tree: Path) -> str:
+    """The project version line no longer matches; another table carries the one `version = "..."` line."""
+    rel = "pyproject.toml"
+    path = tree / rel
+    text = path.read_bytes().decode("utf-8")
+    assert text.count('\nversion = "') == 1
+    path.write_bytes(
+        (text.replace('\nversion = "', '\nversion="', 1) + '\n[tool.zz]\nversion = "7.7.7"\n').encode("utf-8")
+    )
+    return rel
+
+
+@pytest.mark.parametrize("break_field", [_break_json_duplicate, _break_lock_root_duplicate, _break_toml_other_table])
+@pytest.mark.parametrize("args", [["set", "4.0.0"], ["check", "4.0.0"]])
+def test_version_line_and_parsed_value_must_agree(
+    tree: Path, break_field, args: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    rel = break_field(tree)
+    before = _snapshot(tree)
+    assert _mod().main(["--root", str(tree), *args]) == 1
+    assert _snapshot(tree) == before
+    err = capsys.readouterr().err
+    assert err.startswith(f"error: {rel} (") and "disagree; fix the file by hand" in err
+    assert err.count("\n") == 1
+
+
+def _mtimes(root: Path) -> dict[str, int]:
+    return {rel: (root / rel).stat().st_mtime_ns for rel in {f.path for f in _mod().FIELDS}}
+
+
+@pytest.mark.parametrize(
+    ("rel", "damage", "reason"),
+    [
+        ("pyproject.toml", "bom", "starts with a byte order mark; save it as UTF-8 without one"),
+        ("extensions/vscode/package.json", "bom", "starts with a byte order mark; save it as UTF-8 without one"),
+        ("ui/mcp-app/package-lock.json", "json", "cannot parse ("),
+        ("uv.lock", "toml", "cannot parse ("),
+        ("src/aiorch/__init__.py", "latin1", "cannot parse (not valid UTF-8)"),
+        ("extensions/vscode/package-lock.json", "nokey", "cannot parse (missing key"),
+    ],
+)
+@pytest.mark.parametrize("args", [["set", "4.0.0"], ["check"]])
+def test_unreadable_files_give_one_error_line_and_change_nothing(
+    tree: Path, rel: str, damage: str, reason: str, args: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tree / rel
+    data = path.read_bytes()
+    path.write_bytes(
+        {
+            "bom": b"\xef\xbb\xbf" + data,
+            "json": data + b"\n{ not json",
+            "toml": data + b"\n[[ not toml\n",
+            "latin1": data + b"# caf\xe9\n",
+            "nokey": data.rstrip()[:-1] + b',\n  "packages": {}\n}\n',  # a later "packages" replaces the real one
+        }[damage]
+    )
+    for field_path in {f.path for f in _mod().FIELDS}:  # old stamps, so a rewrite would be visible
+        os.utime(tree / field_path, ns=(1_600_000_000_000_000_000, 1_600_000_000_000_000_000))
+    before, stamps = _snapshot(tree), _mtimes(tree)
+    assert _mod().main(["--root", str(tree), *args]) == 1
+    assert _snapshot(tree) == before and _mtimes(tree) == stamps
+    err = capsys.readouterr().err
+    assert err.startswith(f"error: {rel}: ") and reason in err
+    assert err.count("\n") == 1 and "Traceback" not in err

@@ -200,3 +200,26 @@ def test_gen_manifests_validation_and_generation(tmp_path: Path) -> None:
     assert f"InstallerSha256: {win_sha.upper()}" in inst_text
     assert "ReleaseDate: 2026-12-12" in inst_text
     assert "License: MIT" in loc_text
+
+
+def test_zip_entries_are_sorted_whatever_order_the_directory_walk_returns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_script("build_binary")
+    bundle = tmp_path / "bundle"
+    for rel in ("a.txt", "b/c.txt", "b/d.txt", "e.txt"):
+        (bundle / rel).parent.mkdir(parents=True, exist_ok=True)
+        (bundle / rel).write_text(rel, encoding="utf-8")
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")
+    normal = tmp_path / "normal" / "ai-wrap-1.4.0-x.zip"
+    mod.package_bundle(bundle, normal)
+
+    real_rglob = Path.rglob
+    monkeypatch.setattr(Path, "rglob", lambda self, pattern: iter(reversed(list(real_rglob(self, pattern)))))
+    walked = tmp_path / "reversed" / "ai-wrap-1.4.0-x.zip"
+    mod.package_bundle(bundle, walked)
+
+    with zipfile.ZipFile(walked) as zf:
+        names = zf.namelist()
+    assert names == sorted(names) and len(names) == 4
+    assert walked.read_bytes() == normal.read_bytes()

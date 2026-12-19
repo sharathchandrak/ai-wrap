@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -21,7 +22,6 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 REAL_RELEASE = "github.event_name == 'release' && !github.event.release.prerelease"
-RELEASE_EVENT = "github.event_name == 'release'"
 BUILD_JOBS = {"build", "test", "binaries", "vsix-build", "manifests"}
 PUBLISH_JOBS = {"pypi-publish", "vsix-publish"}
 REQUIRED_CHECKS = {
@@ -37,7 +37,6 @@ REQUIRED_CHECKS = {
 IF_TABLE = {
     None: {"release": True, "prerelease": True, "dispatch": True, "pull_request": True},
     REAL_RELEASE: {"release": True, "prerelease": False, "dispatch": False, "pull_request": False},
-    RELEASE_EVENT: {"release": True, "prerelease": True, "dispatch": False, "pull_request": False},
 }
 USES_LINE = re.compile(r"^\s*(?:- )?uses: [\w.-]+/[\w.-]+(?:/[\w./-]+)?@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
 WORKFLOW_FILES = sorted(p.name for p in WORKFLOWS.glob("*.yml"))
@@ -106,18 +105,26 @@ def test_release_job_graph_per_event() -> None:
     jobs = set(wf["jobs"])
     assert BUILD_JOBS | PUBLISH_JOBS | {"release-assets"} == jobs
     assert _jobs_that_run(wf, "release") == jobs
-    assert _jobs_that_run(wf, "prerelease") == jobs - PUBLISH_JOBS
+    assert _jobs_that_run(wf, "prerelease") == BUILD_JOBS
     for scenario in ("dispatch", "pull_request"):
         assert _jobs_that_run(wf, scenario) == BUILD_JOBS, scenario
 
 
-def test_publish_side_jobs_need_every_build_job() -> None:
+def test_every_job_waits_only_for_what_it_publishes() -> None:
     wf = _wf("release.yml")
-    for job_id in PUBLISH_JOBS | {"release-assets"}:
-        assert set(_needs(_job(wf, job_id))) == BUILD_JOBS, job_id
-    assert _job(wf, "pypi-publish").get("if") == REAL_RELEASE
-    assert _job(wf, "vsix-publish").get("if") == REAL_RELEASE
-    assert _job(wf, "release-assets").get("if") == RELEASE_EVENT
+    expected = {
+        "build": [],
+        "test": [],
+        "binaries": ["build"],
+        "vsix-build": ["build"],
+        "manifests": ["binaries", "build"],
+        "pypi-publish": ["build", "test"],
+        "vsix-publish": ["build", "test", "vsix-build"],
+        "release-assets": ["binaries", "build", "manifests", "test", "vsix-build"],
+    }
+    assert {job_id: sorted(_needs(job)) for job_id, job in wf["jobs"].items()} == expected
+    for job_id in ("pypi-publish", "vsix-publish", "release-assets"):
+        assert _job(wf, job_id).get("if") == REAL_RELEASE, job_id
     for job_id in BUILD_JOBS:
         assert "if" not in _job(wf, job_id), job_id
 
@@ -137,6 +144,13 @@ def test_environment_jobs_never_run_outside_a_real_release() -> None:
         assert not _jobs_that_run(wf, scenario) & set(envs), scenario
 
 
+TOKEN_REF = re.compile(r"secrets\.\w+|github\.token")
+
+
+def _token_refs(value: object) -> set[str]:
+    return set(TOKEN_REF.findall(json.dumps(value)))
+
+
 def test_publishing_tokens_only_in_the_vsix_publish_job() -> None:
     assert set(re.findall(r"secrets\.(\w+)", _text("release.yml"))) == {"VSCE_PAT", "OVSX_PAT"}
     for job_id, job in _wf("release.yml")["jobs"].items():
@@ -147,6 +161,24 @@ def test_publishing_tokens_only_in_the_vsix_publish_job() -> None:
     for name in WORKFLOW_FILES:
         if name != "release.yml":
             assert "secrets." not in _text(name), name
+
+
+def test_each_token_is_set_only_in_the_steps_that_use_it() -> None:
+    wf = _wf("release.yml")
+    assert not _token_refs({key: value for key, value in wf.items() if key != "jobs"})
+    for job_id, job in wf["jobs"].items():
+        assert not _token_refs({key: value for key, value in job.items() if key != "steps"}), job_id
+    found = [
+        (job_id, step.get("name"), sorted(_token_refs({k: v for k, v in step.items() if k != "name"})))
+        for job_id, step in _steps(wf)
+        if _token_refs({k: v for k, v in step.items() if k != "name"})
+    ]
+    assert found == [
+        ("vsix-publish", "Require publishing tokens", ["secrets.OVSX_PAT", "secrets.VSCE_PAT"]),
+        ("vsix-publish", "Publish to VS Code Marketplace", ["secrets.VSCE_PAT"]),
+        ("vsix-publish", "Publish to Open VSX", ["secrets.OVSX_PAT"]),
+        ("release-assets", "Upload assets to the GitHub Release", ["github.token"]),
+    ]
 
 
 def test_missing_publishing_token_fails_the_job() -> None:
@@ -196,8 +228,9 @@ def test_workflow_npm_is_lockfile_pinned_and_scriptless(name: str) -> None:
     for job_id, step in _steps(_wf(name)):
         for line in step.get("run", "").splitlines():
             assert not re.search(r"\bnpm (?:install|i|add|exec)\b|\bnpx (?:--yes|-y)\b", line), (job_id, line)
-            if re.search(r"\bnpm ci\b", line):
-                assert "--ignore-scripts" in line, (job_id, line)
+            if line.lstrip().startswith("npm ci"):
+                assert shlex.split(line) == ["npm", "ci", "--ignore-scripts"], (job_id, line)
+            assert "--ignore-scripts=" not in line and "npm rebuild" not in line, (job_id, line)
             if re.search(r"\bnpx\b", line):
                 assert re.search(r"\bnpx --no-install \w", line), (job_id, line)
 
@@ -243,6 +276,7 @@ def test_toolchain_versions_pinned_and_locked() -> None:
     binaries = _runs(_job(_wf("release.yml"), "binaries"))
     assert "uv run --locked --python 3.12 --group release python scripts/build_binary.py" in binaries
     assert 'SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"' in binaries
+    assert "export SOURCE_DATE_EPOCH" in [line.strip() for line in binaries.splitlines()]
     groups = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["dependency-groups"]
     release = groups.get("release", [])
     assert len(release) == 1 and re.fullmatch(r"pyinstaller==\d+\.\d+\.\d+", release[0]), release
@@ -293,14 +327,24 @@ def test_release_jobs_do_not_shadow_required_checks() -> None:
 
 def test_ci_lints_workflows_and_checks_the_committed_mcp_app_build() -> None:
     ci = _wf("ci.yml")["jobs"]
-    lint = _runs(ci["package-verify"])
-    assert "uv run --locked --only-group lint actionlint" in lint
-    assert "uv run --locked --only-group lint zizmor --offline" in lint
+    (lint,) = [s for s in ci["package-verify"]["steps"] if s.get("name") == "Lint GitHub workflows"]
+    assert lint["run"].splitlines() == [
+        "uv run --locked --only-group lint actionlint -color",
+        "uv run --locked --only-group lint zizmor --offline --min-severity medium .github",
+    ]
     steps = ci["node-checks"]["steps"]
     names = [step.get("name") for step in steps]
     diff_cmd = "git diff --exit-code -- src/aiorch/mcp/assets/status_app.html"
     diff = [i for i, step in enumerate(steps) if diff_cmd in step.get("run", "")]
     assert diff and diff[0] > names.index("Typecheck & build MCP App")
+    asset = "src/aiorch/mcp/assets/status_app.html"
+    assert steps[diff[0]]["run"].splitlines() == [
+        f"if ! git diff --exit-code -- {asset}; then",
+        f'  echo "::error file={asset}::The committed MCP App build is out of date.'
+        f" Run 'npm ci --ignore-scripts && npm run build' in ui/mcp-app and commit {asset}.\"",
+        "  exit 1",
+        "fi",
+    ]
 
 
 def test_vscode_publishing_tools_are_exact_locked_dev_dependencies() -> None:
@@ -324,6 +368,8 @@ def test_dependabot_tracks_github_actions() -> None:
     assert config.is_file(), ".github/dependabot.yml is missing"
     updates = yaml.safe_load(config.read_text(encoding="utf-8"))["updates"]
     assert any(u["package-ecosystem"] == "github-actions" and u["directory"] == "/" for u in updates)
+    for update in updates:
+        assert update.get("cooldown") == {"default-days": 7}, update["package-ecosystem"]
 
 
 def test_testpypi_rehearsal_mirrors_the_release_publish_step() -> None:
@@ -335,3 +381,119 @@ def test_testpypi_rehearsal_mirrors_the_release_publish_step() -> None:
     assert step["with"]["repository-url"] == "https://test.pypi.org/legacy/"
     (release_step,) = _uses(_wf("release.yml"), "pypa/gh-action-pypi-publish@")
     assert step["uses"] == release_step["uses"]
+
+
+def _step(job: dict, name: str) -> dict:
+    (step,) = [s for s in job["steps"] if s.get("name") == name]
+    return step
+
+
+PUBLISH_ENTRIES = {
+    "@vscode/vsce": ("vsce", "node_modules/@vscode/vsce/vsce"),
+    "ovsx": ("ovsx", "node_modules/ovsx/bin/ovsx"),
+}
+VSIX_PATH = "$GITHUB_WORKSPACE/dist/vsix/ai-wrap-vscode-${RELEASE_VERSION}.vsix"
+
+
+def test_publish_steps_run_the_locked_tools_with_node_and_stay_rerunnable() -> None:
+    job = _job(_wf("release.yml"), "vsix-publish")
+    vsce = _step(job, "Publish to VS Code Marketplace")
+    ovsx = _step(job, "Publish to Open VSX")
+    assert shlex.split(vsce["run"]) == [
+        "node",
+        PUBLISH_ENTRIES["@vscode/vsce"][1],
+        "publish",
+        "--packagePath",
+        VSIX_PATH,
+        "--no-dependencies",
+        "--skip-duplicate",
+    ]
+    assert shlex.split(ovsx["run"]) == ["node", PUBLISH_ENTRIES["ovsx"][1], "publish", VSIX_PATH, "--skip-duplicate"]
+    release_version = {"RELEASE_VERSION": "${{ needs.build.outputs.version }}"}
+    assert vsce["env"] == {"VSCE_PAT": "${{ secrets.VSCE_PAT }}", **release_version}
+    assert ovsx["env"] == {"OVSX_PAT": "${{ secrets.OVSX_PAT }}", **release_version}
+    assert vsce["working-directory"] == ovsx["working-directory"] == "extensions/vscode"
+
+
+def test_publish_entry_files_are_the_lockfile_bin_targets() -> None:
+    lock = json.loads((ROOT / "extensions" / "vscode" / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    for package, (bin_name, entry) in PUBLISH_ENTRIES.items():
+        bins = lock[f"node_modules/{package}"]["bin"]
+        assert entry == f"node_modules/{package}/{bins[bin_name]}", package
+
+
+def test_steps_with_a_token_do_not_go_through_npm() -> None:
+    job = _job(_wf("release.yml"), "vsix-publish")
+    token_steps = [step for step in job["steps"] if _token_refs({k: v for k, v in step.items() if k != "name"})]
+    assert len(token_steps) == 3
+    for step in token_steps:
+        assert not re.search(r"\bnpx?\b", step.get("run", "")), step["name"]
+    install = _step(job, "Install the locked publishing tools")
+    assert install["run"] == "npm ci --ignore-scripts" and "env" not in install
+    runs = _runs(job)
+    for needle in ("npm rebuild", "npm run", "npm exec", "--ignore-scripts="):
+        assert needle not in runs, needle
+
+
+def test_release_assets_runs_no_repository_code() -> None:
+    job = _job(_wf("release.yml"), "release-assets")
+    *downloads, upload = job["steps"]
+    assert [(s["uses"].split("@")[0], s["with"]) for s in downloads] == [
+        (
+            "actions/download-artifact",
+            {"pattern": "standalone-binary-*", "merge-multiple": True, "path": "dist/binaries"},
+        ),
+        ("actions/download-artifact", {"name": "vsix", "path": "dist/vsix"}),
+        ("actions/download-artifact", {"name": "package-manifests", "path": "dist/manifests"}),
+    ]
+    assert set(upload) == {"name", "env", "run"}
+    assert upload["env"] == {
+        "GH_TOKEN": "${{ github.token }}",
+        "RELEASE_TAG": "${{ github.event.release.tag_name }}",
+        "RELEASE_VERSION": "${{ needs.build.outputs.version }}",
+    }
+    assert upload["run"] == (
+        'gh release upload "$RELEASE_TAG" dist/binaries/* "dist/vsix/ai-wrap-vscode-${RELEASE_VERSION}.vsix" '
+        '"dist/manifests/ai-wrap-${RELEASE_VERSION}-package-manifests.zip" --repo "$GITHUB_REPOSITORY" --clobber'
+    )
+    assert "env" not in job and "working-directory" not in job
+
+
+def test_release_gates_run_the_exact_commands() -> None:
+    wf = _wf("release.yml")
+    build = _job(wf, "build")
+    resolve = _step(build, "Resolve the release version")
+    assert resolve["id"] == "version"
+    assert resolve["env"] == {
+        "EVENT_NAME": "${{ github.event_name }}",
+        "RELEASE_TAG": "${{ github.event.release.tag_name }}",
+        "INPUT_TAG": "${{ inputs.tag }}",
+    }
+    assert shlex.split(resolve["run"]) == ["python3", "scripts/bump_version.py", "resolve"]
+    check = _step(build, "Check every version field")
+    assert check["env"] == {"RELEASE_VERSION": "${{ steps.version.outputs.version }}"}
+    assert shlex.split(check["run"]) == ["python3", "scripts/bump_version.py", "check", "$RELEASE_VERSION"]
+    assert _step(_job(wf, "test"), "Run offline test suite")["run"] == "uv run --locked pytest"
+    assert [s["run"] for s in _job(wf, "test")["steps"] if "pytest" in s.get("run", "")] == ["uv run --locked pytest"]
+    assert _job(wf, "manifests").get("needs") == ["build", "binaries"]
+
+
+def test_no_release_step_can_fail_without_failing_the_job() -> None:
+    wf = _wf("release.yml")
+    for job_id, job in wf["jobs"].items():
+        assert "continue-on-error" not in job, job_id
+    for job_id, step in _steps(wf):
+        assert "continue-on-error" not in step, (job_id, step.get("name"))
+        assert "if" not in step, (job_id, step.get("name"))
+    assert "continue-on-error" not in _text("release.yml")
+
+
+def test_release_setup_steps_never_restore_a_cache() -> None:
+    wf = _wf("release.yml")
+    node = _uses(wf, "actions/setup-node@")
+    uv = _uses(wf, "astral-sh/setup-uv@")
+    assert len(node) == 2 and len(uv) == 3
+    for step in node:
+        assert step["with"].get("package-manager-cache") is False
+    for step in uv:
+        assert step["with"].get("enable-cache") is False

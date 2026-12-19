@@ -4,6 +4,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from aiorch import __version__
@@ -102,3 +103,22 @@ def test_dashboard_webview_sets_no_local_resource_roots() -> None:
     start = source.index('createWebviewPanel("aiWrapDashboard"')
     options = source[start : source.index("});", start)]
     assert "localResourceRoots: []" in options
+
+
+def test_text_docs_are_utf8() -> None:
+    """Context files and docs are read as strict UTF-8 by the MCP tools, so each must decode and carry no BOM."""
+    files = {
+        *(ROOT / ".ai-context").glob("*.md"),
+        *(ROOT / ".ai-context").glob("*.json"),
+        *ROOT.glob("*.md"),
+        *(ROOT / "docs").rglob("*.md"),
+        *(ROOT / "extensions" / "vscode").glob("*.md"),
+    }
+    assert len(files) > 10
+    for path in sorted(files):
+        data = path.read_bytes()
+        assert not data.startswith(b"\xef\xbb\xbf"), f"{path.relative_to(ROOT)} starts with a byte order mark"
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            pytest.fail(f"{path.relative_to(ROOT)} is not valid UTF-8: {exc}")
