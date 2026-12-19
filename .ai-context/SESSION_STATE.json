@@ -166,6 +166,18 @@
     {
       "description": "ci: add an optional TestPyPI publishing rehearsal",
       "commit": "262d466"
+    },
+    {
+      "description": "test(release): pin job needs, prerelease skips, publish entry points and version tool errors",
+      "commit": "cdb1f64"
+    },
+    {
+      "description": "ci(release): wait for tests before publishing, skip assets on prereleases, run publish tools from the lockfile",
+      "commit": "e0dbc55"
+    },
+    {
+      "description": "docs: describe publish gates and prerelease runs, save context files as UTF-8",
+      "commit": "8a414eb"
     }
   ],
   "active_working_set": [],
@@ -174,34 +186,34 @@
   "active_provider": "local",
   "ai_brief": "",
   "branch": "fix/release-pipeline-hardening",
-  "head_sha": "262d46604ea46165d654efc45c21b293a18b3e91",
+  "head_sha": "8a414eb9c12b0f8a7957caafc11ce92fae7e746a",
   "recent_commits": [
+    {
+      "sha": "8a414eb",
+      "subject": "docs: describe publish gates and prerelease runs, save context files as UTF-8",
+      "date": "2026-12-19"
+    },
+    {
+      "sha": "e0dbc55",
+      "subject": "ci(release): wait for tests before publishing, skip assets on prereleases, run publish tools from the lockfile",
+      "date": "2026-12-19"
+    },
+    {
+      "sha": "cdb1f64",
+      "subject": "test(release): pin job needs, prerelease skips, publish entry points and version tool errors",
+      "date": "2026-12-19"
+    },
+    {
+      "sha": "0960ce1",
+      "subject": "chore(context): refresh handoff",
+      "date": "2026-12-18"
+    },
     {
       "sha": "262d466",
       "subject": "ci: add an optional TestPyPI publishing rehearsal",
       "date": "2026-12-18"
-    },
-    {
-      "sha": "fd1bac5",
-      "subject": "docs: describe the release pipeline and version tooling",
-      "date": "2026-12-18"
-    },
-    {
-      "sha": "3836245",
-      "subject": "fix(vscode,cli): declare no local webview roots and give a working serve hint in the standalone binary",
-      "date": "2026-12-18"
-    },
-    {
-      "sha": "23ba6f6",
-      "subject": "ci: pin actions and tools, lint workflows, check the committed MCP App build",
-      "date": "2026-12-18"
-    },
-    {
-      "sha": "b2c74dd",
-      "subject": "ci(release): split build and publish, gate publishing, add a dry-run mode",
-      "date": "2026-12-18"
     }
   ],
   "working_tree_changes": [],
-  "updated_at": "2026-12-18T15:13:22.055167Z"
+  "updated_at": "2026-12-19T11:58:36.090490Z"
 }
